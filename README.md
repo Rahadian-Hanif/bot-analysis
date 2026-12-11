@@ -21,6 +21,7 @@ Di Linux gunakan `cp .env.example .env`. Nginx mendengarkan di `127.0.0.1:8080` 
 | `GET /api/status` | Pair, saldo, posisi, dan keputusan terakhir |
 | `GET /api/decisions?limit=50` | Riwayat keputusan, terbaru dulu. Batas 1–500 |
 | `GET /api/evaluation` | Progres data candle dan laporan perbandingan strategi. Memerlukan sesi login |
+| `GET /api/tokocrypto/account` | Status koneksi dan saldo spot Tokocrypto. Memerlukan sesi login |
 
 SQLite tersimpan di volume `bot-data`. Pertahankan direktori proyek Compose yang sama saat memperbarui layanan. `PAPER_INITIAL_QUOTE` berlaku saat database baru dibuat. Untuk pair atau interval berbeda, gunakan proyek Compose dan volume terpisah.
 
@@ -62,6 +63,12 @@ Layanan `monitor` memeriksa keterlambatan candle, kegagalan data berulang, resta
 Buat bot melalui `@BotFather`, buka bot tersebut di Telegram, lalu kirim `/start`. Isi `TELEGRAM_BOT_TOKEN` dan `TELEGRAM_CHAT_ID` di `.env` privat pada VPS. Jalankan `docker compose up -d --no-build monitor` agar container membaca konfigurasi baru. [Panduan bot Telegram](https://core.telegram.org/bots/tutorial)
 
 Monitor tetap mencatat kejadian saat konfigurasi Telegram kosong. Periksa aktivitasnya dengan `docker compose logs --tail=50 monitor`.
+
+## Koneksi akun Tokocrypto
+
+Isi `TOKOCRYPTO_API_KEY` dan `TOKOCRYPTO_API_SECRET` di `.env` privat VPS dengan kredensial yang diberi izin membaca akun. Setelah API memuat konfigurasi baru, buka **Koneksi Akun** di dashboard dan pilih **Segarkan** untuk memeriksa koneksi serta melihat saldo spot tersedia dan terkunci. [API akun spot Tokocrypto](https://www.tokocrypto.com/apidocs/#account-information-signed)
+
+Saldo tersebut dibaca langsung dari Tokocrypto saat tab dibuka atau disegarkan. Riwayat dan saldo simulasi paper trading tetap memakai database SQLite.
 
 ## CI/CD GitHub Actions
 

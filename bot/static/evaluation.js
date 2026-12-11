@@ -2,8 +2,9 @@
   "use strict";
 
   const byId = (id) => document.getElementById(id);
-  const tabs = [byId("show-overview"), byId("show-evaluation")];
-  const panels = [byId("overview-view"), byId("evaluation-view")];
+  const tabs = [byId("show-overview"), byId("show-evaluation"), byId("show-account")];
+  const panels = [byId("overview-view"), byId("evaluation-view"), byId("account-view")];
+  const hashes = ["", "#evaluasi", "#akun"];
   const refreshButton = byId("evaluation-refresh");
   const status = byId("evaluation-status");
   const progressBar = byId("evaluation-progress");
@@ -112,6 +113,7 @@
   }
 
   function showTab(index, updateHistory = false) {
+    const activated = panels[index].hidden;
     for (const [position, tab] of tabs.entries()) {
       const selected = position === index;
       tab.setAttribute("aria-selected", String(selected));
@@ -119,25 +121,24 @@
       panels[position].hidden = !selected;
     }
 
-    if (updateHistory) {
-      if (index === 1 && window.location.hash !== "#evaluasi") {
-        window.history.pushState(null, "", "#evaluasi");
-      } else if (index === 0 && window.location.hash === "#evaluasi") {
-        window.history.pushState(null, "", window.location.pathname + window.location.search);
-      }
+    const hash = hashes[index];
+    const currentHash = window.location.hash;
+    if (updateHistory && hash !== currentHash && (hash || hashes.includes(currentHash))) {
+      window.history.pushState(null, "", hash || window.location.pathname + window.location.search);
     }
 
     if (index === 1 && !loaded) loadEvaluation();
+    if (activated) panels[index].dispatchEvent(new Event("dashboard:tab-activated"));
   }
 
   for (const [index, tab] of tabs.entries()) {
     tab.addEventListener("click", () => showTab(index, true));
     tab.addEventListener("keydown", (event) => {
       const target = {
-        ArrowLeft: 1 - index,
-        ArrowRight: 1 - index,
+        ArrowLeft: (index + tabs.length - 1) % tabs.length,
+        ArrowRight: (index + 1) % tabs.length,
         Home: 0,
-        End: 1,
+        End: tabs.length - 1,
       }[event.key];
       if (target === undefined) return;
       event.preventDefault();
@@ -147,8 +148,8 @@
   }
 
   function showCurrentTab() {
-    const hash = window.location.hash;
-    if (hash === "#evaluasi" || hash === "") showTab(hash === "#evaluasi" ? 1 : 0);
+    const index = hashes.indexOf(window.location.hash);
+    if (index !== -1) showTab(index);
   }
 
   refreshButton.addEventListener("click", loadEvaluation);

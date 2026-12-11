@@ -6,9 +6,10 @@
   <meta name="color-scheme" content="dark">
   <title>Dashboard · Bot Analisis Tokocrypto</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/dashboard.css?v=4">
+  <link rel="stylesheet" href="/static/dashboard.css?v=5">
   <script src="/static/dashboard.js?v=3" defer></script>
-  <script src="/static/evaluation.js?v=1" defer></script>
+  <script src="/static/evaluation.js?v=2" defer></script>
+  <script src="/static/account.js?v=1" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Ke konten utama</a>
@@ -29,6 +30,7 @@
     <div class="dashboard-tabs" role="tablist" aria-label="Bagian dashboard">
       <button type="button" id="show-overview" role="tab" aria-controls="overview-view" aria-selected="true" tabindex="0">Ringkasan</button>
       <button type="button" id="show-evaluation" role="tab" aria-controls="evaluation-view" aria-selected="false" tabindex="-1">Evaluasi Strategi</button>
+      <button type="button" id="show-account" role="tab" aria-controls="account-view" aria-selected="false" tabindex="-1">Koneksi Akun</button>
     </div>
     <p id="logout-error" class="notice" role="alert" hidden>Gagal keluar dari dashboard. Coba lagi.</p>
 
@@ -202,6 +204,43 @@
           </div>
         </section>
       </div>
+    </section>
+
+    <section id="account-view" role="tabpanel" aria-labelledby="show-account" tabindex="0" aria-busy="false" hidden>
+      <header class="account-header">
+        <div>
+          <h1>Koneksi Akun</h1>
+          <p class="subtle">Akses baca untuk saldo spot Tokocrypto.</p>
+        </div>
+        <button id="account-refresh" class="button" type="button">Segarkan</button>
+      </header>
+
+      <section class="panel account-connection" aria-labelledby="account-connection-title">
+        <div>
+          <h2 id="account-connection-title">Koneksi Tokocrypto</h2>
+          <div class="account-feedback" role="status">
+            <span id="account-status" class="health" data-state="loading">Memeriksa koneksi</span>
+            <p id="account-message" class="subtle"></p>
+          </div>
+        </div>
+        <dl class="account-update">
+          <dt>Pembaruan terakhir (WIB)</dt>
+          <dd id="account-updated-at">—</dd>
+        </dl>
+      </section>
+
+      <section class="panel account-assets" aria-labelledby="account-assets-title">
+        <h2 id="account-assets-title">Saldo spot</h2>
+        <p id="account-empty" class="table-empty">Menunggu data saldo…</p>
+        <div id="account-balances-table" class="table-scroll" tabindex="0" role="region" aria-label="Tabel saldo spot" hidden>
+          <table>
+            <thead>
+              <tr><th scope="col">Aset</th><th scope="col" class="number">Tersedia</th><th scope="col" class="number">Terkunci</th></tr>
+            </thead>
+            <tbody id="account-balances"></tbody>
+          </table>
+        </div>
+      </section>
     </section>
   </main>
 </body>

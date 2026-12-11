@@ -49,6 +49,8 @@ services:
       AUTH_COOKIE_SECURE: "${AUTH_COOKIE_SECURE:-true}"
       AUTH_PUBLIC_ORIGIN: "${AUTH_PUBLIC_ORIGIN:-}"
       AUTH_TRUST_PROXY: "${AUTH_TRUST_PROXY:-false}"
+      TOKOCRYPTO_API_KEY: "${TOKOCRYPTO_API_KEY:-}"
+      TOKOCRYPTO_API_SECRET: "${TOKOCRYPTO_API_SECRET:-}"
     extra_hosts:
       - "host.docker.internal=host-gateway"
     command: ["uvicorn", "bot.api:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]

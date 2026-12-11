@@ -7,6 +7,7 @@ from decimal import InvalidOperation
 from pathlib import Path
 from typing import Annotated
 
+import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
@@ -15,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from psycopg import Error as PostgresError
 from pydantic import BaseModel, Field, SecretStr
 
+from .account import AccountConnectionError, spot_account
 from .auth import SESSION_TTL_SECONDS, AuthSettings, client_key, normalize_username, validate_origin
 from .auth_store import AuthStore
 from .config import Settings, database_path, is_recent
@@ -48,6 +50,9 @@ def initialize_dashboard_auth() -> DashboardAuth:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Signed exchange requests carry short-lived authentication data in the URL.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     app.state.dashboard_auth = await asyncio.to_thread(initialize_dashboard_auth)
     yield
 
@@ -204,3 +209,12 @@ def evaluation() -> dict:
     except (sqlite3.Error, ValueError, InvalidOperation) as exc:
         logger.warning("Strategy evaluation unavailable: %s", exc)
         raise HTTPException(503, "Evaluasi strategi sementara tidak tersedia.") from exc
+
+
+@app.get("/api/tokocrypto/account", dependencies=[Depends(require_login)])
+async def tokocrypto_account() -> dict:
+    try:
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False, trust_env=False) as client:
+            return await spot_account(client)
+    except AccountConnectionError as exc:
+        raise HTTPException(502, str(exc)) from None

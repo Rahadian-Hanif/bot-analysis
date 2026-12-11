@@ -86,9 +86,9 @@ async def _persist_worker_health(path: str, health: WorkerHealth, registered: bo
     return True
 
 
-async def run() -> None:
-    settings = Settings.from_env()
-    path = database_path()
+async def run(settings: Settings | None = None, path: str | None = None) -> None:
+    settings = settings or Settings.from_env()
+    path = path or database_path()
     await asyncio.to_thread(initialize, path, settings.initial_quote, settings.symbol, settings.interval)
     logger.info("Starting paper worker for %s %s", settings.symbol, settings.interval)
 

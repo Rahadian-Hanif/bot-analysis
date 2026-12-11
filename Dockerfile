@@ -11,7 +11,7 @@ RUN python -m pip install --no-cache-dir -r requirements.txt
 
 RUN groupadd --gid 10001 bot && \
     useradd --uid 10001 --gid bot --no-create-home bot && \
-    install -d -m 0750 -o bot -g bot /app/data /app/live
+    install -d -m 0750 -o bot -g bot /app/data /app/live /app/research
 
 COPY bot/ ./bot/
 

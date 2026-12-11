@@ -242,6 +242,15 @@ tbody tr:hover { background: #192231; }
 .signal-context[data-state="error"] { color: var(--sell); }
 .signal-rows-heading { margin-top: 18px; }
 .signal-result-detail { display: block; margin-top: 3px; }
+.historical-backtest .panel-heading { flex-wrap: wrap; }
+.historical-backtest .panel-heading .subtle { line-height: 1.5; }
+.historical-table { margin-bottom: 0; }
+.historical-table:focus-visible { outline-offset: -2px; }
+.historical-table .subtle { display: block; margin-top: 4px; font-weight: 450; }
+.historical-table th[scope="row"] { white-space: normal; }
+.historical-period-title, .historical-criteria { margin-top: 16px; }
+.historical-criteria summary { color: #eef4fd; cursor: pointer; }
+.historical-criteria ul { margin: 8px 0 0; padding-left: 20px; color: var(--muted); font-size: 0.8rem; line-height: 1.7; }
 
 .login-page { display: grid; min-height: 100vh; min-height: 100svh; place-items: center; padding: 22px 14px; }
 .login-card { width: min(100%, 432px); padding: clamp(20px, 5vw, 32px); }

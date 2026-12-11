@@ -6,9 +6,10 @@
   <meta name="color-scheme" content="dark">
   <title>Dashboard · Bot Analisis Tokocrypto</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/dashboard.css?v=9">
+  <link rel="stylesheet" href="/static/dashboard.css?v=10">
   <script src="/static/dashboard.js?v=3" defer></script>
   <script src="/static/evaluation.js?v=3" defer></script>
+  <script src="/static/historical_backtest.js?v=1" defer></script>
   <script src="/static/signal_quality.js?v=1" defer></script>
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
@@ -209,6 +210,51 @@
           </div>
         </section>
       </div>
+
+      <section id="historical-backtest" class="panel history-panel historical-backtest" aria-labelledby="historical-backtest-title" aria-busy="false">
+        <div class="panel-heading">
+          <div>
+            <h2 id="historical-backtest-title">Backtest historis</h2>
+            <p class="subtle">Parameter dipilih dari periode awal, lalu dipakai pada seluruh periode uji.</p>
+          </div>
+          <button id="historical-refresh" class="button" type="button">Segarkan backtest</button>
+        </div>
+        <p id="historical-status" class="subtle signal-context" role="status" hidden></p>
+        <div id="historical-report" hidden>
+          <p id="historical-coverage" class="subtle signal-context"></p>
+          <div id="historical-comparison" hidden>
+            <dl class="evaluation-periods">
+              <div><dt>Periode pemilihan (WIB)</dt><dd id="historical-training">—</dd></div>
+              <div><dt>Asumsi simulasi</dt><dd id="historical-assumptions">—</dd></div>
+            </dl>
+            <p id="historical-verdict" class="evaluation-summary"></p>
+            <p id="historical-paper" class="subtle signal-context" hidden></p>
+            <div class="table-scroll historical-table" tabindex="0" role="region" aria-label="Ringkasan backtest">
+              <table class="evaluation-table">
+                <thead><tr><th scope="col">Ringkasan periode uji</th><th scope="col" class="number">Strategi saat ini<span id="historical-baseline-ma" class="subtle"></span></th><th scope="col" class="number">Kandidat<span id="historical-candidate-ma" class="subtle"></span></th></tr></thead>
+                <tbody>
+                  <tr><th scope="row">Total laba/rugi bersih</th><td id="historical-baseline-net" class="number">—</td><td id="historical-candidate-net" class="number">—</td></tr>
+                  <tr><th scope="row">Drawdown terburuk</th><td id="historical-baseline-drawdown" class="number">—</td><td id="historical-candidate-drawdown" class="number">—</td></tr>
+                  <tr><th scope="row">Transaksi selesai</th><td id="historical-baseline-trades" class="number">—</td><td id="historical-candidate-trades" class="number">—</td></tr>
+                  <tr><th scope="row">Periode menguntungkan</th><td id="historical-baseline-profitable" class="number">—</td><td id="historical-candidate-profitable" class="number">—</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <h3 class="historical-period-title">Hasil per periode (WIB)</h3>
+            <p class="subtle signal-context">Setiap periode dimulai dengan modal simulasi yang sama.</p>
+            <div class="table-scroll historical-table" tabindex="0" role="region" aria-label="Hasil per periode backtest">
+              <table>
+                <thead><tr><th scope="col">Periode</th><th scope="col" class="number">Strategi saat ini</th><th scope="col" class="number">Kandidat</th></tr></thead>
+                <tbody id="historical-periods"></tbody>
+              </table>
+            </div>
+            <details id="historical-criteria" class="historical-criteria" hidden>
+              <summary>Kriteria untuk lanjut ke paper trading</summary>
+              <ul id="historical-criteria-list"></ul>
+            </details>
+          </div>
+        </div>
+      </section>
 
       <section class="panel history-panel signal-quality" aria-labelledby="signal-quality-title">
         <div class="panel-heading">

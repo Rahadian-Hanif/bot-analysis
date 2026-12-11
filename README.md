@@ -86,6 +86,12 @@ Ubah **Batas rugi harian** dan **Maksimum pembelian harian** dari tab yang sama.
 
 Tab **Evaluasi Strategi** mengukur perubahan harga sesuai arah sinyal BUY atau SELL setelah 1, 3, dan 6 candle berturut-turut, termasuk sinyal yang dilewati bot. Angka tersebut menunjukkan pergerakan harga sebelum biaya. Unduh hingga 50 baris sinyal terbaru melalui **Unduh CSV** untuk ditinjau terpisah.
 
+### Backtest historis
+
+Jalankan `docker compose run --rm --no-deps backtest python -m bot.research --days 180 --order-limit 8` untuk menarik candle publik. Cache dan laporan disimpan di volume `research-data`. Report memilih satu kandidat MA dari periode awal dan membandingkannya dengan strategi saat ini dalam empat periode berikutnya dengan saldo awal yang sama per periode. Ringkasan menjumlahkan laba/rugi empat periode dan mengambil drawdown terbesar dari empat periode. Simulasi memakai harga penutupan candle, estimasi biaya 0,4044% per transaksi, dan `SLIPPAGE_BPS`. [API candle Tokocrypto](https://www.tokocrypto.com/apidocs/#kline-candlestick-data) [Acuan biaya](https://support.tokocrypto.com/hc/id/articles/360004044591-Informasi-Biaya-Transaksi-di-Tokocrypto)
+
+`docker compose up -d --no-deps paper-candidate` menjalankan kandidat yang memenuhi kriteria laporan dalam SQLite tersendiri. Jika laporan berikutnya tidak meloloskan kandidat, jeda worker tersebut dengan `docker compose stop paper-candidate`. Tab **Evaluasi Strategi** menampilkan cakupan data, hasil per periode, dan status paper kandidat.
+
 ## CI/CD GitHub Actions
 
 Workflow **CI** memeriksa logika bot dan konfigurasi Compose pada push dan pull request. Workflow **Deploy to VPS** dijalankan manual dari branch default dan menjalankan CI lagi sebelum menerbitkan image ke GHCR. Deploy memeriksa koneksi PostgreSQL dan akun awal sebelum mengganti layanan yang berjalan, lalu memeriksa kesehatan API melalui Nginx.

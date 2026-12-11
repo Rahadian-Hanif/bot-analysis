@@ -26,6 +26,7 @@ from .live_evaluation import live_evaluation
 from .live_store import LiveSettingsConflict, LiveStore, live_database_path
 from .order_market import MarketRulesError
 from .order_preview import preview_spot_order
+from .research import research_dashboard
 from .signal_quality import signal_quality
 from .store import read_decisions, read_status
 
@@ -224,6 +225,14 @@ def evaluation_signals() -> dict:
         return signal_quality(database_path(), LiveStore(live_database_path()))
     except (sqlite3.Error, ValueError, ArithmeticError):
         raise HTTPException(503, "Evaluasi kualitas sinyal sementara tidak tersedia.") from None
+
+
+@app.get("/api/evaluation/history", dependencies=[Depends(require_login)])
+def evaluation_history() -> dict:
+    try:
+        return research_dashboard()
+    except (OSError, ValueError):
+        raise HTTPException(503, "Laporan backtest historis sementara tidak tersedia.") from None
 
 
 @asynccontextmanager

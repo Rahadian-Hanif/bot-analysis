@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+data/
+*.db
+*.db-shm
+*.db-wal
+.deployed-image
+.deploy.*/

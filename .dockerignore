@@ -1,0 +1,12 @@
+.git
+.env
+.env.*
+.venv
+venv
+.pytest_cache
+**/__pycache__
+**/*.py[cod]
+data
+**/*.db
+**/*.db-wal
+**/*.db-shm

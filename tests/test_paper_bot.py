@@ -1,0 +1,102 @@
+import os
+import tempfile
+import time
+import unittest
+from dataclasses import replace
+from datetime import datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+
+from bot.api import app
+from bot.config import INTERVAL_MS, Settings
+from bot.market import Candle, MarketDataError, fetch_candles
+from bot.store import PaperState, initialize, load_state
+from bot.strategy import decide
+from bot.worker import process_latest_candle
+
+
+def settings() -> Settings:
+    with patch.dict(os.environ, clear=True):
+        return replace(Settings.from_env(), fast_ma=1, slow_ma=2)
+
+
+def latest_candles(last_close: str = "110") -> list[Candle]:
+    width = INTERVAL_MS["15m"]
+    boundary = time.time_ns() // 1_000_000 // width * width
+    return [
+        Candle(boundary - width * offset, boundary - width * (offset - 1) - 1, Decimal(price))
+        for offset, price in zip((3, 2, 1), ("110", "100", last_close))
+    ]
+
+
+class MarketTests(unittest.IsolatedAsyncioTestCase):
+    async def test_feed_excludes_incomplete_candle(self):
+        candles = latest_candles()
+        current = candles[-1].close_time + 1
+
+        def handler(request):
+            if request.url.path.endswith("/time"):
+                return httpx.Response(200, json={"code": 0, "timestamp": current + 10})
+            self.assertEqual(request.url.params["symbol"], "BTCUSDT")
+            rows = [[item.open_time, 0, 0, 0, str(item.close), 0, item.close_time] for item in candles]
+            rows.append([current, 0, 0, 0, "115", 0, current + INTERVAL_MS["15m"] - 1])
+            return httpx.Response(200, json=rows)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            self.assertEqual(await fetch_candles(client, "BTC/USDT", "15m", 3), candles)
+
+
+class RiskTests(unittest.TestCase):
+    def test_daily_loss_liquidates_and_blocks_reentry(self):
+        config = replace(settings(), max_daily_loss_quote=Decimal(10))
+        candle = latest_candles("85")[-1]
+        day = datetime.fromtimestamp(candle.close_time / 1000, timezone.utc).date().isoformat()
+        state = PaperState(Decimal(900), Decimal(1), Decimal(100), None, day, Decimal(1000))
+        stopped = decide(state, candle, [Decimal(100), Decimal(100), candle.close], config)
+        self.assertEqual((stopped.action, stopped.reason), ("SELL", "daily_loss_limit"))
+        continued = decide(
+            stopped.state, replace(candle, close=Decimal(110)),
+            [Decimal(110), Decimal(100), Decimal(110)], config,
+        )
+        self.assertEqual((continued.signal, continued.action, continued.reason), ("BUY", "HOLD", "daily_loss_limit"))
+
+    def test_position_budget_includes_buy_fee(self):
+        config = replace(settings(), trade_quote=Decimal(200), max_position_quote=Decimal(60))
+        candles = latest_candles()
+        state = PaperState(Decimal(1000), Decimal(0), Decimal(0), None, None, None)
+        result = decide(state, candles[-1], [item.close for item in candles], config)
+        self.assertEqual(result.action, "BUY")
+        self.assertEqual(result.state.cash, Decimal(940))
+        self.assertEqual(result.state.entry_cost, Decimal(60))
+        self.assertGreater(result.fee, Decimal(0))
+        self.assertLess(result.equity, Decimal(1000))
+
+
+class WorkerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_worker_rejects_gaps_and_persists_one_fill_across_restarts(self):
+        config = settings()
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "bot.db")
+            initialize(path, config.initial_quote, config.symbol, config.interval)
+            candles = latest_candles()
+            with patch("bot.worker.is_recent", return_value=True):
+                with patch("bot.worker.fetch_candles", return_value=[candles[0], candles[0], candles[2]]):
+                    with self.assertRaises(MarketDataError):
+                        await process_latest_candle(None, path, config)
+                with patch("bot.worker.fetch_candles", return_value=candles):
+                    await process_latest_candle(None, path, config)
+                    initialize(path, Decimal(9999), config.symbol, config.interval)
+                    await process_latest_candle(None, path, config)
+
+            self.assertEqual(load_state(path).cash, Decimal(900))
+            with patch.dict(os.environ, {"DB_PATH": path}, clear=True):
+                transport = httpx.ASGITransport(app=app)
+                async with httpx.AsyncClient(transport=transport, base_url="http://bot.test") as client:
+                    self.assertEqual((await client.get("/healthz")).status_code, 200)
+                    self.assertEqual((await client.get("/api/status")).json()["mode"], "paper")
+                    history = (await client.get("/api/decisions?limit=5")).json()["decisions"]
+                self.assertEqual(len(history), 1)
+                self.assertEqual(history[0]["action"], "BUY")

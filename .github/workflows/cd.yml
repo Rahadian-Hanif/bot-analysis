@@ -1,0 +1,119 @@
+name: Deploy to VPS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vps-production
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Publish commit image to GHCR
+        id: publish
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          metadata="$RUNNER_TEMP/build-metadata.json"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          docker buildx build --push --metadata-file "$metadata" \
+            --tag "$repository:$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
+          digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "$metadata")
+          printf 'image=%s@%s\n' "$repository" "$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy image and configuration over SSH
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
+          DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          IMAGE: ${{ steps.publish.outputs.image }}
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_HOST:?Set DEPLOY_HOST}" "${DEPLOY_USER:?Set DEPLOY_USER}"
+          : "${DEPLOY_SSH_KEY:?Set DEPLOY_SSH_KEY}" "${DEPLOY_KNOWN_HOSTS:?Set DEPLOY_KNOWN_HOSTS}"
+          if [[ $DEPLOY_DIR != /* || $DEPLOY_DIR == / ]]; then
+            echo 'Set DEPLOY_DIR to the absolute Compose project directory on the VPS.' >&2
+            exit 1
+          fi
+
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -f -- "$ssh_dir/key" "$ssh_dir/known_hosts"; rmdir -- "$ssh_dir"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+
+          remote_script=$(cat <<'REMOTE'
+          set -euo pipefail
+          cd -- "$1"
+          export BOT_IMAGE="$2"
+          stage=$(mktemp -d -- "$PWD/.deploy.XXXXXX")
+          cleanup() {
+            rm -f -- "$stage/compose.yaml" "$stage/nginx/default.conf" "$stage/image"
+            rmdir -- "$stage/nginx" "$stage" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          tar -xzf - -C "$stage" -- compose.yaml nginx/default.conf
+
+          staged=(docker compose --project-directory "$PWD" -f "$stage/compose.yaml")
+          "${staged[@]}" config --quiet
+          "${staged[@]}" pull
+
+          mkdir -p -- nginx
+          mv -f -- "$stage/compose.yaml" compose.yaml
+          mv -f -- "$stage/nginx/default.conf" nginx/default.conf
+
+          compose=(docker compose -f compose.yaml)
+          options=(--no-build --pull never --wait --wait-timeout 90)
+          "${compose[@]}" up "${options[@]}" bot api
+          "${compose[@]}" up "${options[@]}" --force-recreate --no-deps nginx
+          for attempt in {1..10}; do
+            if "${compose[@]}" exec -T nginx wget -q -T 3 -O /dev/null http://127.0.0.1/healthz; then
+              break
+            fi
+            if [[ $attempt == 10 ]]; then
+              echo 'Nginx did not return a healthy API response.' >&2
+              exit 1
+            fi
+            sleep 2
+          done
+
+          printf '%s\n' "$BOT_IMAGE" > "$stage/image"
+          mv -f -- "$stage/image" .deployed-image
+          REMOTE
+          )
+
+          shell_quote() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
+          remote_command="bash -c $(shell_quote "$remote_script") -- $(shell_quote "$DEPLOY_DIR") $(shell_quote "$IMAGE")"
+          tar -czf - compose.yaml nginx/default.conf | ssh -T \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o "UserKnownHostsFile=$ssh_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+            -o ConnectTimeout=15 -i "$ssh_dir/key" -p "$DEPLOY_PORT" -l "$DEPLOY_USER" \
+            -- "$DEPLOY_HOST" "$remote_command"

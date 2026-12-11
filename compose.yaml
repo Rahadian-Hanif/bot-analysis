@@ -1,0 +1,48 @@
+x-python-service: &python-service
+  image: "${BOT_IMAGE:-bot-analysis:local}"
+  build: .
+  restart: unless-stopped
+  env_file:
+    - path: ./.env
+      required: false
+  environment:
+    DB_PATH: /app/data/bot.db
+  volumes:
+    - bot-data:/app/data
+  logging: &local-logging
+    driver: local
+
+services:
+  bot:
+    <<: *python-service
+
+  api:
+    <<: *python-service
+    command: ["uvicorn", "bot.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/healthz', timeout=2).close()"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  nginx:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8080}:80"
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    logging: *local-logging
+
+volumes:
+  bot-data:

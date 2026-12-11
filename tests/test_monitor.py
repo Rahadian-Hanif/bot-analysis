@@ -142,3 +142,75 @@ class MonitorTests(unittest.TestCase):
         )
         alerts = [key for key in self.observe(now + 3_600_000) if key.startswith("live-order:")]
         self.assertEqual(alerts, [f"live-order:{order.client_id}:terminal"])
+
+    def test_live_heartbeat_alert_and_debounced_recovery_persist_across_restart(self):
+        now = self.record(0, "no_crossover")
+        store = self.live_store(now - 200_000)
+        store.update_activity("watching", "Candle sudah diperiksa.", now)
+        health = WorkerHealth("first", now, now, now, 0, None, None)
+        start_worker_health(self.paper_path, health)
+        self.assertEqual(self.observe(now), [])
+
+        write_worker_health(self.paper_path, replace(health, updated_at=now + 91_000))
+        self.assertEqual(self.observe(now + 91_000), [])
+        initialize_monitor(self.monitor_path)
+        self.assertEqual(self.observe(now + 120_999), [])
+        alerts = observe(self.paper_path, self.monitor_path, self.settings, now + 121_000, live_path=self.live_path)
+        self.assertEqual(len(alerts), 1)
+        self.assertTrue(alerts[0].event_key.startswith("live-health:outage:"))
+        self.assertIn("Heartbeat", alerts[0].message)
+        self.assertEqual(self.observe(now + 121_001), [])
+
+        store.update_activity("watching", "Candle sudah diperiksa.", now + 122_000)
+        self.assertEqual(self.observe(now + 122_000), [])
+        self.assertEqual(self.observe(now + 151_999), [])
+        self.assertEqual(self.observe(now + 152_000), [alerts[0].event_key.replace(":outage:", ":recovery:")])
+        self.assertEqual(self.observe(now + 152_001), [])
+
+    def test_live_error_alert_requires_sustained_worker_reports(self):
+        now = self.record(0, "no_crossover")
+        store = self.live_store(now - 200_000)
+        health = WorkerHealth("first", now, now, now, 0, None, None)
+        start_worker_health(self.paper_path, health)
+        store.update_activity("error", "temporary", now)
+        self.assertEqual(self.observe(now), [])
+        store.update_activity("waiting", "Menunggu sinyal BUY baru.", now + 29_999)
+        self.assertEqual(self.observe(now + 30_000), [])
+        store.update_activity("error", "temporary", now + 60_000)
+        self.assertEqual(self.observe(now + 60_000), [])
+        store.update_activity("error", "temporary", now + 119_999)
+        write_worker_health(self.paper_path, replace(health, updated_at=now + 119_999))
+        self.assertEqual(self.observe(now + 119_999), [])
+        alerts = observe(self.paper_path, self.monitor_path, self.settings, now + 120_000, live_path=self.live_path)
+        self.assertEqual(len(alerts), 1)
+        self.assertTrue(alerts[0].event_key.startswith("live-health:outage:"))
+        self.assertIn("API atau operasional", alerts[0].message)
+
+    def test_shared_stale_candle_reports_one_outage_with_live_context(self):
+        now = self.record(0, "no_crossover")
+        store = self.live_store(now - 200_000)
+        store.update_activity("waiting", "Menunggu sinyal BUY baru.", now)
+        health = WorkerHealth("first", now, now, now, 0, None, None)
+        start_worker_health(self.paper_path, health)
+        self.assertEqual(self.observe(now), [])
+
+        later = now + self.width + 90_001
+        store.update_activity("waiting", "Menunggu sinyal dari candle terbaru.", later)
+        write_worker_health(self.paper_path, replace(health, updated_at=later))
+        alerts = observe(self.paper_path, self.monitor_path, self.settings, later, live_path=self.live_path)
+        self.assertEqual(len(alerts), 1)
+        self.assertTrue(alerts[0].event_key.startswith("outage:"))
+        self.assertIn("Candle tertutup terbaru terlambat", alerts[0].message)
+        self.assertIn("Worker live memakai sinyal candle", alerts[0].message)
+        self.assertEqual(self.observe(later + 30_000), [])
+
+    def test_paused_live_health_is_quiet_while_pending_order_is_monitored(self):
+        now = self.start
+        store = self.live_store(now - 200_000)
+        pending = self.claim_buy(store, now)
+        self.assertEqual(self.observe(now), [])
+        store.set_settings(False, Decimal(8), now + 1)
+        keys = self.observe(now + 60_000)
+        self.assertIn(f"live-order:{pending.client_id}:pending", keys)
+        self.assertFalse(any(key.startswith("live-health:") for key in keys))
+        self.assertFalse(any(key.startswith("live-health:") for key in self.observe(now + 600_000)))

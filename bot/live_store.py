@@ -2,9 +2,10 @@ import os
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 
 _STATE_SCHEMA = """
@@ -53,10 +54,26 @@ CREATE TABLE IF NOT EXISTS live_decisions (
 )
 """
 
-_STATE_AMOUNT_FIELDS = ("order_limit", "quantity", "entry_cost", "realized_pnl", "day_start_equity")
+_RISK_SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_risk_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    max_daily_loss TEXT,
+    max_daily_buy_orders INTEGER CHECK (max_daily_buy_orders >= 0)
+)
+"""
+
+_STATE_AMOUNT_FIELDS = ("order_limit", "quantity", "entry_cost", "realized_pnl", "day_start_equity", "max_daily_loss")
 _FILL_AMOUNT_FIELDS = ("executed_qty", "executed_quote", "commission_base", "commission_quote")
 _TERMINAL = {"filled", "canceled", "rejected", "expired"}
 _ZERO = Decimal("0")
+_JAKARTA = ZoneInfo("Asia/Jakarta")
+
+
+class _Unchanged:
+    pass
+
+
+_KEEP_BUY_LIMIT = _Unchanged()
 
 
 class LiveSettingsConflict(ValueError):
@@ -78,6 +95,11 @@ class LiveState:
     activity_state: str
     activity_message: str
     heartbeat_ms: int | None
+    max_daily_loss: Decimal | None = None
+    max_daily_buy_orders: int | None = None
+
+    def daily_loss_limit(self, default: Decimal) -> Decimal:
+        return self.max_daily_loss if self.max_daily_loss is not None else default
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,7 +131,13 @@ def live_database_path() -> str:
 
 
 def _read_state(connection: sqlite3.Connection) -> LiveState:
-    row = connection.execute("SELECT * FROM live_state WHERE id = 1").fetchone()
+    row = connection.execute(
+        """
+        SELECT live_state.*, risk.max_daily_loss, risk.max_daily_buy_orders
+        FROM live_state LEFT JOIN live_risk_settings AS risk ON risk.id = live_state.id
+        WHERE live_state.id = 1
+        """
+    ).fetchone()
     if row is None:
         raise sqlite3.DatabaseError("Live trading state is missing")
     values = dict(row)
@@ -120,6 +148,20 @@ def _read_state(connection: sqlite3.Connection) -> LiveState:
         values[field] = bool(values[field])
     del values["id"]
     return LiveState(**values)
+
+
+def _daily_buy_orders(connection: sqlite3.Connection, now_ms: int) -> int:
+    day = datetime.fromtimestamp(now_ms / 1000, _JAKARTA).date()
+    start = int(datetime.combine(day, time.min, _JAKARTA).timestamp()) * 1000
+    end = int(datetime.combine(day + timedelta(days=1), time.min, _JAKARTA).timestamp()) * 1000
+    rows = connection.execute(
+        """
+        SELECT executed_qty FROM live_orders
+        WHERE side = 'BUY' AND created_ms >= ? AND created_ms < ? AND status IN ('filled', 'canceled', 'expired')
+        """,
+        (start, end),
+    )
+    return sum(Decimal(row["executed_qty"]) > _ZERO for row in rows)
 
 
 def _read_order(row: sqlite3.Row) -> LiveOrder:
@@ -196,8 +238,12 @@ class LiveStore:
             connection.execute(_STATE_SCHEMA)
             connection.execute(_ORDER_SCHEMA)
             connection.execute(_DECISION_SCHEMA)
+            connection.execute(_RISK_SCHEMA)
             connection.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS one_pending_order ON live_orders(status) WHERE status = 'pending'"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS live_buy_orders_by_time ON live_orders(created_ms) WHERE side = 'BUY'"
             )
             connection.execute("INSERT INTO live_state (id) VALUES (1) ON CONFLICT (id) DO NOTHING")
 
@@ -212,18 +258,40 @@ class LiveStore:
         now_ms: int,
         *,
         expected_revision: int | None = None,
+        max_daily_loss: Decimal | None = None,
+        max_daily_buy_orders: int | None | _Unchanged = _KEEP_BUY_LIMIT,
     ) -> LiveState:
         if not order_limit.is_finite() or order_limit <= _ZERO:
             raise ValueError("The order limit must be positive and finite")
         if now_ms < 0:
             raise ValueError("The settings timestamp must not be negative")
+        if max_daily_loss is not None and (not max_daily_loss.is_finite() or max_daily_loss <= _ZERO):
+            raise ValueError("The daily loss limit must be positive and finite")
+        if (
+            not isinstance(max_daily_buy_orders, _Unchanged) and max_daily_buy_orders is not None
+            and (type(max_daily_buy_orders) is not int or max_daily_buy_orders < 0)
+        ):
+            raise ValueError("The daily BUY limit must be a nonnegative integer")
 
         with self._write() as connection:
             state = _read_state(connection)
             if expected_revision is not None and state.revision != expected_revision:
                 raise LiveSettingsConflict("Live trading settings changed")
-            if (enabled, order_limit) == (state.enabled, state.order_limit):
+            loss_limit = state.max_daily_loss if max_daily_loss is None else max_daily_loss
+            buy_limit = state.max_daily_buy_orders if isinstance(max_daily_buy_orders, _Unchanged) else max_daily_buy_orders
+            if (enabled, order_limit, loss_limit, buy_limit) == (
+                state.enabled, state.order_limit, state.max_daily_loss, state.max_daily_buy_orders,
+            ):
                 return state
+            if (loss_limit, buy_limit) != (state.max_daily_loss, state.max_daily_buy_orders):
+                connection.execute(
+                    """
+                    INSERT INTO live_risk_settings (id, max_daily_loss, max_daily_buy_orders) VALUES (1, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET max_daily_loss = excluded.max_daily_loss,
+                                                  max_daily_buy_orders = excluded.max_daily_buy_orders
+                    """,
+                    (None if loss_limit is None else str(loss_limit), buy_limit),
+                )
             start = now_ms if enabled and not state.enabled else state.enabled_since_ms
             connection.execute(
                 """
@@ -234,6 +302,10 @@ class LiveStore:
                 (enabled, str(order_limit), start),
             )
             return _read_state(connection)
+
+    def daily_buy_orders(self, now_ms: int) -> int:
+        with closing(self._connect(read_only=True)) as connection:
+            return _daily_buy_orders(connection, now_ms)
 
     def start_day(self, day: str, equity: Decimal) -> LiveState:
         if date.fromisoformat(day).isoformat() != day or not equity.is_finite():
@@ -248,9 +320,15 @@ class LiveStore:
             )
             return _read_state(connection)
 
-    def halt_for_day(self, day: str) -> None:
+    def halt_for_day(self, day: str, *, expected_revision: int | None = None) -> None:
         with self._write() as connection:
-            connection.execute("UPDATE live_state SET daily_halted = 1 WHERE id = 1 AND day = ?", (day,))
+            connection.execute(
+                """
+                UPDATE live_state SET daily_halted = 1
+                WHERE id = 1 AND day = ? AND (? IS NULL OR revision = ?)
+                """,
+                (day, expected_revision, expected_revision),
+            )
 
     def update_activity(self, state: str, message: str, now_ms: int) -> None:
         with self._write() as connection:
@@ -312,6 +390,11 @@ class LiveStore:
                 "SELECT 1 FROM live_orders WHERE status = 'pending' OR candle_close >= ? LIMIT 1",
                 (candle_close,),
             ).fetchone():
+                return None
+            if (
+                side == "BUY" and state.max_daily_buy_orders is not None
+                and _daily_buy_orders(connection, created_ms) >= state.max_daily_buy_orders
+            ):
                 return None
             connection.execute(
                 """

@@ -56,7 +56,7 @@ def _size(size: Decimal, price: Decimal, market: MarketSnapshot) -> Decimal:
 
 
 def propose_order(
-    state: LiveState, signal: str, market: MarketSnapshot, settings: Settings
+    state: LiveState, signal: str, market: MarketSnapshot, settings: Settings, *, daily_buy_orders: int = 0,
 ) -> tuple[Candidate | None, str]:
     if market.free_base < state.quantity:
         return None, "Saldo BTC tersedia lebih kecil dari posisi bot. Periksa transaksi atau order lain di akun."
@@ -79,6 +79,8 @@ def propose_order(
         return None, "Posisi BTC bot belum memenuhi ukuran minimum untuk dijual."
     if signal != "BUY":
         return None, "Menunggu sinyal BUY baru."
+    if state.max_daily_buy_orders is not None and daily_buy_orders >= state.max_daily_buy_orders:
+        return None, "Batas jumlah pembelian harian tercapai. Bot menunggu hari WIB berikutnya."
 
     # Small residual BTC from an earlier sale stays in the managed position and counts toward its limit.
     budget = min(state.order_limit, market.free_quote, settings.max_position_quote - state.entry_cost)
@@ -89,7 +91,10 @@ def propose_order(
     entry_cost = state.entry_cost + cost
     liquidation = (state.quantity + size) * market.bid * (1 - FEE_RESERVE)
     projected_equity = state.realized_pnl + liquidation - entry_cost
-    if state.day_start_equity is not None and projected_equity <= state.day_start_equity - settings.max_daily_loss_quote:
+    if (
+        state.day_start_equity is not None
+        and projected_equity <= state.day_start_equity - state.daily_loss_limit(settings.max_daily_loss_quote)
+    ):
         return None, "Estimasi rugi setelah pembelian melewati batas rugi harian."
     if liquidation <= entry_cost * (1 - settings.stop_loss):
         return None, "Estimasi biaya dan selisih harga langsung mencapai batas stop loss."
@@ -202,25 +207,33 @@ class LiveWorker:
 
         equity = current.realized_pnl + current.quantity * market.bid * (1 - FEE_RESERVE) - current.entry_cost
         position = (current.quantity, current.entry_cost, current.realized_pnl)
-        day = datetime.now(JAKARTA).date().isoformat()
+        checked_at = now_ms()
+        day = datetime.fromtimestamp(checked_at / 1000, JAKARTA).date().isoformat()
         current = self.store.start_day(day, equity)
         if current.revision != state.revision or position != (current.quantity, current.entry_cost, current.realized_pnl):
             return
-        if current.day_start_equity is not None and equity <= current.day_start_equity - self.settings.max_daily_loss_quote:
-            self.store.halt_for_day(day)
+        if (
+            current.day_start_equity is not None
+            and equity <= current.day_start_equity - current.daily_loss_limit(self.settings.max_daily_loss_quote)
+        ):
+            self.store.halt_for_day(day, expected_revision=current.revision)
             current = self.store.snapshot()
         if current.revision != state.revision or not is_recent(close, self.settings.interval):
             return
 
-        candidate, reason = propose_order(current, signal, market, self.settings)
+        buy_orders = self.store.daily_buy_orders(checked_at) if current.max_daily_buy_orders is not None else 0
+        candidate, reason = propose_order(current, signal, market, self.settings, daily_buy_orders=buy_orders)
         if candidate is None:
             self.store.record_decision(LiveDecision(close, signal, "HOLD" if signal == "HOLD" else "SKIP", reason))
             self.last_checked = (close, current.revision)
             self.activity("waiting", reason)
             return
+        created_at = now_ms()
+        if datetime.fromtimestamp(created_at / 1000, JAKARTA).date().isoformat() != day:
+            return
         order = self.store.claim_order(
             side=candidate.side, candle_close=close, price=candidate.price, quantity=candidate.quantity,
-            expected_revision=current.revision, created_ms=now_ms(), expected_position=position,
+            expected_revision=current.revision, created_ms=created_at, expected_position=position,
             decision=LiveDecision(close, signal, candidate.side, reason),
         )
         self.last_checked = (close, current.revision)

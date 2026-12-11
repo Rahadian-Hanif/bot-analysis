@@ -128,15 +128,22 @@ class DashboardAuthTests(unittest.IsolatedAsyncioTestCase):
                     state = (await client.get(path)).json()
                     self.assertFalse(state["enabled"])
                     self.assertEqual(state["order_limit_usdt"], "8")
+                    self.assertEqual(state["max_daily_loss_usdt"], "30")
+                    self.assertIsNone(state["max_daily_buy_orders"])
+                    self.assertEqual(state["daily_buy_orders"], 0)
                     decisions = await client.get(path + "/decisions")
                     self.assertEqual(decisions.status_code, 200)
                     self.assertEqual(decisions.json(), {"decisions": []})
                     denied = await client.put(path, json=settings, headers={"Origin": "https://other.test"})
                     self.assertEqual(denied.status_code, 403)
                     origin = {"Origin": "https://bot.test"}
-                    enabled = await client.put(path, json=settings, headers=origin)
+                    invalid = await client.put(path, json={**settings, "max_daily_loss_usdt": "0"}, headers=origin)
+                    self.assertEqual(invalid.status_code, 422)
+                    enabled = await client.put(path, json={**settings, "max_daily_loss_usdt": "1.25", "max_daily_buy_orders": 2}, headers=origin)
                     self.assertEqual(enabled.status_code, 200)
                     self.assertTrue(enabled.json()["enabled"])
+                    self.assertEqual(enabled.json()["max_daily_loss_usdt"], "1.25")
+                    self.assertEqual(enabled.json()["max_daily_buy_orders"], 2)
                     settings["enabled"] = False
                     stale = await client.put(path, json=settings, headers=origin)
                     self.assertEqual(stale.status_code, 409)
@@ -144,6 +151,16 @@ class DashboardAuthTests(unittest.IsolatedAsyncioTestCase):
                     paused = await client.put(path, json=settings, headers=origin)
                     self.assertEqual(paused.status_code, 200)
                     self.assertFalse(paused.json()["enabled"])
+                    self.assertEqual(paused.json()["max_daily_loss_usdt"], "1.25")
+                    self.assertEqual(paused.json()["max_daily_buy_orders"], 2)
+                    cleared = await client.put(
+                        path,
+                        json={**settings, "revision": paused.json()["revision"], "max_daily_buy_orders": None},
+                        headers=origin,
+                    )
+                    self.assertEqual(cleared.status_code, 200)
+                    self.assertIsNone(cleared.json()["max_daily_buy_orders"])
+                    self.assertEqual(cleared.json()["max_daily_loss_usdt"], "1.25")
 
     async def test_dashboard_session_and_login_limit(self):
         store = Mock(spec=AuthStore)
@@ -157,6 +174,7 @@ class DashboardAuthTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await client.get("/static/index.html")).status_code, 404)
                 self.assertEqual((await client.get("/api/status")).status_code, 401)
                 self.assertEqual((await client.get("/api/evaluation")).status_code, 401)
+                self.assertEqual((await client.get("/api/evaluation/signals")).status_code, 401)
                 self.assertEqual((await client.get("/api/tokocrypto/account")).status_code, 401)
                 self.assertEqual((await client.get("/api/tokocrypto/order-preview")).status_code, 401)
 
@@ -231,6 +249,10 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(evaluation.status_code, 200)
                     self.assertEqual(evaluation.json()["progress"]["contiguous_candles"], 1)
                     self.assertIsNone(evaluation.json()["report"])
+                    signals = await client.get("/api/evaluation/signals")
+                    self.assertEqual(signals.status_code, 200)
+                    self.assertEqual(signals.headers["Cache-Control"], "no-store")
+                    self.assertEqual(signals.json()["horizons"], [1, 3, 6])
                     account = await client.get("/api/tokocrypto/account")
                     self.assertEqual(account.status_code, 200)
                     self.assertEqual(account.json()["status"], "not_configured")

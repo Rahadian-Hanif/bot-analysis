@@ -26,6 +26,7 @@ from .live_evaluation import live_evaluation
 from .live_store import LiveSettingsConflict, LiveStore, live_database_path
 from .order_market import MarketRulesError
 from .order_preview import preview_spot_order
+from .signal_quality import signal_quality
 from .store import read_decisions, read_status
 
 
@@ -217,6 +218,14 @@ def evaluation() -> dict:
         raise HTTPException(503, "Evaluasi strategi sementara tidak tersedia.") from exc
 
 
+@app.get("/api/evaluation/signals", dependencies=[Depends(require_login)])
+def evaluation_signals() -> dict:
+    try:
+        return signal_quality(database_path(), LiveStore(live_database_path()))
+    except (sqlite3.Error, ValueError, ArithmeticError):
+        raise HTTPException(503, "Evaluasi kualitas sinyal sementara tidak tersedia.") from None
+
+
 @asynccontextmanager
 async def tokocrypto_client():
     try:
@@ -252,6 +261,8 @@ class LiveSettingsUpdate(BaseModel):
     enabled: bool
     order_limit_usdt: str = Field(pattern=r"^[0-9]{1,8}(?:\.[0-9]{1,8})?$")
     revision: int = Field(ge=0, lt=2**63)
+    max_daily_loss_usdt: str | None = Field(default=None, pattern=r"^[0-9]{1,8}(?:\.[0-9]{1,8})?$")
+    max_daily_buy_orders: int | None = Field(default=None, strict=True, ge=0, le=99_999_999)
 
 
 def _public_live_status(store: LiveStore, settings: Settings) -> dict:
@@ -272,7 +283,9 @@ def _public_live_status(store: LiveStore, settings: Settings) -> dict:
         "realized_pnl_usdt": format(state.realized_pnl, "f"),
         "daily_halted": state.daily_halted,
         "pending": store.pending_order() is not None,
-        "max_daily_loss_usdt": format(settings.max_daily_loss_quote, "f"),
+        "max_daily_loss_usdt": format(state.daily_loss_limit(settings.max_daily_loss_quote), "f"),
+        "max_daily_buy_orders": state.max_daily_buy_orders,
+        "daily_buy_orders": store.daily_buy_orders(time.time_ns() // 1_000_000),
         "stop_loss_pct": format(settings.stop_loss * 100, "f"),
         "orders": orders,
     }
@@ -309,6 +322,13 @@ def update_live_settings(body: LiveSettingsUpdate, request: Request, auth: Auth)
     limit = Decimal(body.order_limit_usdt)
     if limit <= 0:
         raise HTTPException(422, "Batas pembelian harus lebih besar dari nol.")
+    risk = {}
+    if "max_daily_loss_usdt" in body.model_fields_set:
+        if body.max_daily_loss_usdt is None or Decimal(body.max_daily_loss_usdt) <= 0:
+            raise HTTPException(422, "Batas rugi harian harus lebih besar dari nol.")
+        risk["max_daily_loss"] = Decimal(body.max_daily_loss_usdt)
+    if "max_daily_buy_orders" in body.model_fields_set:
+        risk["max_daily_buy_orders"] = body.max_daily_buy_orders
     try:
         settings = Settings.from_env()
         if body.enabled and settings.symbol != "BTC/USDT":
@@ -317,7 +337,7 @@ def update_live_settings(body: LiveSettingsUpdate, request: Request, auth: Auth)
             maximum = format(settings.max_position_quote, "f")
             raise HTTPException(422, f"Batas pembelian melebihi maksimum posisi {maximum} USDT.")
         store = LiveStore(live_database_path())
-        store.set_settings(body.enabled, limit, time.time_ns() // 1_000_000, expected_revision=body.revision)
+        store.set_settings(body.enabled, limit, time.time_ns() // 1_000_000, expected_revision=body.revision, **risk)
         return _public_live_status(store, settings)
     except LiveSettingsConflict:
         raise HTTPException(409, "Pengaturan sudah berubah. Segarkan lalu coba lagi.") from None

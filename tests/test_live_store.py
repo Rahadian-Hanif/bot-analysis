@@ -1,11 +1,14 @@
+import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from threading import Barrier
 
-from bot.live_store import LiveSettingsConflict, LiveStore
+from bot.live_store import _ORDER_SCHEMA, _STATE_SCHEMA, LiveSettingsConflict, LiveStore
 
 
 class LiveStoreTests(unittest.TestCase):
@@ -67,6 +70,36 @@ class LiveStoreTests(unittest.TestCase):
                 state = job.result(timeout=6)
                 self.assertFalse(state.enabled)
                 self.assertEqual(state.order_limit, Decimal("8"))
+
+    def test_risk_migration_preserves_existing_live_state_and_fill(self):
+        path = self.path.parent / "pre-risk.db"
+        with closing(sqlite3.connect(path)) as connection, connection:
+            connection.execute(_STATE_SCHEMA)
+            connection.execute(_ORDER_SCHEMA)
+            connection.execute(
+                """
+                INSERT INTO live_state (id, enabled, order_limit, revision, quantity, entry_cost)
+                VALUES (1, 1, '8', 7, '0.25', '5')
+                """
+            )
+            connection.execute(
+                """
+                INSERT INTO live_orders (client_id, candle_close, created_ms, side, price, quantity,
+                                         order_id, status, executed_qty, executed_quote)
+                VALUES ('existing', 100, 200, 'BUY', '20', '0.25', '1', 'filled', '0.25', '5')
+                """
+            )
+        store = LiveStore(path)
+        store.initialize()
+        state = store.snapshot()
+        self.assertTrue(state.enabled)
+        self.assertEqual(state.order_limit, Decimal("8"))
+        self.assertEqual(state.revision, 7)
+        self.assertEqual(state.quantity, Decimal("0.25"))
+        self.assertEqual(state.daily_loss_limit(Decimal("30")), Decimal("30"))
+        self.assertIsNone(state.max_daily_buy_orders)
+        self.assertEqual(store.daily_buy_orders(200), 1)
+        self.assertEqual(store.recent_orders()[0].client_id, "existing")
 
     def test_concurrent_claim_has_one_winner_and_unknown_order_survives_restart(self):
         self.store.set_settings(True, Decimal("8"), 100)
@@ -136,7 +169,7 @@ class LiveStoreTests(unittest.TestCase):
         self.assertIsNone(next_buy)
         self.assertIsNone(self.store.pending_order())
 
-    def test_daily_halt_blocks_buy_until_new_utc_day(self):
+    def test_daily_halt_blocks_buy_until_new_day(self):
         self.store.set_settings(True, Decimal("8"), 100)
         self.store.start_day("2026-12-12", Decimal("1"))
         self.store.halt_for_day("2026-12-12")
@@ -149,3 +182,37 @@ class LiveStoreTests(unittest.TestCase):
         self.assertFalse(state.daily_halted)
         self.assertEqual(state.day_start_equity, Decimal("2"))
         self.assertIsNotNone(self.claim())
+
+    def test_daily_buy_limit_counts_partial_fills_once_and_rolls_over_at_wib_midnight(self):
+        # 16:59 UTC is 23:59 in Jakarta, so both dates below fall on the same UTC day.
+        before_midnight = int(datetime(2026, 12, 12, 16, 59, tzinfo=timezone.utc).timestamp()) * 1000
+        state = self.store.set_settings(True, Decimal("8"), before_midnight - 1_000, max_daily_buy_orders=1)
+
+        def claim(created_ms, side="BUY"):
+            return self.store.claim_order(
+                side=side, candle_close=created_ms - 1, created_ms=created_ms,
+                price=Decimal("20"), quantity=Decimal("0.1"), expected_revision=state.revision,
+            )
+
+        no_fill = claim(before_midnight)
+        self.assertIsNone(claim(before_midnight + 1))  # Pending orders still block.
+        self.settle(no_fill.client_id, order_id="1", status="canceled", qty="0", quote="0")
+        self.assertEqual(self.store.daily_buy_orders(before_midnight + 1), 0)
+
+        partial = claim(before_midnight + 10)
+        self.settle(partial.client_id, order_id="2", status="expired", qty="0.05", quote="1")
+        self.settle(partial.client_id, order_id="2", status="expired", qty="0.05", quote="1")
+        self.store = LiveStore(self.path)
+        self.store.initialize()
+        self.assertEqual(self.store.daily_buy_orders(before_midnight + 11), 1)
+        self.assertIsNone(claim(before_midnight + 20))
+
+        sell = self.store.claim_order(
+            side="SELL", candle_close=before_midnight + 29, created_ms=before_midnight + 30,
+            price=Decimal("20"), quantity=Decimal("0.05"), expected_revision=state.revision,
+        )
+        self.assertIsNotNone(sell)
+        self.settle(sell.client_id, order_id="3", qty="0.05", quote="1")
+        self.assertEqual(self.store.daily_buy_orders(before_midnight + 31), 1)
+        self.assertEqual(self.store.daily_buy_orders(before_midnight + 60_000), 0)
+        self.assertIsNotNone(claim(before_midnight + 60_000))

@@ -14,10 +14,11 @@ import httpx
 
 from .config import INTERVAL_MS, Settings, database_path
 from .evaluate import evaluation_progress
-from .live_store import LiveOrder, LiveStore, live_database_path
+from .live_store import LiveOrder, LiveState, LiveStore, live_database_path
 from .monitor_health import WorkerHealth, read_worker_health
 from .monitor_store import (
     Alert,
+    LiveHealthWatch,
     LiveOrderCursor,
     MonitorState,
     enqueue_notification,
@@ -28,8 +29,10 @@ from .monitor_store import (
     notification_exists,
     observation_transaction,
     postpone_notification,
+    read_live_health_watch,
     read_live_order_cursor,
     read_monitor_state,
+    write_live_health_watch,
     write_live_order_cursor,
     write_monitor_state,
 )
@@ -109,6 +112,8 @@ def _worker_alerts(
     source_problem: str | None,
     now: int,
     settings: Settings,
+    *,
+    live_enabled: bool = False,
 ) -> tuple[MonitorState, list[Alert]]:
     alerts = []
     market = _market(settings)
@@ -129,7 +134,10 @@ def _worker_alerts(
     if reason is not None and state.outage_id is None:
         outage_id = uuid4().hex
         state = replace(state, outage_id=outage_id)
-        alerts.append(Alert(f"outage:{outage_id}", f"Pemantauan paper {market} mendeteksi gangguan.\n{reason}"))
+        message = f"Pemantauan paper {market} mendeteksi gangguan.\n{reason}"
+        if live_enabled:
+            message += "\nWorker live memakai sinyal candle dari worker paper ini."
+        alerts.append(Alert(f"outage:{outage_id}", message))
     elif (
         reason is None and state.outage_id is not None and latest is not None
         and health is not None and health.consecutive_failures == 0 and health.last_success_at is not None
@@ -256,13 +264,91 @@ def _new_live_order_alerts(connection: sqlite3.Connection, live_path: str, now: 
     return alerts
 
 
+def _read_live_worker(path: str) -> LiveState | None:
+    try:
+        return LiveStore(path).snapshot()
+    except (sqlite3.Error, ValueError, InvalidOperation) as exc:
+        logger.debug("Status worker live belum dapat dibaca (%s).", type(exc).__name__)
+        return None
+
+
+def _live_issue(
+    live: LiveState | None, paper: dict | None, now: int, settings: Settings,
+) -> tuple[str | None, str, int]:
+    grace = max(90, 3 * settings.poll_seconds) * 1000
+    observation = _OBSERVATION_SECONDS * 1000
+    if live is None:
+        return "source", "Status worker live tidak dapat dibaca.", grace
+    if now - live.enabled_since_ms >= grace:
+        heartbeat = live.heartbeat_ms
+        if heartbeat is None:
+            return "heartbeat", "Worker live belum mengirim heartbeat.", observation
+        if live.activity_state == "offline" or now - max(heartbeat, live.enabled_since_ms) > grace:
+            return "heartbeat", "Heartbeat worker live berhenti atau terlambat.", observation
+        latest = paper["latest_decision"] if paper is not None else None
+        if latest is None:
+            return "candles", "Worker live belum mendapat data candle tertutup dari worker paper.", observation
+        if now - latest["candle_close"] > INTERVAL_MS[settings.interval] + grace:
+            return "candles", "Candle tertutup terbaru terlambat. Worker live menunggu sinyal baru.", observation
+    if live.activity_state == "error":
+        delay = max(2 * _OBSERVATION_SECONDS, 2 * settings.poll_seconds) * 1000
+        return "errors", "Worker live terus melaporkan kendala API atau operasional. Lihat status Trading Live.", delay
+    return None, "", observation
+
+
+def _live_health_alerts(
+    connection: sqlite3.Connection, live: LiveState | None, paper: dict | None, now: int, settings: Settings,
+    *, paper_outage: bool,
+) -> list[Alert]:
+    saved = read_live_health_watch(connection)
+    if live is not None and not live.enabled:
+        if saved is not None:
+            write_live_health_watch(connection, None)
+        return []
+    if live is None and saved is None:
+        return []
+
+    enabled_since = live.enabled_since_ms if live is not None else saved.enabled_since_ms
+    if saved is not None and saved.enabled_since_ms == enabled_since:
+        watch = saved
+    else:
+        watch = LiveHealthWatch(enabled_since, now)
+    reason, details, delay = _live_issue(live, paper, now, settings)
+    if reason != watch.condition:
+        watch = replace(watch, condition=reason, condition_since_ms=now)
+
+    alerts = []
+    if now - watch.condition_since_ms >= delay:
+        if reason is None and watch.outage_id is not None:
+            alerts.append(Alert(
+                f"live-health:recovery:{watch.outage_id}",
+                f"Worker live {_market(settings)} pulih. Heartbeat, candle, dan status worker kembali sehat.",
+            ))
+            watch = replace(watch, outage_id=None)
+        elif reason is not None and watch.outage_id is None and not (reason == "candles" and paper_outage):
+            outage_id = uuid4().hex
+            watch = replace(watch, outage_id=outage_id)
+            alerts.append(Alert(
+                f"live-health:outage:{outage_id}",
+                f"Pemantauan worker live {_market(settings)} mendeteksi gangguan.\n{details}",
+            ))
+
+    if saved != watch:
+        write_live_health_watch(connection, watch)
+    return alerts
+
+
 def observe(
     paper_path: str, monitor_path: str, settings: Settings, now: int, *, live_path: str | None = None
 ) -> list[Alert]:
     with observation_transaction(monitor_path) as connection:
         state = read_monitor_state(connection, now)
         status, health, source_problem = _read_worker(paper_path, settings)
-        state, alerts = _worker_alerts(state, status, health, source_problem, now, settings)
+        live_path = live_path or live_database_path()
+        live = _read_live_worker(live_path)
+        state, alerts = _worker_alerts(
+            state, status, health, source_problem, now, settings, live_enabled=bool(live and live.enabled),
+        )
         if status is not None:
             state, risk_alerts = _new_risk_alerts(paper_path, settings, state, status)
             alerts.extend(risk_alerts)
@@ -271,7 +357,8 @@ def observe(
                 if evaluation_alert is not None:
                     alerts.append(evaluation_alert)
 
-        alerts.extend(_new_live_order_alerts(connection, live_path or live_database_path(), now))
+        alerts.extend(_new_live_order_alerts(connection, live_path, now))
+        alerts.extend(_live_health_alerts(connection, live, status, now, settings, paper_outage=state.outage_id is not None))
 
         queued_alerts = [alert for alert in alerts if enqueue_notification(connection, alert)]
         write_monitor_state(connection, state)

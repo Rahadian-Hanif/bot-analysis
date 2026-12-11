@@ -6,7 +6,11 @@
   const field = (name) => document.getElementById(`trading-${name}`);
   const form = field("settings");
   const cap = field("cap");
+  const lossCap = field("loss-cap");
+  const buyCap = field("buy-cap");
+  const inputs = [cap, lossCap, buyCap];
   const save = field("save");
+  const reset = field("reset");
   const activate = field("activate");
   const pause = field("pause");
   const confirm = field("confirm");
@@ -28,8 +32,9 @@
     minute: "2-digit",
     second: "2-digit",
   });
+  const countFormat = new Intl.NumberFormat("id-ID");
   let snapshot;
-  let draftChanged = false;
+  let draftRevision = null;
   let saving = false;
   let confirmation;
   let refreshRequest;
@@ -62,8 +67,10 @@
   }
 
   function renderControls() {
-    cap.disabled = !snapshot || saving;
-    save.disabled = !snapshot || saving || !draftChanged;
+    for (const input of inputs) input.disabled = !snapshot || saving;
+    save.disabled = !snapshot || saving || draftRevision === null;
+    reset.hidden = draftRevision === null;
+    reset.disabled = saving;
     activate.hidden = snapshot?.enabled === true;
     activate.disabled = !snapshot || saving;
     pause.hidden = snapshot?.enabled !== true;
@@ -121,8 +128,12 @@
 
   function render(data) {
     snapshot = data;
-    if (!draftChanged) cap.value = data.order_limit_usdt.replace(".", ",");
-    text("cap-note", `Batas tersimpan ${amount(data.order_limit_usdt, "USDT")} per pembelian, termasuk biaya.`);
+    if (draftRevision === null) {
+      cap.value = data.order_limit_usdt.replace(".", ",");
+      lossCap.value = data.max_daily_loss_usdt.replace(".", ",");
+      buyCap.value = data.max_daily_buy_orders ?? "";
+    }
+    text("cap-note", `Batas tersimpan ${amount(data.order_limit_usdt, "USDT")}, termasuk biaya.`);
     field("mode").dataset.state = data.enabled ? "ready" : "waiting";
     text("mode", data.enabled ? "Live diaktifkan" : "Live dijeda");
     text("worker-message", data.activity_message || "Menunggu status worker.");
@@ -134,6 +145,9 @@
     text("entry-cost", amount(data.entry_cost_usdt, "USDT"));
     text("realized", amount(data.realized_pnl_usdt, "USDT"));
     text("daily-loss", amount(data.max_daily_loss_usdt, "USDT"));
+    const used = countFormat.format(data.daily_buy_orders);
+    const limit = data.max_daily_buy_orders === null ? "" : ` / ${countFormat.format(data.max_daily_buy_orders)}`;
+    text("daily-buys", `${used}${limit}`);
     text("stop-loss", amount(data.stop_loss_pct, "%"));
     renderOrders(data.orders);
     renderControls();
@@ -174,12 +188,47 @@
     }
   }
 
-  function readCap() {
-    const value = cap.value.trim().replace(",", ".");
+  function decimalText(input) {
+    return input.value.trim().replace(",", ".");
+  }
+
+  function comparableAmount(value) {
+    const [whole, fraction] = value.split(".");
+    const digits = whole.replace(/^0+(?=\d)/, "");
+    const decimals = fraction?.replace(/0+$/, "");
+    return decimals ? `${digits}.${decimals}` : digits;
+  }
+
+  function readPositiveAmount(input) {
+    const value = decimalText(input);
     if (/^\d{1,8}(?:\.\d{1,8})?$/.test(value) && /[1-9]/.test(value)) return value;
-    cap.setCustomValidity("Masukkan nominal positif yang valid, misalnya 8 atau 8,50.");
-    cap.reportValidity();
+    input.setCustomValidity("Masukkan nominal positif yang valid, misalnya 8 atau 8,50.");
+    input.reportValidity();
     return null;
+  }
+
+  function settingsFromForm(enabled) {
+    const orderLimit = readPositiveAmount(cap);
+    if (orderLimit === null) return null;
+    const lossLimit = readPositiveAmount(lossCap);
+    if (lossLimit === null) return null;
+    const countLimit = buyCap.value.trim();
+    if (countLimit && !/^\d{1,8}$/.test(countLimit)) {
+      buyCap.setCustomValidity("Masukkan jumlah pembelian bulat mulai dari 0, atau kosongkan.");
+      buyCap.reportValidity();
+      return null;
+    }
+    if (draftRevision !== null && draftRevision !== snapshot.revision) {
+      showMessage("Pengaturan berubah di sesi lain. Batalkan perubahan untuk memuat nilai terbaru.", "error");
+      return null;
+    }
+    const payload = { enabled, revision: snapshot.revision, order_limit_usdt: orderLimit };
+    if (comparableAmount(lossLimit) !== comparableAmount(snapshot.max_daily_loss_usdt)) {
+      payload.max_daily_loss_usdt = lossLimit;
+    }
+    const maxBuys = countLimit ? Number(countLimit) : null;
+    if (maxBuys !== snapshot.max_daily_buy_orders) payload.max_daily_buy_orders = maxBuys;
+    return payload;
   }
 
   async function submitSettings(payload, success, keepDraft = false) {
@@ -210,7 +259,8 @@
         showMessage(typeof data?.detail === "string" ? data.detail : "Pengaturan belum dapat disimpan.", "error");
         return;
       }
-      if (!keepDraft) draftChanged = false;
+      if (!keepDraft) draftRevision = null;
+      else if (draftRevision === payload.revision) draftRevision = data.revision;
       render(data);
       showMessage(success, "saved");
     } catch {
@@ -233,23 +283,37 @@
     }
   }
 
-  cap.addEventListener("input", () => {
-    cap.setCustomValidity("");
-    draftChanged = cap.value.trim().replace(",", ".") !== snapshot?.order_limit_usdt;
+  for (const input of inputs) input.addEventListener("input", () => {
+    input.setCustomValidity("");
+    if (!snapshot) return;
+    const changed = comparableAmount(decimalText(cap)) !== comparableAmount(snapshot.order_limit_usdt)
+      || comparableAmount(decimalText(lossCap)) !== comparableAmount(snapshot.max_daily_loss_usdt)
+      || buyCap.value.trim() !== String(snapshot.max_daily_buy_orders ?? "");
+    draftRevision = changed ? (draftRevision ?? snapshot.revision) : null;
     renderControls();
+  });
+  reset.addEventListener("click", () => {
+    if (!snapshot || saving) return;
+    draftRevision = null;
+    for (const input of inputs) input.setCustomValidity("");
+    render(snapshot);
+    showMessage("", "");
   });
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     if (!snapshot || saving) return;
-    const value = readCap();
-    if (value) submitSettings({ enabled: snapshot.enabled, order_limit_usdt: value, revision: snapshot.revision }, "Batas pembelian disimpan.");
+    const settings = settingsFromForm(snapshot.enabled);
+    if (settings) submitSettings(settings, "Pengaturan live disimpan.");
   });
   activate.addEventListener("click", () => {
     if (!snapshot || snapshot.enabled || saving) return;
-    const value = readCap();
-    if (!value) return;
-    confirmation = { enabled: true, order_limit_usdt: value, revision: snapshot.revision };
-    text("confirm-detail", `Bot dapat mengirim order riil BTC/USDT dengan batas ${amount(value, "USDT")} per pembelian, termasuk biaya.`);
+    confirmation = settingsFromForm(true);
+    if (!confirmation) return;
+    const purchase = amount(confirmation.order_limit_usdt, "USDT");
+    const loss = amount(confirmation.max_daily_loss_usdt ?? snapshot.max_daily_loss_usdt, "USDT");
+    const number = Object.hasOwn(confirmation, "max_daily_buy_orders") ? confirmation.max_daily_buy_orders : snapshot.max_daily_buy_orders;
+    const count = number === null ? "tanpa batas jumlah pembelian" : `maksimal ${countFormat.format(number)} pembelian per hari`;
+    text("confirm-detail", `Order riil BTC/USDT memakai batas ${purchase} per pembelian termasuk biaya, batas rugi ${loss} per hari, dan ${count}.`);
     confirm.returnValue = "";
     confirm.showModal();
   });

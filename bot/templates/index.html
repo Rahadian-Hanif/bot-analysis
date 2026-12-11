@@ -6,12 +6,13 @@
   <meta name="color-scheme" content="dark">
   <title>Dashboard · Bot Analisis Tokocrypto</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/dashboard.css?v=8">
+  <link rel="stylesheet" href="/static/dashboard.css?v=9">
   <script src="/static/dashboard.js?v=3" defer></script>
   <script src="/static/evaluation.js?v=3" defer></script>
+  <script src="/static/signal_quality.js?v=1" defer></script>
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
-  <script src="/static/live.js?v=1" defer></script>
+  <script src="/static/live.js?v=2" defer></script>
   <script src="/static/live_report.js?v=1" defer></script>
 </head>
 <body>
@@ -208,6 +209,42 @@
           </div>
         </section>
       </div>
+
+      <section class="panel history-panel signal-quality" aria-labelledby="signal-quality-title">
+        <div class="panel-heading">
+          <div>
+            <h2 id="signal-quality-title">Kualitas sinyal</h2>
+            <p class="subtle">Pergerakan harga sesuai arah sinyal setelah 1, 3, dan 6 candle, sebelum biaya.</p>
+          </div>
+          <div class="signal-tools">
+            <button class="button" id="signal-quality-refresh" type="button">Segarkan sinyal</button>
+            <button class="button" id="signal-quality-export" type="button" disabled>Unduh CSV</button>
+          </div>
+        </div>
+        <p id="signal-quality-status" class="subtle signal-context" role="status" hidden></p>
+        <div id="signal-quality-report" hidden>
+          <p id="signal-quality-window" class="subtle signal-context"></p>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="Ringkasan hasil per arah sinyal">
+            <table class="evaluation-table">
+              <thead><tr><th scope="col">Rata-rata dan hasil positif</th><th scope="col" class="number">1 candle</th><th scope="col" class="number">3 candle</th><th scope="col" class="number">6 candle</th></tr></thead>
+              <tbody><tr><th scope="row">BUY</th><td id="signal-buy-1" class="number">—</td><td id="signal-buy-3" class="number">—</td><td id="signal-buy-6" class="number">—</td></tr>
+                <tr><th scope="row">SELL</th><td id="signal-sell-1" class="number">—</td><td id="signal-sell-3" class="number">—</td><td id="signal-sell-6" class="number">—</td></tr></tbody>
+            </table>
+          </div>
+          <div class="panel-heading signal-rows-heading">
+            <h3>Riwayat sinyal</h3>
+            <label class="filter" for="signal-quality-filter">Sinyal
+              <select id="signal-quality-filter"><option value="">Semua</option><option value="BUY">BUY</option><option value="SELL">SELL</option></select>
+            </label>
+          </div>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="Riwayat hasil sinyal BUY dan SELL">
+            <table>
+              <thead><tr><th scope="col">Candle (WIB)</th><th scope="col">Sinyal</th><th scope="col">Paper</th><th scope="col">Live</th><th scope="col" class="number">+1 candle</th><th scope="col" class="number">+3 candle</th><th scope="col" class="number">+6 candle</th></tr></thead>
+              <tbody id="signal-quality-rows"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
     </section>
 
     <section id="account-view" role="tabpanel" aria-labelledby="show-account" tabindex="0" aria-busy="false" hidden>
@@ -290,8 +327,19 @@
             <input id="trading-cap" name="order_limit_usdt" type="text" inputmode="decimal" autocomplete="off" aria-describedby="trading-cap-note" required disabled>
             <p id="trading-cap-note" class="subtle">Termasuk biaya per order.</p>
           </div>
+          <div class="trading-limit">
+            <label for="trading-loss-cap">Batas rugi harian (USDT)</label>
+            <input id="trading-loss-cap" name="max_daily_loss_usdt" type="text" inputmode="decimal" autocomplete="off" aria-describedby="trading-loss-note" required disabled>
+            <p id="trading-loss-note" class="subtle">Hari berganti pukul 00.00 WIB.</p>
+          </div>
+          <div class="trading-limit">
+            <label for="trading-buy-cap">Maksimum pembelian harian</label>
+            <input id="trading-buy-cap" name="max_daily_buy_orders" type="text" inputmode="numeric" autocomplete="off" aria-describedby="trading-buy-note" disabled>
+            <p id="trading-buy-note" class="subtle">Kosong berarti tanpa batas jumlah. Isi 0 untuk menjeda pembelian.</p>
+          </div>
           <div class="trading-actions">
-            <button id="trading-save" class="button" type="submit" disabled>Simpan batas</button>
+            <button id="trading-save" class="button" type="submit" disabled>Simpan pengaturan</button>
+            <button id="trading-reset" class="button" type="button" hidden>Batalkan perubahan</button>
             <button id="trading-activate" class="button" type="button" disabled>Aktifkan live</button>
             <button id="trading-pause" class="button" type="button" hidden>Jeda live</button>
           </div>
@@ -307,6 +355,7 @@
           <div><dt>Modal dalam posisi</dt><dd id="trading-entry-cost">—</dd></div>
           <div><dt>Laba/rugi terealisasi</dt><dd id="trading-realized">—</dd></div>
           <div><dt>Batas rugi harian (WIB)</dt><dd id="trading-daily-loss">—</dd></div>
+          <div><dt>Pembelian hari ini (WIB)</dt><dd id="trading-daily-buys">—</dd></div>
           <div><dt>Stop loss</dt><dd id="trading-stop-loss">—</dd></div>
         </dl>
       </section>

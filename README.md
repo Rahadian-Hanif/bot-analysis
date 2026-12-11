@@ -82,6 +82,10 @@ Pilih **Aktifkan Live** untuk mulai menerima sinyal dari candle baru. **Jeda** m
 
 Tab **Trading Live** juga memuat catatan keputusan per candle dan evaluasi live vs. paper yang memasangkan arah order serta candle yang sama. Evaluasi memakai harga isi aktual dan biaya yang tercatat. P&L perbandingan tampil saat ada posisi yang sudah ditutup dan bisa dibandingkan. Monitor Telegram membaca ledger live untuk mengabarkan hasil order atau status yang belum pasti.
 
+Ubah **Batas rugi harian** dan **Maksimum pembelian harian** dari tab yang sama. Jumlah beli menghitung order dengan eksekusi penuh atau sebagian sejak 00.00 WIB. Kosongkan batas jumlah untuk menggunakan perilaku awal, atau isi nol untuk menjeda pembelian sambil tetap mengizinkan penjualan posisi yang dikelola bot. Monitor juga mengabarkan gangguan worker live yang berlanjut dan pemulihannya.
+
+Tab **Evaluasi Strategi** mengukur perubahan harga sesuai arah sinyal BUY atau SELL setelah 1, 3, dan 6 candle berturut-turut, termasuk sinyal yang dilewati bot. Angka tersebut menunjukkan pergerakan harga sebelum biaya. Unduh hingga 50 baris sinyal terbaru melalui **Unduh CSV** untuk ditinjau terpisah.
+
 ## CI/CD GitHub Actions
 
 Workflow **CI** memeriksa logika bot dan konfigurasi Compose pada push dan pull request. Workflow **Deploy to VPS** dijalankan manual dari branch default dan menjalankan CI lagi sebelum menerbitkan image ke GHCR. Deploy memeriksa koneksi PostgreSQL dan akun awal sebelum mengganti layanan yang berjalan, lalu memeriksa kesehatan API melalui Nginx.

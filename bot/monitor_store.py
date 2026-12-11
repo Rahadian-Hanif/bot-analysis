@@ -33,6 +33,14 @@ CREATE TABLE IF NOT EXISTS live_order_cursor (
     initial_created_since INTEGER NOT NULL,
     last_candle_close INTEGER
 );
+
+CREATE TABLE IF NOT EXISTS live_health_watch (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled_since_ms INTEGER NOT NULL,
+    condition TEXT,
+    condition_since_ms INTEGER NOT NULL,
+    outage_id TEXT
+);
 """
 
 
@@ -50,6 +58,14 @@ class MonitorState:
 class LiveOrderCursor:
     initial_created_since: int
     last_candle_close: int | None = None
+
+
+@dataclass(frozen=True)
+class LiveHealthWatch:
+    enabled_since_ms: int
+    condition_since_ms: int
+    condition: str | None = None
+    outage_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -148,6 +164,31 @@ def write_live_order_cursor(connection: sqlite3.Connection, cursor: LiveOrderCur
             last_candle_close = excluded.last_candle_close
         """,
         (cursor.initial_created_since, cursor.last_candle_close),
+    )
+
+
+def read_live_health_watch(connection: sqlite3.Connection) -> LiveHealthWatch | None:
+    row = connection.execute(
+        "SELECT enabled_since_ms, condition_since_ms, condition, outage_id FROM live_health_watch WHERE id = 1"
+    ).fetchone()
+    return LiveHealthWatch(**dict(row)) if row is not None else None
+
+
+def write_live_health_watch(connection: sqlite3.Connection, watch: LiveHealthWatch | None) -> None:
+    if watch is None:
+        connection.execute("DELETE FROM live_health_watch WHERE id = 1")
+        return
+    connection.execute(
+        """
+        INSERT INTO live_health_watch (id, enabled_since_ms, condition_since_ms, condition, outage_id)
+        VALUES (1, ?, ?, ?, ?)
+        ON CONFLICT (id) DO UPDATE SET
+            enabled_since_ms = excluded.enabled_since_ms,
+            condition_since_ms = excluded.condition_since_ms,
+            condition = excluded.condition,
+            outage_id = excluded.outage_id
+        """,
+        (watch.enabled_since_ms, watch.condition_since_ms, watch.condition, watch.outage_id),
     )
 
 

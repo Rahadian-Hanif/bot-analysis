@@ -52,6 +52,19 @@ class LiveWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(candidate)
         self.assertIn("stop loss", message)
 
+    def test_projected_entry_uses_configured_daily_loss(self):
+        self.store.set_settings(True, Decimal("8"), now_ms(), max_daily_loss=Decimal("0.1"))
+        state = self.store.start_day("2026-12-12", ZERO)
+        candidate, message = propose_order(state, "BUY", self.market, self.settings)
+        self.assertIsNone(candidate)
+        self.assertIn("batas rugi harian", message)
+
+    def test_buy_limit_blocks_new_buys(self):
+        self.store.set_settings(True, Decimal("8"), now_ms(), max_daily_buy_orders=1)
+        candidate, message = propose_order(self.store.snapshot(), "BUY", self.market, self.settings, daily_buy_orders=1)
+        self.assertIsNone(candidate)
+        self.assertIn("jumlah pembelian harian", message)
+
     async def test_restart_reconciles_unknown_order_without_resubmission(self):
         skipped = LiveDecision(self.close, "BUY", "SKIP", "Data pasar belum tersedia.")
         self.store.record_decision(skipped)

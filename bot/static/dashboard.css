@@ -98,6 +98,19 @@ h2 { font-size: 1.02rem; font-weight: 680; letter-spacing: -0.025em; }
 }
 .button:hover:not(:disabled), .filter select:hover { background: #2a3749; }
 .notice { margin: 0 0 16px; padding: 11px 13px; border: 1px solid #5f4d38; border-radius: 8px; background: #292420; color: #ffdaab; font-size: 0.88rem; }
+.live-ticker { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; margin-bottom: 12px; padding: 13px 17px; border: 1px solid #31574d; border-radius: var(--radius); background: #14231f; }
+.live-ticker-quote { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; min-width: 0; }
+.live-ticker h2 { color: #c2e3d8; font-size: 0.92rem; font-weight: 650; }
+.live-ticker-value { color: #edf6f2; font-size: clamp(1.25rem, 2.8vw, 1.65rem); font-variant-numeric: tabular-nums; font-weight: 690; letter-spacing: -0.035em; overflow-wrap: anywhere; }
+#live-unit { color: var(--muted); font-size: 0.8rem; font-weight: 550; letter-spacing: normal; }
+.live-ticker-meta { display: grid; justify-items: end; gap: 4px; margin-left: auto; text-align: right; }
+.live-state { color: var(--muted); font-size: 0.82rem; font-weight: 650; }
+.live-state::before { display: inline-block; width: 7px; height: 7px; margin: 0 6px 1px 0; border-radius: 50%; background: currentColor; content: ""; }
+.live-state[data-state="live"] { color: var(--accent); }
+.live-state[data-state="stale"] { color: var(--fast); }
+.live-state[data-state="offline"] { color: var(--sell); }
+.live-updated { color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+.live-updated:empty { display: none; }
 .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 0 0 16px; }
 .metric, .panel { min-width: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
 .metric { min-height: 108px; padding: 15px 17px; }
@@ -187,6 +200,8 @@ tbody tr:hover { background: #192231; }
   .masthead-inner { min-height: 57px; }
   .market-name { display: none; }
   .analysis-aside { grid-template-columns: minmax(0, 1fr); }
+  .live-ticker { padding: 12px; }
+  .live-ticker-quote { align-items: start; flex-direction: column; }
   .metric { padding: 12px; min-height: 88px; }
   .panel { padding: 14px; }
   .table-scroll { margin-inline: -14px; margin-bottom: -14px; }

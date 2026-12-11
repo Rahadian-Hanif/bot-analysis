@@ -32,6 +32,13 @@ const amountFormat = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 2 }
 const smallAmountFormat = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 8 });
 const deltaFormat = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 2, signDisplay: "exceptZero" });
 const state = { status: null, decisions: [], chart: "price", limit: 12, loading: false, chartWidth: 0 };
+const ticker = {
+  market: "", symbol: "", socket: null, eventTime: 0, retryDelay: 1000,
+  retryTimer: null, staleTimer: null, connectionTimer: null,
+};
+const tickerLabels = {
+  connecting: "Menghubungkan", live: "Live", stale: "Data tertahan", offline: "Terputus",
+};
 class SessionExpired extends Error {}
 
 function setText(id, value) {
@@ -50,6 +57,102 @@ function amount(value, unit = "", detail = false) {
   if (parsed === null) return "—";
   const formatter = detail || (parsed !== 0 && Math.abs(parsed) < 1) ? smallAmountFormat : amountFormat;
   return `${formatter.format(parsed)}${unit ? ` ${unit}` : ""}`;
+}
+
+function setTickerState(kind) {
+  byId("live-state").dataset.state = kind;
+  setText("live-state", tickerLabels[kind]);
+}
+
+function stopTicker() {
+  clearTimeout(ticker.retryTimer);
+  clearTimeout(ticker.staleTimer);
+  clearTimeout(ticker.connectionTimer);
+  const socket = ticker.socket;
+  ticker.socket = null;
+  if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
+}
+
+function retryTicker() {
+  stopTicker();
+  setTickerState(ticker.eventTime ? "stale" : "offline");
+  if (!ticker.symbol || !navigator.onLine) return;
+  const delay = ticker.retryDelay;
+  ticker.retryDelay = Math.min(delay * 2, 30000);
+  ticker.retryTimer = setTimeout(connectTicker, delay + Math.random() * 450);
+}
+
+function watchTicker(socket) {
+  clearTimeout(ticker.staleTimer);
+  clearTimeout(ticker.connectionTimer);
+  ticker.staleTimer = setTimeout(() => {
+    if (ticker.socket === socket) setTickerState("stale");
+  }, 15000);
+  ticker.connectionTimer = setTimeout(() => {
+    if (ticker.socket === socket) retryTicker();
+  }, 90000);
+}
+
+function connectTicker() {
+  if (!ticker.symbol || !navigator.onLine || typeof WebSocket === "undefined") {
+    setTickerState("offline");
+    return;
+  }
+  setTickerState(ticker.eventTime ? "stale" : "connecting");
+  let socket;
+  try {
+    socket = new WebSocket(`wss://stream-cloud.tokocrypto.site/ws/${ticker.symbol.toLowerCase()}@miniTicker`);
+  } catch {
+    retryTicker();
+    return;
+  }
+  ticker.socket = socket;
+  ticker.connectionTimer = setTimeout(() => {
+    if (ticker.socket === socket) retryTicker();
+  }, 15000);
+  socket.addEventListener("open", () => {
+    if (ticker.socket === socket) watchTicker(socket);
+  });
+  socket.addEventListener("message", (message) => {
+    if (ticker.socket !== socket) return;
+    let update;
+    try {
+      update = JSON.parse(message.data);
+    } catch {
+      return;
+    }
+    if (update?.e !== "24hrMiniTicker" || update.s !== ticker.symbol) return;
+    const price = number(update.c);
+    const timestamp = update.E;
+    if (price === null || price <= 0 || !Number.isSafeInteger(timestamp) ||
+        timestamp <= ticker.eventTime || !Number.isFinite(new Date(timestamp).getTime())) return;
+
+    ticker.eventTime = timestamp;
+    ticker.retryDelay = 1000;
+    setText("live-price", amount(price));
+    setText("live-updated", `${clockTime.format(timestamp)} WIB`);
+    setTickerState("live");
+    watchTicker(socket);
+  });
+  for (const event of ["close", "error"]) {
+    socket.addEventListener(event, () => {
+      if (ticker.socket === socket) retryTicker();
+    });
+  }
+}
+
+function setTickerMarket(market) {
+  if (market === ticker.market) return;
+  stopTicker();
+  const pair = /^([A-Z0-9]+)\/([A-Z0-9]+)$/.exec(market);
+  ticker.market = market;
+  ticker.symbol = pair ? pair[1] + pair[2] : "";
+  ticker.eventTime = 0;
+  ticker.retryDelay = 1000;
+  setText("live-price", "—");
+  setText("live-unit", pair?.[2] ?? "");
+  setText("live-updated", "Menunggu harga");
+  connectTicker();
 }
 
 function action(value) {
@@ -279,6 +382,7 @@ async function refresh() {
     const [status, history] = await Promise.all([getJson("/api/status"), getJson("/api/decisions?limit=100")]);
     state.status = status;
     state.decisions = history.decisions;
+    setTickerMarket(status.symbol);
     renderStatus();
     renderHistory();
     renderChart();
@@ -297,6 +401,7 @@ async function refresh() {
     const notice = state.status ? "API tidak merespons. Menampilkan data terakhir yang berhasil dimuat." : "API belum dapat dijangkau. Gunakan tombol Segarkan untuk mencoba lagi.";
     setHealth("Koneksi terputus", "offline", notice);
     if (!state.status) {
+      setTickerState("offline");
       setText("last-checked", "Belum ada respons API");
       setText("history-count", "Riwayat belum tersedia");
       byId("history-body").rows[0].cells[0].textContent = "Riwayat belum tersedia.";
@@ -345,5 +450,17 @@ const chartView = byId("chart-view");
 new ResizeObserver(() => {
   if (state.decisions.length && chartView.clientWidth !== state.chartWidth) renderChart();
 }).observe(chartView);
+window.addEventListener("offline", () => {
+  stopTicker();
+  setTickerState("offline");
+});
+window.addEventListener("online", () => {
+  stopTicker();
+  connectTicker();
+});
+window.addEventListener("pagehide", stopTicker);
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) connectTicker();
+});
 refresh();
 window.setInterval(refresh, 30000);

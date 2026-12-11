@@ -25,6 +25,8 @@ SQLite tersimpan di volume `bot-data`. Pertahankan direktori proyek Compose yang
 
 Dashboard membaca SQLite lewat API. Data MA cepat dan lambat tersedia untuk keputusan yang dicatat setelah fitur analisis ini dipasang. Riwayat keputusan sebelumnya tetap dapat dibaca.
 
+Panel harga live mengikuti mini ticker Tokocrypto melalui WebSocket publik dari browser, dengan pembaruan sekitar satu detik saat data tersedia. Dashboard menyimpan harga terakhir di layar saat sambungan tertunda, menandainya, lalu mencoba terhubung kembali. Keputusan bot tetap menggunakan candle yang sudah ditutup. [Dokumentasi mini ticker Tokocrypto](https://www.tokocrypto.com/apidocs/#individual-symbol-mini-ticker-stream)
+
 ## Login dashboard
 
 - Akun, sesi, dan batas percobaan disimpan di PostgreSQL pada schema `bot_analysis_auth`. Aplikasi membuat schema dan tabel yang diperlukan saat API pertama kali aktif. Worker dan riwayat trading tetap memakai SQLite.

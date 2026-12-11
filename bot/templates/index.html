@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="dark">
   <title>Dashboard · Bot Analisis Tokocrypto</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/dashboard.css?v=2">
-  <script src="/static/dashboard.js?v=2" defer></script>
+  <link rel="stylesheet" href="/static/dashboard.css?v=3">
+  <script src="/static/dashboard.js?v=3" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Ke konten utama</a>
@@ -41,6 +41,17 @@
 
     <p id="notice" class="notice" role="status" hidden></p>
     <p id="logout-error" class="notice" role="alert" hidden>Gagal keluar dari dashboard. Coba lagi.</p>
+
+    <section class="live-ticker" aria-labelledby="live-title">
+      <div class="live-ticker-quote">
+        <h2 id="live-title">Harga live Tokocrypto</h2>
+        <p class="live-ticker-value"><span id="live-price">—</span> <span id="live-unit"></span></p>
+      </div>
+      <div class="live-ticker-meta">
+        <span id="live-state" class="live-state" data-state="connecting" role="status">Menghubungkan</span>
+        <span id="live-updated" class="live-updated"></span>
+      </div>
+    </section>
 
     <dl class="metrics" aria-label="Ringkasan portofolio simulasi">
       <div class="metric">

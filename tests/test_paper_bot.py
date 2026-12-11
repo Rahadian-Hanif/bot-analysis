@@ -120,12 +120,17 @@ class DashboardAuthTests(unittest.IsolatedAsyncioTestCase):
                 async with httpx.AsyncClient(transport=transport, base_url="https://bot.test") as client:
                     path = "/api/trading/live"
                     self.assertEqual((await client.get(path)).status_code, 401)
+                    self.assertEqual((await client.get(path + "/decisions")).status_code, 401)
+                    self.assertEqual((await client.get(path + "/evaluation")).status_code, 401)
                     settings = {"enabled": True, "order_limit_usdt": "8", "revision": 0}
                     self.assertEqual((await client.put(path, json=settings)).status_code, 401)
                     client.cookies.set(auth.settings.cookie_name, "test-session")
                     state = (await client.get(path)).json()
                     self.assertFalse(state["enabled"])
                     self.assertEqual(state["order_limit_usdt"], "8")
+                    decisions = await client.get(path + "/decisions")
+                    self.assertEqual(decisions.status_code, 200)
+                    self.assertEqual(decisions.json(), {"decisions": []})
                     denied = await client.put(path, json=settings, headers={"Origin": "https://other.test"})
                     self.assertEqual(denied.status_code, 403)
                     origin = {"Origin": "https://bot.test"}

@@ -10,7 +10,7 @@ import httpx
 
 from bot.config import Settings
 from bot.live_exchange import Credentials, MarketSnapshot, OrderReport, VenueError
-from bot.live_store import LiveStore
+from bot.live_store import LiveDecision, LiveStore
 from bot.live_worker import LiveWorker, now_ms, propose_order
 
 
@@ -53,6 +53,8 @@ class LiveWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("stop loss", message)
 
     async def test_restart_reconciles_unknown_order_without_resubmission(self):
+        skipped = LiveDecision(self.close, "BUY", "SKIP", "Data pasar belum tersedia.")
+        self.store.record_decision(skipped)
         fill = OrderReport(
             order_id="21", status="expired", executed_qty=Decimal("0.00011"),
             executed_quote=Decimal("5.50"), commission_base=Decimal("0.00000011"),
@@ -70,6 +72,10 @@ class LiveWorkerTests(unittest.IsolatedAsyncioTestCase):
                     await LiveWorker(self.store, self.settings).tick(client)
                 order = self.store.pending_order()
                 self.assertIsNotNone(order)
+                self.store.record_decision(skipped)
+                decision = self.store.recent_decisions()[0]
+                self.assertEqual(decision.action, "BUY")
+                self.assertIn("lolos", decision.reason)
                 await LiveWorker(self.store, self.settings).tick(client)
                 self.assertEqual(self.store.pending_order().client_id, order.client_id)
                 self.store.set_settings(False, Decimal("8"), now_ms())

@@ -16,7 +16,7 @@ from .live_exchange import (
     Credentials, MarketSnapshot, OrderNotSent, OrderRejected, OrderReport, VenueError,
     find_order, read_market, submit_order,
 )
-from .live_store import LiveOrder, LiveSettingsConflict, LiveState, LiveStore, live_database_path
+from .live_store import LiveDecision, LiveOrder, LiveSettingsConflict, LiveState, LiveStore, live_database_path
 from .store import read_status
 
 
@@ -66,11 +66,17 @@ def propose_order(
     if close_size:
         liquidation_value = state.quantity * market.bid * (1 - FEE_RESERVE)
         stop_loss = liquidation_value <= state.entry_cost * (1 - settings.stop_loss)
-        if signal == "SELL" or stop_loss or state.daily_halted:
-            return Candidate("SELL", market.bid, close_size), ""
+        if state.daily_halted:
+            return Candidate("SELL", market.bid, close_size), "Batas rugi harian tercapai. Bot mencoba menutup posisi."
+        if stop_loss:
+            return Candidate("SELL", market.bid, close_size), "Harga mencapai pemicu stop loss."
+        if signal == "SELL":
+            return Candidate("SELL", market.bid, close_size), "Sinyal SELL memicu penutupan posisi."
         return None, "Bot masih memegang posisi BTC."
     if state.daily_halted:
         return None, "Batas rugi harian tercapai. Bot menunggu hari berikutnya."
+    if signal == "SELL":
+        return None, "Posisi BTC bot belum memenuhi ukuran minimum untuk dijual."
     if signal != "BUY":
         return None, "Menunggu sinyal BUY baru."
 
@@ -87,7 +93,7 @@ def propose_order(
         return None, "Estimasi rugi setelah pembelian melewati batas rugi harian."
     if liquidation <= entry_cost * (1 - settings.stop_loss):
         return None, "Estimasi biaya dan selisih harga langsung mencapai batas stop loss."
-    return Candidate("BUY", market.ask, size), ""
+    return Candidate("BUY", market.ask, size), "Sinyal BUY lolos pemeriksaan saldo, ukuran order, dan risiko."
 
 
 class LiveWorker:
@@ -179,9 +185,16 @@ class LiveWorker:
             self.activity(state.activity_state, state.activity_message)
             return
 
-        market = await read_market(client, credentials)
+        signal = decision["signal"]
+        try:
+            market = await read_market(client, credentials)
+        except VenueError as error:
+            self.store.record_decision(LiveDecision(close, signal, "SKIP", str(error)))
+            raise
         if not market.account_can_trade:
-            self.activity("error", "Akun Tokocrypto sedang tidak mengizinkan perdagangan spot.")
+            reason = "Akun Tokocrypto sedang tidak mengizinkan perdagangan spot."
+            self.store.record_decision(LiveDecision(close, signal, "SKIP", reason))
+            self.activity("error", reason)
             return
         current = self.store.snapshot()
         if current.revision != state.revision:
@@ -199,14 +212,16 @@ class LiveWorker:
         if current.revision != state.revision or not is_recent(close, self.settings.interval):
             return
 
-        candidate, reason = propose_order(current, decision["signal"], market, self.settings)
+        candidate, reason = propose_order(current, signal, market, self.settings)
         if candidate is None:
+            self.store.record_decision(LiveDecision(close, signal, "HOLD" if signal == "HOLD" else "SKIP", reason))
             self.last_checked = (close, current.revision)
             self.activity("waiting", reason)
             return
         order = self.store.claim_order(
             side=candidate.side, candle_close=close, price=candidate.price, quantity=candidate.quantity,
             expected_revision=current.revision, created_ms=now_ms(), expected_position=position,
+            decision=LiveDecision(close, signal, candidate.side, reason),
         )
         self.last_checked = (close, current.revision)
         if order is not None:
@@ -231,7 +246,8 @@ async def run() -> None:
                     else:
                         worker.activity("error", str(error))
                 except (sqlite3.Error, ValueError, ArithmeticError) as error:
-                    logger.error("Live worker paused this cycle (%s)", type(error).__name__)
+                    error_code = getattr(error, "sqlite_errorname", None) or type(error).__name__
+                    logger.error("Live worker paused this cycle (%s)", error_code)
                     worker.activity("error", "Pemeriksaan live terhenti. Periksa catatan worker.")
                 await asyncio.sleep(delay)
     finally:

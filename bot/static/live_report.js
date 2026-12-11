@@ -1,0 +1,191 @@
+(() => {
+  "use strict";
+
+  const node = (name) => document.getElementById(`live-report-${name}`);
+  const tab = document.getElementById("live-trading-view");
+  const refresh = node("refresh");
+  const reports = [
+    { name: "decisions", columns: 4, render: renderDecisions },
+    { name: "evaluation", columns: 8, render: renderEvaluation },
+  ];
+  const dateFormat = new Intl.DateTimeFormat("id-ID", {
+    timeZone: "Asia/Jakarta",
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  const count = new Intl.NumberFormat("id-ID");
+  const actions = { BUY: "Beli", SELL: "Jual", HOLD: "Tahan", SKIP: "Lewati" };
+  let request;
+  let timer;
+
+  function date(value) {
+    return Number.isFinite(value) ? dateFormat.format(value) : "—";
+  }
+
+  function decimal(value, signed = false) {
+    if (typeof value !== "string" || !/^-?\d+(?:\.\d+)?$/.test(value)) return "—";
+    if (!/[1-9]/.test(value)) return "0";
+    const [whole, fraction = ""] = value.split(".");
+    const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+    const digits = fraction.replace(/0+$/, "");
+    const sign = signed && !value.startsWith("-") ? "+" : "";
+    return `${sign}${grouped}${digits ? `,${digits}` : ""}`;
+  }
+
+  function pnl(value) {
+    const amount = decimal(value, true);
+    return amount === "—" ? amount : `${amount} USDT`;
+  }
+
+  function addCell(row, value, className = "") {
+    const cell = row.insertCell();
+    cell.className = className;
+    cell.textContent = value;
+    return cell;
+  }
+
+  function actionCell(row, value) {
+    const badge = document.createElement("span");
+    badge.className = "action";
+    badge.dataset.action = value;
+    badge.textContent = actions[value] ?? "—";
+    row.insertCell().append(badge);
+  }
+
+  function emptyTable(name, columns, message) {
+    const row = document.createElement("tr");
+    const cell = addCell(row, message, "table-empty");
+    cell.colSpan = columns;
+    node(`${name}-body`).replaceChildren(row);
+  }
+
+  function setStatus(name, message = "") {
+    const status = node(`${name}-status`);
+    status.textContent = message;
+    status.dataset.state = message ? "error" : "";
+    status.hidden = !message;
+  }
+
+  function renderDecisions({ decisions }) {
+    if (!decisions.length) {
+      emptyTable("decisions", 4, "Belum ada keputusan live tercatat.");
+      return;
+    }
+    const rows = document.createDocumentFragment();
+    for (const decision of decisions) {
+      const row = document.createElement("tr");
+      addCell(row, date(decision.candle_close));
+      actionCell(row, decision.signal);
+      actionCell(row, decision.action);
+      addCell(row, decision.reason, "reason-cell");
+      rows.append(row);
+    }
+    node("decisions-body").replaceChildren(rows);
+  }
+
+  function renderEvaluation(data) {
+    node("summary").hidden = !data.live_fills;
+    if (!data.live_fills) {
+      emptyTable("evaluation", 8, "Belum ada hasil eksekusi live untuk dievaluasi.");
+      return;
+    }
+
+    const windowNote = node("window");
+    const hasWindow = Number.isFinite(data.window_start_ms) && Number.isFinite(data.window_end_ms);
+    windowNote.hidden = !hasWindow;
+    if (hasWindow) windowNote.textContent = `${date(data.window_start_ms)} – ${date(data.window_end_ms)} WIB`;
+    node("matched-fills").textContent = `${count.format(data.matched_fills)} dari ${count.format(data.live_fills)} terisi`;
+    node("live-pnl").textContent = pnl(data.matched_live_pnl_usdt);
+    node("paper-pnl").textContent = pnl(data.matched_paper_pnl_usdt);
+
+    const basis = [
+      "Padanan memakai candle dan sisi yang sama.",
+      data.comparable_closes
+        ? `Laba/rugi dihitung dari ${count.format(data.comparable_closes)} penutupan sepadan pada ukuran BTC yang sama.`
+        : "Menunggu penutupan posisi yang sepadan untuk membandingkan laba/rugi.",
+    ];
+    if (data.missing_paper_fees) basis.push(`Biaya paper belum tersedia untuk ${count.format(data.missing_paper_fees)} order.`);
+    if (data.history_truncated) basis.push("Analisis dibatasi pada 200 order live terbaru.");
+    if (data.orders.length < data.live_fills) basis.push(`Tabel menampilkan ${count.format(data.orders.length)} order terisi terbaru.`);
+    node("basis").textContent = basis.join(" ");
+
+    const rows = document.createDocumentFragment();
+    for (const order of data.orders) {
+      const row = document.createElement("tr");
+      addCell(row, date(order.candle_close));
+      actionCell(row, order.side);
+      addCell(row, decimal(order.executed_qty_btc), "number");
+      addCell(row, decimal(order.live_price_usdt), "number");
+      addCell(row, decimal(order.paper_price_usdt), "number");
+      addCell(row, decimal(order.live_fee_usdt), "number");
+      addCell(row, decimal(order.paper_fee_usdt), "number");
+      addCell(row, decimal(order.slippage_bps, true), "number");
+      rows.append(row);
+    }
+    node("evaluation-body").replaceChildren(rows);
+  }
+
+  function active() {
+    return !tab.hidden && document.visibilityState !== "hidden";
+  }
+
+  async function load(report, controller, signal) {
+    try {
+      const response = await fetch(`/api/trading/live/${report.name}`, { cache: "no-store", signal });
+      if (controller.signal.aborted) return;
+      if (response.status === 401) {
+        controller.abort();
+        window.location.replace("/login");
+        return;
+      }
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      if (controller.signal.aborted) return;
+      report.render(data);
+      setStatus(report.name);
+      report.loaded = true;
+    } catch {
+      if (controller.signal.aborted) return;
+      const message = "Laporan ini sementara tidak tersedia. Coba segarkan.";
+      if (report.loaded) setStatus(report.name, message);
+      else emptyTable(report.name, report.columns, message);
+    }
+  }
+
+  async function loadReports() {
+    if (!active() || request) return;
+    window.clearTimeout(timer);
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
+    request = controller;
+    refresh.disabled = true;
+    try {
+      await Promise.all(reports.map((report) => load(report, controller, signal)));
+    } finally {
+      if (request === controller) {
+        request = null;
+        refresh.disabled = false;
+        if (active() && !controller.signal.aborted) timer = window.setTimeout(loadReports, 30000);
+      }
+    }
+  }
+
+  function updateVisibility() {
+    if (active()) {
+      loadReports();
+    } else {
+      window.clearTimeout(timer);
+      request?.abort();
+      request = null;
+      refresh.disabled = false;
+    }
+  }
+
+  refresh.addEventListener("click", loadReports);
+  tab.addEventListener("dashboard:tab-activated", updateVisibility);
+  tab.addEventListener("dashboard:tab-deactivated", updateVisibility);
+  document.addEventListener("visibilitychange", updateVisibility);
+  updateVisibility();
+})();

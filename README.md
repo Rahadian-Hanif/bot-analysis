@@ -80,6 +80,8 @@ Isi `TOKOCRYPTO_TRADE_API_KEY` dan `TOKOCRYPTO_TRADE_API_SECRET` berizin Spot Tr
 
 Pilih **Aktifkan Live** untuk mulai menerima sinyal dari candle baru. **Jeda** menghentikan pengiriman order baru dan tetap memeriksa status order yang sudah tercatat. Satu order dicadangkan di SQLite sebelum dikirim. Jika respons pengiriman belum pasti, worker memeriksa order tersebut sampai status dan biaya aktual terkonfirmasi. Posisi dan hasil transaksi tampil di dashboard sesuai hasil dari Tokocrypto. [Status order dan transaksi](https://www.tokocrypto.com/apidocs/#query-order-signed)
 
+Tab **Trading Live** juga memuat catatan keputusan per candle dan evaluasi live vs. paper yang memasangkan arah order serta candle yang sama. Evaluasi memakai harga isi aktual dan biaya yang tercatat. P&L perbandingan tampil saat ada posisi yang sudah ditutup dan bisa dibandingkan. Monitor Telegram membaca ledger live untuk mengabarkan hasil order atau status yang belum pasti.
+
 ## CI/CD GitHub Actions
 
 Workflow **CI** memeriksa logika bot dan konfigurasi Compose pada push dan pull request. Workflow **Deploy to VPS** dijalankan manual dari branch default dan menjalankan CI lagi sebelum menerbitkan image ke GHCR. Deploy memeriksa koneksi PostgreSQL dan akun awal sebelum mengganti layanan yang berjalan, lalu memeriksa kesehatan API melalui Nginx.

@@ -27,6 +27,12 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
 
 CREATE INDEX IF NOT EXISTS pending_notifications
 ON notification_outbox (id) WHERE delivered_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS live_order_cursor (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    initial_created_since INTEGER NOT NULL,
+    last_candle_close INTEGER
+);
 """
 
 
@@ -38,6 +44,12 @@ class MonitorState:
     outage_id: str | None = None
     cursor_initialized: bool = False
     last_candle_open: int | None = None
+
+
+@dataclass(frozen=True)
+class LiveOrderCursor:
+    initial_created_since: int
+    last_candle_close: int | None = None
 
 
 @dataclass(frozen=True)
@@ -117,6 +129,25 @@ def write_monitor_state(connection: sqlite3.Connection, state: MonitorState) -> 
             state.first_observed_at, state.source_unavailable_since, state.worker_instance_id,
             state.outage_id, state.cursor_initialized, state.last_candle_open,
         ),
+    )
+
+
+def read_live_order_cursor(connection: sqlite3.Connection) -> LiveOrderCursor | None:
+    row = connection.execute(
+        "SELECT initial_created_since, last_candle_close FROM live_order_cursor WHERE id = 1"
+    ).fetchone()
+    return LiveOrderCursor(**dict(row)) if row is not None else None
+
+
+def write_live_order_cursor(connection: sqlite3.Connection, cursor: LiveOrderCursor) -> None:
+    connection.execute(
+        """
+        INSERT INTO live_order_cursor (id, initial_created_since, last_candle_close) VALUES (1, ?, ?)
+        ON CONFLICT (id) DO UPDATE SET
+            initial_created_since = excluded.initial_created_since,
+            last_candle_close = excluded.last_candle_close
+        """,
+        (cursor.initial_created_since, cursor.last_candle_close),
     )
 
 

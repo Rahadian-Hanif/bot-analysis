@@ -233,6 +233,10 @@ tbody tr:hover { background: #192231; }
 .trading-confirm::backdrop { background: rgb(5 8 13 / 72%); }
 .trading-confirm p { margin: 12px 0 18px; color: #d4dfef; font-size: 0.9rem; line-height: 1.55; }
 .trading-confirm .trading-actions { justify-content: end; }
+.live-report .panel-heading { flex-wrap: wrap; }
+.live-report .table-scroll:focus-visible { outline-offset: -2px; }
+.live-report-note { margin-top: 10px; line-height: 1.5; }
+.live-report-note[data-state="error"] { color: var(--sell); }
 
 .login-page { display: grid; min-height: 100vh; min-height: 100svh; place-items: center; padding: 22px 14px; }
 .login-card { width: min(100%, 432px); padding: clamp(20px, 5vw, 32px); }

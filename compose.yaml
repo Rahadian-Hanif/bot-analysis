@@ -29,8 +29,12 @@ services:
     <<: *python-service
     environment:
       <<: *paper-environment
+      LIVE_DB_PATH: /app/live/live.db
       TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
       TELEGRAM_CHAT_ID: "${TELEGRAM_CHAT_ID:-}"
+    volumes:
+      - bot-data:/app/data
+      - live-data:/app/live:ro
     command: ["python", "-m", "bot.monitor"]
 
   live:
@@ -43,7 +47,8 @@ services:
       TOKOCRYPTO_TRADE_API_KEY: "${TOKOCRYPTO_TRADE_API_KEY:-}"
       TOKOCRYPTO_TRADE_API_SECRET: "${TOKOCRYPTO_TRADE_API_SECRET:-}"
     volumes:
-      - bot-data:/app/data:ro
+      # The read-only SQLite connection still needs the directory to manage WAL sidecars.
+      - bot-data:/app/data
       - live-data:/app/live
     command: ["python", "-m", "bot.live_worker"]
 

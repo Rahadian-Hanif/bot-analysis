@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from bot.config import INTERVAL_MS, Settings
+from bot.live_store import LiveOrder, LiveStore
 from bot.monitor import observe
 from bot.monitor_health import WorkerHealth, start_worker_health, write_worker_health
 from bot.monitor_store import initialize_monitor, mark_delivered, next_notification, postpone_notification
@@ -19,6 +20,7 @@ class MonitorTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.paper_path = str(Path(directory.name) / "bot.db")
         self.monitor_path = str(Path(directory.name) / "monitor.db")
+        self.live_path = str(Path(directory.name) / "live.db")
         with patch.dict(os.environ, clear=True):
             self.settings = Settings.from_env()
         self.width = INTERVAL_MS[self.settings.interval]
@@ -38,7 +40,23 @@ class MonitorTests(unittest.TestCase):
         return candle_open + self.width
 
     def observe(self, time: int) -> list[str]:
-        return [alert.event_key for alert in observe(self.paper_path, self.monitor_path, self.settings, time)]
+        return [alert.event_key for alert in observe(
+            self.paper_path, self.monitor_path, self.settings, time, live_path=self.live_path,
+        )]
+
+    def live_store(self, enabled_since: int) -> LiveStore:
+        store = LiveStore(self.live_path)
+        store.initialize()
+        store.set_settings(True, Decimal(8), enabled_since)
+        return store
+
+    def claim_buy(self, store: LiveStore, now: int) -> LiveOrder:
+        order = store.claim_order(
+            side="BUY", candle_close=now - 1, price=Decimal("50000"), quantity=Decimal("0.00015"),
+            expected_revision=store.snapshot().revision, created_ms=now,
+        )
+        self.assertIsNotNone(order)
+        return order
 
     def test_worker_and_risk_alerts_are_queued_once(self):
         time = self.record(0, "stop_loss", "SELL")
@@ -76,3 +94,51 @@ class MonitorTests(unittest.TestCase):
             self.assertEqual(self.observe(time), ["evaluation:BTC/USDT:15m:9:21"])
             self.assertEqual(self.observe(time + 1), [])
             readiness.assert_called_once()
+
+    def test_pending_order_alert_waits_then_partial_ioc_settlement_notifies_once(self):
+        now = self.start
+        store = self.live_store(now - 100)
+        order = self.claim_buy(store, now)
+        self.assertEqual(self.observe(now + 59_999), [])
+        self.assertEqual(self.observe(now + 60_000), [f"live-order:{order.client_id}:pending"])
+        self.assertEqual(self.observe(now + 60_001), [])
+        store.settle_order(
+            order.client_id, order_id="71", status="expired", executed_qty=Decimal("0.0001"),
+            executed_quote=Decimal("5"), commission_base=Decimal(0), commission_quote=Decimal(0),
+        )
+        alerts = observe(self.paper_path, self.monitor_path, self.settings, now + 60_002, live_path=self.live_path)
+        self.assertEqual([alert.event_key for alert in alerts], [f"live-order:{order.client_id}:terminal"])
+        self.assertIn("terisi sebagian (0.0001 dari 0.00015 BTC)", alerts[0].message)
+        self.assertEqual(self.observe(now + 60_003), [])
+
+    def test_first_scan_avoids_old_terminal_orders_but_keeps_old_pending(self):
+        now = self.start
+        store = self.live_store(now - 7_200_000)
+        zero = Decimal(0)
+        old = self.claim_buy(store, now - 3_600_001)
+        store.settle_order(
+            old.client_id, order_id=None, status="expired", executed_qty=zero,
+            executed_quote=zero, commission_base=zero, commission_quote=zero,
+        )
+        pending = self.claim_buy(store, now - 3_600_000)
+        self.assertEqual(self.observe(now), [f"live-order:{pending.client_id}:pending"])
+        store.settle_order(
+            pending.client_id, order_id=None, status="rejected", executed_qty=zero,
+            executed_quote=zero, commission_base=zero, commission_quote=zero,
+        )
+        alerts = observe(self.paper_path, self.monitor_path, self.settings, now + 1, live_path=self.live_path)
+        self.assertEqual([alert.event_key for alert in alerts], [f"live-order:{pending.client_id}:terminal"])
+        self.assertIn("ditolak", alerts[0].message)
+
+    def test_empty_live_start_still_captures_orders_after_monitor_downtime(self):
+        now = self.start
+        store = self.live_store(now - 100)
+        self.assertEqual(self.observe(now), [])
+        order = self.claim_buy(store, now + 1_000)
+        zero = Decimal(0)
+        store.settle_order(
+            order.client_id, order_id="83", status="filled", executed_qty=order.quantity,
+            executed_quote=order.price * order.quantity, commission_base=zero, commission_quote=zero,
+        )
+        alerts = [key for key in self.observe(now + 3_600_000) if key.startswith("live-order:")]
+        self.assertEqual(alerts, [f"live-order:{order.client_id}:terminal"])

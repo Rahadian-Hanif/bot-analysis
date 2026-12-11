@@ -1,4 +1,4 @@
-"""Observe paper trading health and deliver durable Telegram alerts."""
+"""Observe trading activity and deliver durable Telegram alerts."""
 
 import asyncio
 import logging
@@ -14,9 +14,11 @@ import httpx
 
 from .config import INTERVAL_MS, Settings, database_path
 from .evaluate import evaluation_progress
+from .live_store import LiveOrder, LiveStore, live_database_path
 from .monitor_health import WorkerHealth, read_worker_health
 from .monitor_store import (
     Alert,
+    LiveOrderCursor,
     MonitorState,
     enqueue_notification,
     initialize_monitor,
@@ -26,7 +28,9 @@ from .monitor_store import (
     notification_exists,
     observation_transaction,
     postpone_notification,
+    read_live_order_cursor,
     read_monitor_state,
+    write_live_order_cursor,
     write_monitor_state,
 )
 from .store import read_new_decisions, read_status
@@ -36,6 +40,8 @@ from .telegram import TelegramDeliveryError, TelegramNotifier
 logger = logging.getLogger(__name__)
 _OBSERVATION_SECONDS = 30
 _OUTBOX_POLL_SECONDS = 5
+_LIVE_PENDING_GRACE_MS = 2 * _OBSERVATION_SECONDS * 1000
+_LIVE_INITIAL_LOOKBACK_MS = 10 * 60 * 1000
 _MAX_TELEGRAM_RETRY_SECONDS = 365 * 24 * 60 * 60
 
 
@@ -200,7 +206,59 @@ def _evaluation_alert(
     )
 
 
-def observe(paper_path: str, monitor_path: str, settings: Settings, now: int) -> list[Alert]:
+def _live_order_alert(order: LiveOrder) -> Alert:
+    subject = f"Order live {order.side} BTC/USDT"
+    reference = f"ID order: {order.order_id}" if order.order_id else f"Referensi: {order.client_id}"
+    key = f"live-order:{order.client_id}:{'pending' if order.status == 'pending' else 'terminal'}"
+    if order.status == "pending":
+        return Alert(key, f"{subject} belum terkonfirmasi sepenuhnya. Bot menunggu konfirmasi Tokocrypto.\n{reference}")
+
+    if order.executed_qty:
+        fill = f"{order.executed_qty:f}"
+        if order.executed_qty == order.quantity:
+            result = f"terisi penuh ({fill} BTC)"
+        else:
+            result = f"terisi sebagian ({fill} dari {order.quantity:f} BTC)"
+    else:
+        result = {
+            "rejected": "ditolak",
+            "canceled": "dibatalkan tanpa terisi",
+            "expired": "kedaluwarsa tanpa terisi",
+        }[order.status]
+    return Alert(key, f"{subject} {result}.\n{reference}")
+
+
+def _new_live_order_alerts(connection: sqlite3.Connection, live_path: str, now: int) -> list[Alert]:
+    saved_cursor = read_live_order_cursor(connection)
+    cursor = saved_cursor or LiveOrderCursor(now - _LIVE_INITIAL_LOOKBACK_MS)
+    try:
+        orders = LiveStore(live_path).orders_after(
+            cursor.last_candle_close, initial_created_since=cursor.initial_created_since,
+        )
+    except (sqlite3.Error, ValueError, InvalidOperation) as exc:
+        logger.debug("Riwayat live belum dapat dibaca (%s).", type(exc).__name__)
+        return []
+
+    alerts = []
+    for order in orders:
+        if order.status == "pending":
+            # The oldest pending order can predate the initial lookback. Keep it visible after settlement.
+            if cursor.last_candle_close is None and order.created_ms < cursor.initial_created_since:
+                cursor = replace(cursor, initial_created_since=order.created_ms)
+            if now - order.created_ms >= _LIVE_PENDING_GRACE_MS:
+                alerts.append(_live_order_alert(order))
+            break
+        alerts.append(_live_order_alert(order))
+        cursor = replace(cursor, last_candle_close=order.candle_close)
+
+    if cursor != saved_cursor:
+        write_live_order_cursor(connection, cursor)
+    return alerts
+
+
+def observe(
+    paper_path: str, monitor_path: str, settings: Settings, now: int, *, live_path: str | None = None
+) -> list[Alert]:
     with observation_transaction(monitor_path) as connection:
         state = read_monitor_state(connection, now)
         status, health, source_problem = _read_worker(paper_path, settings)
@@ -212,6 +270,8 @@ def observe(paper_path: str, monitor_path: str, settings: Settings, now: int) ->
                 evaluation_alert = _evaluation_alert(connection, paper_path, settings)
                 if evaluation_alert is not None:
                     alerts.append(evaluation_alert)
+
+        alerts.extend(_new_live_order_alerts(connection, live_path or live_database_path(), now))
 
         queued_alerts = [alert for alert in alerts if enqueue_notification(connection, alert)]
         write_monitor_state(connection, state)
@@ -260,7 +320,7 @@ async def run() -> None:
     paper_path = database_path()
     monitor_path = monitor_database_path(paper_path)
     await asyncio.to_thread(initialize_monitor, monitor_path)
-    logger.info("Memulai pemantauan paper %s.", _market(settings))
+    logger.info("Memulai pemantauan paper dan order live %s.", _market(settings))
 
     notifier = TelegramNotifier.from_env()
     if notifier is None:

@@ -22,6 +22,7 @@ from .auth import SESSION_TTL_SECONDS, AuthSettings, client_key, normalize_usern
 from .auth_store import AuthStore
 from .config import Settings, database_path, is_recent
 from .evaluate import dashboard_evaluation
+from .live_evaluation import live_evaluation
 from .live_store import LiveSettingsConflict, LiveStore, live_database_path
 from .order_market import MarketRulesError
 from .order_preview import preview_spot_order
@@ -283,6 +284,23 @@ def live_trading_status() -> dict:
         return _public_live_status(LiveStore(live_database_path()), Settings.from_env())
     except (sqlite3.Error, ValueError):
         raise HTTPException(503, "Status trading live sementara tidak tersedia.") from None
+
+
+@app.get("/api/trading/live/decisions", dependencies=[Depends(require_login)])
+def live_trading_decisions(limit: int = Query(default=20, ge=1, le=100)) -> dict:
+    try:
+        store = LiveStore(live_database_path())
+        return {"decisions": [asdict(decision) for decision in store.recent_decisions(limit)]}
+    except sqlite3.Error:
+        raise HTTPException(503, "Catatan keputusan live sementara tidak tersedia.") from None
+
+
+@app.get("/api/trading/live/evaluation", dependencies=[Depends(require_login)])
+def live_trading_evaluation() -> dict:
+    try:
+        return live_evaluation(LiveStore(live_database_path()), database_path())
+    except (sqlite3.Error, ValueError, ArithmeticError):
+        raise HTTPException(503, "Evaluasi live sementara tidak tersedia.") from None
 
 
 @app.put("/api/trading/live", dependencies=[Depends(require_login)])

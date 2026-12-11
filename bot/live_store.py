@@ -44,6 +44,15 @@ CREATE TABLE IF NOT EXISTS live_orders (
 )
 """
 
+_DECISION_SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_decisions (
+    candle_close INTEGER PRIMARY KEY CHECK (candle_close > 0),
+    signal TEXT NOT NULL CHECK (signal IN ('BUY', 'SELL', 'HOLD')),
+    action TEXT NOT NULL CHECK (action IN ('BUY', 'SELL', 'HOLD', 'SKIP')),
+    reason TEXT NOT NULL
+)
+"""
+
 _STATE_AMOUNT_FIELDS = ("order_limit", "quantity", "entry_cost", "realized_pnl", "day_start_equity")
 _FILL_AMOUNT_FIELDS = ("executed_qty", "executed_quote", "commission_base", "commission_quote")
 _TERMINAL = {"filled", "canceled", "rejected", "expired"}
@@ -87,6 +96,14 @@ class LiveOrder:
     commission_quote: Decimal
 
 
+@dataclass(frozen=True, slots=True)
+class LiveDecision:
+    candle_close: int
+    signal: str
+    action: str
+    reason: str
+
+
 def live_database_path() -> str:
     return os.environ.get("LIVE_DB_PATH", "/app/live/live.db")
 
@@ -117,6 +134,20 @@ def _get_order(connection: sqlite3.Connection, client_id: str) -> LiveOrder:
     if row is None:
         raise ValueError("The client ID does not match a reserved order")
     return _read_order(row)
+
+
+def _save_decision(connection: sqlite3.Connection, decision: LiveDecision) -> None:
+    connection.execute(
+        """
+        INSERT INTO live_decisions (candle_close, signal, action, reason) VALUES (?, ?, ?, ?)
+        ON CONFLICT(candle_close) DO UPDATE SET signal = excluded.signal, action = excluded.action,
+                                               reason = excluded.reason
+        WHERE live_decisions.action IN ('HOLD', 'SKIP')
+          AND (live_decisions.signal, live_decisions.action, live_decisions.reason)
+              != (excluded.signal, excluded.action, excluded.reason)
+        """,
+        (decision.candle_close, decision.signal, decision.action, decision.reason),
+    )
 
 
 def _apply_fill(
@@ -164,6 +195,7 @@ class LiveStore:
         with self._write() as connection:
             connection.execute(_STATE_SCHEMA)
             connection.execute(_ORDER_SCHEMA)
+            connection.execute(_DECISION_SCHEMA)
             connection.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS one_pending_order ON live_orders(status) WHERE status = 'pending'"
             )
@@ -230,6 +262,20 @@ class LiveStore:
                 (state, message, now_ms, now_ms),
             )
 
+    def record_decision(self, decision: LiveDecision) -> None:
+        if decision.action not in {"HOLD", "SKIP"}:
+            raise ValueError("An order decision must be recorded with its reservation")
+        with self._write() as connection:
+            _save_decision(connection, decision)
+
+    def recent_decisions(self, limit: int = 20) -> list[LiveDecision]:
+        with closing(self._connect(read_only=True)) as connection:
+            rows = connection.execute(
+                "SELECT candle_close, signal, action, reason FROM live_decisions ORDER BY candle_close DESC LIMIT ?",
+                (limit,),
+            )
+            return [LiveDecision(**dict(row)) for row in rows]
+
     def claim_order(
         self,
         *,
@@ -240,11 +286,14 @@ class LiveStore:
         expected_revision: int,
         created_ms: int,
         expected_position: tuple[Decimal, Decimal, Decimal] | None = None,
+        decision: LiveDecision | None = None,
     ) -> LiveOrder | None:
         if side not in {"BUY", "SELL"} or not 0 < candle_close <= created_ms:
             raise ValueError("An order requires a supported side and a closed candle")
         if any(not amount.is_finite() or amount <= _ZERO for amount in (price, quantity)):
             raise ValueError("The order price and quantity must be positive and finite")
+        if decision is not None and (decision.candle_close, decision.action) != (candle_close, side):
+            raise ValueError("The decision must match the reserved order")
         client_id = f"aris-live-btc-{candle_close}"
         if len(client_id) > 32:
             raise ValueError("The client order ID exceeds 32 characters")
@@ -271,6 +320,8 @@ class LiveStore:
                 """,
                 (client_id, candle_close, created_ms, side, str(price), str(quantity)),
             )
+            if decision is not None:
+                _save_decision(connection, decision)
             return _get_order(connection, client_id)
 
     def pending_order(self) -> LiveOrder | None:
@@ -339,3 +390,24 @@ class LiveStore:
                 "UPDATE live_state SET quantity = ?, entry_cost = ?, realized_pnl = ? WHERE id = 1",
                 (str(quantity), str(entry_cost), str(pnl)),
             )
+
+    def orders_after(
+        self, candle_close: int | None, *, initial_created_since: int, limit: int = 100
+    ) -> list[LiveOrder]:
+        if limit < 0:
+            raise ValueError("Order limit must not be negative")
+        with closing(self._connect(read_only=True)) as connection:
+            if candle_close is None:
+                rows = connection.execute(
+                    """
+                    SELECT * FROM live_orders WHERE created_ms >= ? OR status = 'pending'
+                    ORDER BY candle_close LIMIT ?
+                    """,
+                    (initial_created_since, limit),
+                )
+            else:
+                rows = connection.execute(
+                    "SELECT * FROM live_orders WHERE candle_close > ? ORDER BY candle_close LIMIT ?",
+                    (candle_close, limit),
+                )
+            return [_read_order(row) for row in rows]

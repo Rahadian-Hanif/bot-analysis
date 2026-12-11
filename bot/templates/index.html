@@ -6,12 +6,13 @@
   <meta name="color-scheme" content="dark">
   <title>Dashboard · Bot Analisis Tokocrypto</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/dashboard.css?v=7">
+  <link rel="stylesheet" href="/static/dashboard.css?v=8">
   <script src="/static/dashboard.js?v=3" defer></script>
   <script src="/static/evaluation.js?v=3" defer></script>
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
   <script src="/static/live.js?v=1" defer></script>
+  <script src="/static/live_report.js?v=1" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Ke konten utama</a>
@@ -305,7 +306,7 @@
           <div><dt>Posisi bot</dt><dd id="trading-position">—</dd></div>
           <div><dt>Modal dalam posisi</dt><dd id="trading-entry-cost">—</dd></div>
           <div><dt>Laba/rugi terealisasi</dt><dd id="trading-realized">—</dd></div>
-          <div><dt>Batas rugi harian (UTC)</dt><dd id="trading-daily-loss">—</dd></div>
+          <div><dt>Batas rugi harian (WIB)</dt><dd id="trading-daily-loss">—</dd></div>
           <div><dt>Stop loss</dt><dd id="trading-stop-loss">—</dd></div>
         </dl>
       </section>
@@ -316,6 +317,41 @@
           <table>
             <thead><tr><th scope="col">Waktu (WIB)</th><th scope="col">Sisi</th><th scope="col">Status</th><th scope="col" class="number">Harga limit</th><th scope="col" class="number">Jumlah terisi</th><th scope="col" class="number">Nilai terisi</th><th scope="col" class="number">Biaya</th></tr></thead>
             <tbody id="trading-orders"><tr><td class="table-empty" colspan="7">Memuat order…</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="live-report-decisions" class="panel history-panel live-report" aria-labelledby="live-decisions-title">
+        <div class="panel-heading">
+          <h2 id="live-decisions-title">Riwayat keputusan live</h2>
+          <button class="button" id="live-report-refresh" type="button" aria-controls="live-report-decisions live-report-evaluation">Segarkan laporan</button>
+        </div>
+        <p id="live-report-decisions-status" class="subtle live-report-note" role="status" hidden></p>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="Riwayat keputusan live">
+          <table>
+            <thead><tr><th scope="col">Candle (WIB)</th><th scope="col">Sinyal</th><th scope="col">Keputusan</th><th scope="col">Alasan</th></tr></thead>
+            <tbody id="live-report-decisions-body"><tr><td class="table-empty" colspan="4">Memuat keputusan…</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="live-report-evaluation" class="panel history-panel live-report" aria-labelledby="live-evaluation-title">
+        <h2 id="live-evaluation-title">Evaluasi live dan paper</h2>
+        <p id="live-report-evaluation-status" class="subtle live-report-note" role="status" hidden></p>
+        <div id="live-report-summary" hidden>
+          <p id="live-report-window" class="subtle live-report-note" hidden></p>
+          <dl class="order-preview-values" aria-label="Perbandingan hasil live dan paper">
+            <div><dt>Order dengan padanan paper</dt><dd id="live-report-matched-fills">—</dd></div>
+            <div><dt>Laba/rugi live sepadan</dt><dd id="live-report-live-pnl">—</dd></div>
+            <div><dt>Laba/rugi paper sepadan</dt><dd id="live-report-paper-pnl">—</dd></div>
+          </dl>
+          <p id="live-report-basis" class="subtle live-report-note"></p>
+          <p class="subtle live-report-note">Selisih positif berarti harga live lebih mahal saat beli atau lebih murah saat jual.</p>
+        </div>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="Perbandingan eksekusi live dan paper">
+          <table>
+            <thead><tr><th scope="col">Candle (WIB)</th><th scope="col">Sisi</th><th scope="col" class="number">Terisi (BTC)</th><th scope="col" class="number">Harga live (USDT)</th><th scope="col" class="number">Harga paper (USDT)</th><th scope="col" class="number">Biaya live (USDT)</th><th scope="col" class="number">Biaya paper (USDT)</th><th scope="col" class="number">Selisih (bps)</th></tr></thead>
+            <tbody id="live-report-evaluation-body"><tr><td class="table-empty" colspan="8">Memuat evaluasi…</td></tr></tbody>
           </table>
         </div>
       </section>

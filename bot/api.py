@@ -1,9 +1,10 @@
 import asyncio
 import logging
 import sqlite3
+import time
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
-from decimal import InvalidOperation
+from dataclasses import asdict, dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Annotated
 
@@ -21,6 +22,7 @@ from .auth import SESSION_TTL_SECONDS, AuthSettings, client_key, normalize_usern
 from .auth_store import AuthStore
 from .config import Settings, database_path, is_recent
 from .evaluate import dashboard_evaluation
+from .live_store import LiveSettingsConflict, LiveStore, live_database_path
 from .order_market import MarketRulesError
 from .order_preview import preview_spot_order
 from .store import read_decisions, read_status
@@ -56,6 +58,7 @@ async def lifespan(app: FastAPI):
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
     app.state.dashboard_auth = await asyncio.to_thread(initialize_dashboard_auth)
+    await asyncio.to_thread(LiveStore(live_database_path()).initialize)
     yield
 
 
@@ -242,3 +245,63 @@ async def tokocrypto_order_preview() -> dict:
         raise HTTPException(503, "Keputusan paper sementara tidak tersedia.") from None
     async with tokocrypto_client() as client:
         return await preview_spot_order(client, state, settings)
+
+
+class LiveSettingsUpdate(BaseModel):
+    enabled: bool
+    order_limit_usdt: str = Field(pattern=r"^[0-9]{1,8}(?:\.[0-9]{1,8})?$")
+    revision: int = Field(ge=0, lt=2**63)
+
+
+def _public_live_status(store: LiveStore, settings: Settings) -> dict:
+    state = store.snapshot()
+    orders = [
+        {key: format(value, "f") if isinstance(value, Decimal) else value for key, value in asdict(order).items()}
+        for order in store.recent_orders()
+    ]
+    return {
+        "enabled": state.enabled,
+        "order_limit_usdt": format(state.order_limit, "f"),
+        "revision": state.revision,
+        "activity_state": state.activity_state,
+        "activity_message": state.activity_message,
+        "heartbeat_ms": state.heartbeat_ms,
+        "position_btc": format(state.quantity, "f"),
+        "entry_cost_usdt": format(state.entry_cost, "f"),
+        "realized_pnl_usdt": format(state.realized_pnl, "f"),
+        "daily_halted": state.daily_halted,
+        "pending": store.pending_order() is not None,
+        "max_daily_loss_usdt": format(settings.max_daily_loss_quote, "f"),
+        "stop_loss_pct": format(settings.stop_loss * 100, "f"),
+        "orders": orders,
+    }
+
+
+@app.get("/api/trading/live", dependencies=[Depends(require_login)])
+def live_trading_status() -> dict:
+    try:
+        return _public_live_status(LiveStore(live_database_path()), Settings.from_env())
+    except (sqlite3.Error, ValueError):
+        raise HTTPException(503, "Status trading live sementara tidak tersedia.") from None
+
+
+@app.put("/api/trading/live", dependencies=[Depends(require_login)])
+def update_live_settings(body: LiveSettingsUpdate, request: Request, auth: Auth) -> dict:
+    validate_origin(request, auth.settings)
+    limit = Decimal(body.order_limit_usdt)
+    if limit <= 0:
+        raise HTTPException(422, "Batas pembelian harus lebih besar dari nol.")
+    try:
+        settings = Settings.from_env()
+        if body.enabled and settings.symbol != "BTC/USDT":
+            raise HTTPException(422, "Trading live tersedia untuk pasangan BTC/USDT.")
+        if body.enabled and limit > settings.max_position_quote:
+            maximum = format(settings.max_position_quote, "f")
+            raise HTTPException(422, f"Batas pembelian melebihi maksimum posisi {maximum} USDT.")
+        store = LiveStore(live_database_path())
+        store.set_settings(body.enabled, limit, time.time_ns() // 1_000_000, expected_revision=body.revision)
+        return _public_live_status(store, settings)
+    except LiveSettingsConflict:
+        raise HTTPException(409, "Pengaturan sudah berubah. Segarkan lalu coba lagi.") from None
+    except (sqlite3.Error, ValueError):
+        raise HTTPException(503, "Pengaturan trading live sementara tidak tersedia.") from None

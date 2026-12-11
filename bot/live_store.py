@@ -1,0 +1,341 @@
+import os
+import sqlite3
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+
+_STATE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+    order_limit TEXT NOT NULL DEFAULT '8',
+    revision INTEGER NOT NULL DEFAULT 0,
+    enabled_since_ms INTEGER NOT NULL DEFAULT 0,
+    quantity TEXT NOT NULL DEFAULT '0',
+    entry_cost TEXT NOT NULL DEFAULT '0',
+    realized_pnl TEXT NOT NULL DEFAULT '0',
+    day TEXT,
+    day_start_equity TEXT,
+    daily_halted INTEGER NOT NULL DEFAULT 0 CHECK (daily_halted IN (0, 1)),
+    activity_state TEXT NOT NULL DEFAULT 'waiting',
+    activity_message TEXT NOT NULL DEFAULT '',
+    heartbeat_ms INTEGER
+)
+"""
+
+_ORDER_SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_orders (
+    client_id TEXT PRIMARY KEY,
+    candle_close INTEGER NOT NULL UNIQUE,
+    created_ms INTEGER NOT NULL,
+    side TEXT NOT NULL CHECK (side IN ('BUY', 'SELL')),
+    price TEXT NOT NULL,
+    quantity TEXT NOT NULL,
+    order_id TEXT UNIQUE,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'filled', 'canceled', 'rejected', 'expired')),
+    executed_qty TEXT NOT NULL DEFAULT '0',
+    executed_quote TEXT NOT NULL DEFAULT '0',
+    commission_base TEXT NOT NULL DEFAULT '0',
+    commission_quote TEXT NOT NULL DEFAULT '0'
+)
+"""
+
+_STATE_AMOUNT_FIELDS = ("order_limit", "quantity", "entry_cost", "realized_pnl", "day_start_equity")
+_FILL_AMOUNT_FIELDS = ("executed_qty", "executed_quote", "commission_base", "commission_quote")
+_TERMINAL = {"filled", "canceled", "rejected", "expired"}
+_ZERO = Decimal("0")
+
+
+class LiveSettingsConflict(ValueError):
+    """The persisted settings changed after the caller loaded them."""
+
+
+@dataclass(frozen=True, slots=True)
+class LiveState:
+    enabled: bool
+    order_limit: Decimal
+    revision: int
+    enabled_since_ms: int
+    quantity: Decimal
+    entry_cost: Decimal
+    realized_pnl: Decimal
+    day: str | None
+    day_start_equity: Decimal | None
+    daily_halted: bool
+    activity_state: str
+    activity_message: str
+    heartbeat_ms: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class LiveOrder:
+    client_id: str
+    candle_close: int
+    created_ms: int
+    side: str
+    price: Decimal
+    quantity: Decimal
+    order_id: str | None
+    status: str
+    executed_qty: Decimal
+    executed_quote: Decimal
+    commission_base: Decimal
+    commission_quote: Decimal
+
+
+def live_database_path() -> str:
+    return os.environ.get("LIVE_DB_PATH", "/app/live/live.db")
+
+
+def _read_state(connection: sqlite3.Connection) -> LiveState:
+    row = connection.execute("SELECT * FROM live_state WHERE id = 1").fetchone()
+    if row is None:
+        raise sqlite3.DatabaseError("Live trading state is missing")
+    values = dict(row)
+    for field in _STATE_AMOUNT_FIELDS:
+        if values[field] is not None:
+            values[field] = Decimal(values[field])
+    for field in ("enabled", "daily_halted"):
+        values[field] = bool(values[field])
+    del values["id"]
+    return LiveState(**values)
+
+
+def _read_order(row: sqlite3.Row) -> LiveOrder:
+    values = dict(row)
+    for field in ("price", "quantity", *_FILL_AMOUNT_FIELDS):
+        values[field] = Decimal(values[field])
+    return LiveOrder(**values)
+
+
+def _get_order(connection: sqlite3.Connection, client_id: str) -> LiveOrder:
+    row = connection.execute("SELECT * FROM live_orders WHERE client_id = ?", (client_id,)).fetchone()
+    if row is None:
+        raise ValueError("The client ID does not match a reserved order")
+    return _read_order(row)
+
+
+def _apply_fill(
+    state: LiveState,
+    side: str,
+    executed_qty: Decimal,
+    executed_quote: Decimal,
+    commission_base: Decimal,
+    commission_quote: Decimal,
+) -> tuple[Decimal, Decimal, Decimal]:
+    if not executed_qty:
+        return state.quantity, state.entry_cost, state.realized_pnl
+
+    if side == "BUY":
+        net_received = executed_qty - commission_base
+        if net_received <= _ZERO:
+            raise ValueError("Base commission must be smaller than the acquired quantity")
+        return state.quantity + net_received, state.entry_cost + executed_quote + commission_quote, state.realized_pnl
+
+    debit = executed_qty + commission_base
+    if debit > state.quantity or commission_quote > executed_quote:
+        raise ValueError("Sell settlement exceeds the position or proceeds attributable to this bot")
+    cost = state.entry_cost if debit == state.quantity else state.entry_cost * debit / state.quantity
+    return state.quantity - debit, state.entry_cost - cost, state.realized_pnl + executed_quote - commission_quote - cost
+
+
+class LiveStore:
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+
+    def _connect(self, *, read_only: bool = False) -> sqlite3.Connection:
+        target = self.path.resolve().as_uri() + "?mode=ro" if read_only else str(self.path)
+        connection = sqlite3.connect(target, uri=read_only, timeout=5)
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    @contextmanager
+    def _write(self):
+        with closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            yield connection
+
+    def initialize(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._write() as connection:
+            connection.execute(_STATE_SCHEMA)
+            connection.execute(_ORDER_SCHEMA)
+            connection.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS one_pending_order ON live_orders(status) WHERE status = 'pending'"
+            )
+            connection.execute("INSERT INTO live_state (id) VALUES (1) ON CONFLICT (id) DO NOTHING")
+
+    def snapshot(self) -> LiveState:
+        with closing(self._connect(read_only=True)) as connection:
+            return _read_state(connection)
+
+    def set_settings(
+        self,
+        enabled: bool,
+        order_limit: Decimal,
+        now_ms: int,
+        *,
+        expected_revision: int | None = None,
+    ) -> LiveState:
+        if not order_limit.is_finite() or order_limit <= _ZERO:
+            raise ValueError("The order limit must be positive and finite")
+        if now_ms < 0:
+            raise ValueError("The settings timestamp must not be negative")
+
+        with self._write() as connection:
+            state = _read_state(connection)
+            if expected_revision is not None and state.revision != expected_revision:
+                raise LiveSettingsConflict("Live trading settings changed")
+            if (enabled, order_limit) == (state.enabled, state.order_limit):
+                return state
+            start = now_ms if enabled and not state.enabled else state.enabled_since_ms
+            connection.execute(
+                """
+                UPDATE live_state
+                SET enabled = ?, order_limit = ?, enabled_since_ms = ?, revision = revision + 1
+                WHERE id = 1
+                """,
+                (enabled, str(order_limit), start),
+            )
+            return _read_state(connection)
+
+    def start_day(self, day: str, equity: Decimal) -> LiveState:
+        if date.fromisoformat(day).isoformat() != day or not equity.is_finite():
+            raise ValueError("A daily baseline requires an ISO date and finite equity")
+        with self._write() as connection:
+            connection.execute(
+                """
+                UPDATE live_state SET day = ?, day_start_equity = ?, daily_halted = 0
+                WHERE id = 1 AND (day IS NULL OR day < ?)
+                """,
+                (day, str(equity), day),
+            )
+            return _read_state(connection)
+
+    def halt_for_day(self, day: str) -> None:
+        with self._write() as connection:
+            connection.execute("UPDATE live_state SET daily_halted = 1 WHERE id = 1 AND day = ?", (day,))
+
+    def update_activity(self, state: str, message: str, now_ms: int) -> None:
+        with self._write() as connection:
+            connection.execute(
+                """
+                UPDATE live_state SET activity_state = ?, activity_message = ?, heartbeat_ms = ?
+                WHERE id = 1 AND (heartbeat_ms IS NULL OR heartbeat_ms <= ?)
+                """,
+                (state, message, now_ms, now_ms),
+            )
+
+    def claim_order(
+        self,
+        *,
+        side: str,
+        candle_close: int,
+        price: Decimal,
+        quantity: Decimal,
+        expected_revision: int,
+        created_ms: int,
+        expected_position: tuple[Decimal, Decimal, Decimal] | None = None,
+    ) -> LiveOrder | None:
+        if side not in {"BUY", "SELL"} or not 0 < candle_close <= created_ms:
+            raise ValueError("An order requires a supported side and a closed candle")
+        if any(not amount.is_finite() or amount <= _ZERO for amount in (price, quantity)):
+            raise ValueError("The order price and quantity must be positive and finite")
+        client_id = f"aris-live-btc-{candle_close}"
+        if len(client_id) > 32:
+            raise ValueError("The client order ID exceeds 32 characters")
+
+        with self._write() as connection:
+            state = _read_state(connection)
+            if not state.enabled or state.revision != expected_revision or candle_close <= state.enabled_since_ms:
+                return None
+            if expected_position is not None and expected_position != (state.quantity, state.entry_cost, state.realized_pnl):
+                return None
+            if side == "BUY" and (state.daily_halted or price * quantity > state.order_limit):
+                return None
+            if side == "SELL" and quantity > state.quantity:
+                return None
+            if connection.execute(
+                "SELECT 1 FROM live_orders WHERE status = 'pending' OR candle_close >= ? LIMIT 1",
+                (candle_close,),
+            ).fetchone():
+                return None
+            connection.execute(
+                """
+                INSERT INTO live_orders (client_id, candle_close, created_ms, side, price, quantity)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (client_id, candle_close, created_ms, side, str(price), str(quantity)),
+            )
+            return _get_order(connection, client_id)
+
+    def pending_order(self) -> LiveOrder | None:
+        with closing(self._connect(read_only=True)) as connection:
+            row = connection.execute("SELECT * FROM live_orders WHERE status = 'pending'").fetchone()
+            return _read_order(row) if row is not None else None
+
+    def recent_orders(self, limit: int = 10) -> list[LiveOrder]:
+        if limit < 0:
+            raise ValueError("Order limit must not be negative")
+        with closing(self._connect(read_only=True)) as connection:
+            rows = connection.execute("SELECT * FROM live_orders ORDER BY candle_close DESC LIMIT ?", (limit,))
+            return [_read_order(row) for row in rows]
+
+    def remember_order_id(self, client_id: str, order_id: str) -> None:
+        if not order_id:
+            raise ValueError("The exchange order ID must not be empty")
+        with self._write() as connection:
+            order = _get_order(connection, client_id)
+            if order.order_id == order_id:
+                return
+            if order.order_id is not None or order.status != "pending":
+                raise ValueError("The exchange order ID conflicts with the recorded order")
+            connection.execute("UPDATE live_orders SET order_id = ? WHERE client_id = ?", (order_id, client_id))
+
+    def settle_order(
+        self,
+        client_id: str,
+        *,
+        order_id: str | None,
+        status: str,
+        executed_qty: Decimal,
+        executed_quote: Decimal,
+        commission_base: Decimal,
+        commission_quote: Decimal,
+    ) -> None:
+        amounts = (executed_qty, executed_quote, commission_base, commission_quote)
+        if status not in _TERMINAL or any(not value.is_finite() or value < _ZERO for value in amounts):
+            raise ValueError("Settlement requires a terminal order status and nonnegative amounts")
+        if not executed_qty and (any(amounts[1:]) or status == "filled"):
+            raise ValueError("A no-fill result cannot have proceeds or commissions")
+        if executed_qty and (not order_id or not executed_quote or status == "rejected"):
+            raise ValueError("An executed order requires an exchange ID and positive execution amounts")
+
+        with self._write() as connection:
+            order = _get_order(connection, client_id)
+            if order.order_id is not None and order_id not in (None, order.order_id):
+                raise ValueError("Settlement conflicts with the exchange order ID")
+            if order.status != "pending":
+                if status != order.status or amounts != tuple(getattr(order, field) for field in _FILL_AMOUNT_FIELDS):
+                    raise ValueError("Settlement conflicts with a completed order")
+                return
+            if executed_qty > order.quantity or (status == "filled" and executed_qty != order.quantity):
+                raise ValueError("Executed quantity conflicts with the reserved order quantity")
+
+            quantity, entry_cost, pnl = _apply_fill(_read_state(connection), order.side, *amounts)
+            connection.execute(
+                """
+                UPDATE live_orders SET order_id = ?, status = ?, executed_qty = ?, executed_quote = ?,
+                                       commission_base = ?, commission_quote = ?
+                WHERE client_id = ?
+                """,
+                (order_id or order.order_id, status, *(str(value) for value in amounts), client_id),
+            )
+            connection.execute(
+                "UPDATE live_state SET quantity = ?, entry_cost = ?, realized_pnl = ? WHERE id = 1",
+                (str(quantity), str(entry_cost), str(pnl)),
+            )

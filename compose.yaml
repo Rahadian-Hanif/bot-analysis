@@ -33,10 +33,25 @@ services:
       TELEGRAM_CHAT_ID: "${TELEGRAM_CHAT_ID:-}"
     command: ["python", "-m", "bot.monitor"]
 
+  live:
+    <<: *python-service
+    environment:
+      <<: *paper-environment
+      LIVE_DB_PATH: /app/live/live.db
+      TOKOCRYPTO_API_KEY: "${TOKOCRYPTO_API_KEY:-}"
+      TOKOCRYPTO_API_SECRET: "${TOKOCRYPTO_API_SECRET:-}"
+      TOKOCRYPTO_TRADE_API_KEY: "${TOKOCRYPTO_TRADE_API_KEY:-}"
+      TOKOCRYPTO_TRADE_API_SECRET: "${TOKOCRYPTO_TRADE_API_SECRET:-}"
+    volumes:
+      - bot-data:/app/data:ro
+      - live-data:/app/live
+    command: ["python", "-m", "bot.live_worker"]
+
   api:
     <<: *python-service
     environment:
       <<: *paper-environment
+      LIVE_DB_PATH: /app/live/live.db
       APP_BIND: "${APP_BIND:-127.0.0.1}"
       DB_CONNECTION: "${DB_CONNECTION:-pgsql}"
       DB_HOST: "${DB_HOST:-host.docker.internal}"
@@ -51,6 +66,9 @@ services:
       AUTH_TRUST_PROXY: "${AUTH_TRUST_PROXY:-false}"
       TOKOCRYPTO_API_KEY: "${TOKOCRYPTO_API_KEY:-}"
       TOKOCRYPTO_API_SECRET: "${TOKOCRYPTO_API_SECRET:-}"
+    volumes:
+      - bot-data:/app/data
+      - live-data:/app/live
     extra_hosts:
       - "host.docker.internal=host-gateway"
     command: ["uvicorn", "bot.api:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]
@@ -81,3 +99,4 @@ services:
 
 volumes:
   bot-data:
+  live-data:

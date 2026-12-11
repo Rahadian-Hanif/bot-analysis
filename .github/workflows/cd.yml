@@ -101,7 +101,7 @@ jobs:
           for file in "${files[@]}"; do mv -f -- "$stage/$file" "$file"; done
 
           options=(--no-build --pull never --wait --wait-timeout 90)
-          "${compose[@]}" up "${options[@]}" bot api monitor
+          "${compose[@]}" up "${options[@]}" bot api monitor live
           "${compose[@]}" up "${options[@]}" --force-recreate --no-deps nginx
           for attempt in {1..10}; do
             if "${compose[@]}" exec -T nginx wget -q -T 3 -O /dev/null "$health_url" </dev/null; then

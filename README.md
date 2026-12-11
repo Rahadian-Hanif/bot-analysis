@@ -72,6 +72,14 @@ Saldo tersebut dibaca langsung dari Tokocrypto saat tab dibuka atau disegarkan. 
 
 Di tab yang sama, pilih **Simulasikan order** untuk memeriksa keputusan paper terbaru. Untuk BTC/USDT, calon beli memakai USDT tersedia dan calon jual memakai BTC tersedia, hingga kuantitas yang diusulkan strategi paper. Pemeriksaan memakai batas strategi paper, aturan ukuran Tokocrypto, serta estimasi harga dari candle terakhir dan biaya dari `FEE_BPS`. Hasil simulasi tampil di panel melalui akses baca akun. [Aturan pasar Tokocrypto](https://www.tokocrypto.com/apidocs/#filters)
 
+## Trading live BTC/USDT
+
+Tab **Trading Live** menyimpan batas per pembelian dengan nilai awal **8 USDT**. Dana berasal dari saldo USDT spot yang tersedia. Worker menyisihkan cadangan biaya 1% di dalam batas tersebut dan memakai order limit IOC untuk membatasi harga. Bot menjual posisi BTC yang tercatat dari transaksi worker, memakai `STOP_LOSS_PCT` dan `MAX_DAILY_LOSS_QUOTE`, dan menghitung batas harian pada hari kalender WIB. [Biaya Tokocrypto](https://support.tokocrypto.com/hc/id/articles/360004044591-Informasi-Biaya-Transaksi-di-Tokocrypto) [Aturan order](https://www.tokocrypto.com/apidocs/#new-order-signed)
+
+Isi `TOKOCRYPTO_TRADE_API_KEY` dan `TOKOCRYPTO_TRADE_API_SECRET` berizin Spot Trading di `.env` privat VPS. Jika keduanya kosong, worker memakai kredensial `TOKOCRYPTO_API_KEY` dan `TOKOCRYPTO_API_SECRET`. Layanan `live` membaca sinyal candle dari worker paper dan menyimpan riwayat transaksi riil secara terpisah di volume `live-data`.
+
+Pilih **Aktifkan Live** untuk mulai menerima sinyal dari candle baru. **Jeda** menghentikan pengiriman order baru dan tetap memeriksa status order yang sudah tercatat. Satu order dicadangkan di SQLite sebelum dikirim. Jika respons pengiriman belum pasti, worker memeriksa order tersebut sampai status dan biaya aktual terkonfirmasi. Posisi dan hasil transaksi tampil di dashboard sesuai hasil dari Tokocrypto. [Status order dan transaksi](https://www.tokocrypto.com/apidocs/#query-order-signed)
+
 ## CI/CD GitHub Actions
 
 Workflow **CI** memeriksa logika bot dan konfigurasi Compose pada push dan pull request. Workflow **Deploy to VPS** dijalankan manual dari branch default dan menjalankan CI lagi sebelum menerbitkan image ke GHCR. Deploy memeriksa koneksi PostgreSQL dan akun awal sebelum mengganti layanan yang berjalan, lalu memeriksa kesehatan API melalui Nginx.

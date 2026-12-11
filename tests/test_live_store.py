@@ -1,0 +1,151 @@
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
+from pathlib import Path
+from threading import Barrier
+
+from bot.live_store import LiveSettingsConflict, LiveStore
+
+
+class LiveStoreTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "live.db"
+        self.store = LiveStore(self.path)
+        self.store.initialize()
+
+    def claim(self, candle_close=101, *, side="BUY", quantity="0.25", price="20"):
+        return self.store.claim_order(
+            side=side,
+            candle_close=candle_close,
+            price=Decimal(price),
+            quantity=Decimal(quantity),
+            expected_revision=self.store.snapshot().revision,
+            created_ms=200,
+        )
+
+    def settle(self, client_id, *, order_id="1", status="filled", qty="0.25", quote="5", base="0", fee="0"):
+        self.store.settle_order(
+            client_id,
+            order_id=order_id,
+            status=status,
+            executed_qty=Decimal(qty),
+            executed_quote=Decimal(quote),
+            commission_base=Decimal(base),
+            commission_quote=Decimal(fee),
+        )
+
+    def test_defaults_and_stale_settings_cannot_reenable_trading(self):
+        initial = self.store.snapshot()
+        self.assertFalse(initial.enabled)
+        self.assertEqual(initial.order_limit, Decimal("8"))
+        enabled = self.store.set_settings(True, Decimal("8"), 100, expected_revision=initial.revision)
+        self.assertEqual(enabled.enabled_since_ms, 100)
+        self.assertIsNone(self.claim(100))
+        paused = self.store.set_settings(False, Decimal("8"), 200, expected_revision=enabled.revision)
+
+        with self.assertRaises(LiveSettingsConflict):
+            self.store.set_settings(True, Decimal("9"), 300, expected_revision=enabled.revision)
+        self.assertEqual(self.store.snapshot(), paused)
+        self.assertIsNone(self.claim(101))
+
+    def test_api_and_worker_can_initialize_a_fresh_database_at_the_same_time(self):
+        start = Barrier(2, timeout=5)
+        path = self.path.parent / "concurrent-start.db"
+
+        def initialize():
+            start.wait()
+            store = LiveStore(path)
+            store.initialize()
+            return store.snapshot()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            initializers = [pool.submit(initialize) for _ in range(2)]
+            for job in initializers:
+                state = job.result(timeout=6)
+                self.assertFalse(state.enabled)
+                self.assertEqual(state.order_limit, Decimal("8"))
+
+    def test_concurrent_claim_has_one_winner_and_unknown_order_survives_restart(self):
+        self.store.set_settings(True, Decimal("8"), 100)
+        barrier = Barrier(2, timeout=5)
+
+        def compete(candle_close):
+            barrier.wait()
+            return self.claim(candle_close)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            winners = [order for order in pool.map(compete, (101, 102)) if order]
+        self.assertEqual(len(winners), 1)
+        order = winners[0]
+        restarted = LiveStore(self.path)
+        restarted.initialize()
+        self.store = restarted
+
+        self.assertEqual(restarted.pending_order(), order)
+        self.assertIsNone(self.claim(103))
+        self.settle(order.client_id, order_id=None, status="rejected", qty="0", quote="0")
+        self.assertIsNone(self.claim(order.candle_close))
+        self.assertIsNotNone(self.claim(103))
+
+    def test_actual_fills_fees_and_partial_ioc_accounting_are_applied_once(self):
+        self.store.set_settings(True, Decimal("8"), 100)
+        buy = self.claim()
+        self.settle(buy.client_id, base="0.01", fee="0.04")
+        after_buy = self.store.snapshot()
+        self.assertEqual(after_buy.quantity, Decimal("0.24"))
+        self.assertEqual(after_buy.entry_cost, Decimal("5.04"))
+        self.settle(buy.client_id, base="0.01", fee="0.04")
+        self.assertEqual(self.store.snapshot(), after_buy)
+
+        sell = self.claim(102, side="SELL", quantity="0.10", price="40")
+        self.store.remember_order_id(sell.client_id, "2")
+        self.settle(sell.client_id, order_id="2", status="expired", qty="0.09", quote="3.6", base="0.01", fee="0.02")
+        after_sell = self.store.snapshot()
+        self.assertEqual(after_sell.quantity, Decimal("0.14"))
+        self.assertEqual(after_sell.entry_cost, Decimal("2.94"))
+        self.assertEqual(after_sell.realized_pnl, Decimal("1.48"))
+        self.assertIsNone(self.store.pending_order())
+        self.assertEqual([order.status for order in self.store.recent_orders()], ["expired", "filled"])
+
+    def test_oversell_and_wrong_exchange_id_keep_reservation_unresolved(self):
+        self.store.set_settings(True, Decimal("8"), 100)
+        buy = self.claim()
+        self.settle(buy.client_id)
+        self.assertIsNone(self.claim(102, side="SELL", quantity="0.26"))
+        sell = self.claim(102, side="SELL")
+        self.store.remember_order_id(sell.client_id, "2")
+        with self.assertRaisesRegex(ValueError, "exchange order ID"):
+            self.settle(sell.client_id, order_id="3")
+        with self.assertRaisesRegex(ValueError, "exceeds the position"):
+            self.settle(sell.client_id, order_id="2", base="0.01")
+        self.assertEqual(self.store.pending_order().client_id, sell.client_id)
+        self.assertEqual(self.store.snapshot().quantity, Decimal("0.25"))
+
+    def test_claim_rejects_an_order_sized_from_a_position_before_a_concurrent_fill(self):
+        state = self.store.set_settings(True, Decimal("8"), 100)
+        buy = self.claim()
+        self.settle(buy.client_id)
+        next_buy = self.store.claim_order(
+            side="BUY", candle_close=102, price=Decimal("20"), quantity=Decimal("0.25"),
+            expected_revision=state.revision, created_ms=200,
+            expected_position=(state.quantity, state.entry_cost, state.realized_pnl),
+        )
+        self.assertIsNone(next_buy)
+        self.assertIsNone(self.store.pending_order())
+
+    def test_daily_halt_blocks_buy_until_new_utc_day(self):
+        self.store.set_settings(True, Decimal("8"), 100)
+        self.store.start_day("2026-12-12", Decimal("1"))
+        self.store.halt_for_day("2026-12-12")
+        state = self.store.start_day("2026-12-12", Decimal("2"))
+        self.assertTrue(state.daily_halted)
+        self.assertEqual(state.day_start_equity, Decimal("1"))
+        self.assertIsNone(self.claim())
+
+        state = self.store.start_day("2026-12-13", Decimal("2"))
+        self.assertFalse(state.daily_halted)
+        self.assertEqual(state.day_start_equity, Decimal("2"))
+        self.assertIsNotNone(self.claim())

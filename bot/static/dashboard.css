@@ -219,6 +219,21 @@ tbody tr:hover { background: #192231; }
 .account-assets .table-scroll:focus-visible { outline-offset: -2px; }
 .account-assets .table-empty { margin-top: 14px; padding-inline: 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 0.83rem; line-height: 1.5; }
 
+.trading-settings-heading, .trading-actions { flex-wrap: wrap; }
+.trading-settings { display: flex; flex-wrap: wrap; align-items: start; gap: 12px; margin-top: 16px; }
+.trading-limit { display: grid; gap: 6px; width: min(100%, 244px); }
+.trading-limit label { color: #e0e8f4; font-size: 0.84rem; font-weight: 600; }
+.trading-limit input { width: 100%; min-height: 37px; padding: 7px 10px; border: 1px solid #3a4960; border-radius: 7px; background: #101620; color: #edf2fb; font: inherit; font-variant-numeric: tabular-nums; }
+.trading-actions { display: flex; gap: 8px; }
+.trading-settings .trading-actions { margin-top: 23px; }
+.trading-worker { display: grid; gap: 6px; margin-top: 16px; line-height: 1.5; }
+.trading-worker p:empty { display: none; }
+.trading-flash[data-state="saved"] { border-color: #31574d; background: #14231f; color: #c2e3d8; }
+.trading-confirm { width: min(30rem, calc(100% - 32px)); color: #edf2fb; }
+.trading-confirm::backdrop { background: rgb(5 8 13 / 72%); }
+.trading-confirm p { margin: 12px 0 18px; color: #d4dfef; font-size: 0.9rem; line-height: 1.55; }
+.trading-confirm .trading-actions { justify-content: end; }
+
 .login-page { display: grid; min-height: 100vh; min-height: 100svh; place-items: center; padding: 22px 14px; }
 .login-card { width: min(100%, 432px); padding: clamp(20px, 5vw, 32px); }
 .login-card h1 { margin-top: 24px; font-size: clamp(1.65rem, 6vw, 2.1rem); }
@@ -245,6 +260,7 @@ tbody tr:hover { background: #192231; }
   .shell { width: calc(100% - 28px); }
   .main { padding-top: 24px; }
   .dashboard-tabs button { padding-inline: 7px; font-size: 0.81rem; }
+  .dashboard-tabs { flex-wrap: wrap; }
   .overview { align-items: start; flex-direction: column; gap: 12px; }
   .monitor-controls { align-self: stretch; justify-content: space-between; }
   .monitor-status { text-align: left; }
@@ -263,4 +279,5 @@ tbody tr:hover { background: #192231; }
   .evaluation-table th, .evaluation-table td { padding-inline: 8px; }
   .evaluation-table th:first-child { padding-left: 14px; }
   .evaluation-table :is(th, td):last-child { padding-right: 14px; }
+  .trading-settings .trading-actions { margin-top: 0; }
 }

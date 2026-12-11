@@ -2,9 +2,9 @@
   "use strict";
 
   const byId = (id) => document.getElementById(id);
-  const tabs = [byId("show-overview"), byId("show-evaluation"), byId("show-account")];
-  const panels = [byId("overview-view"), byId("evaluation-view"), byId("account-view")];
-  const hashes = ["", "#evaluasi", "#akun"];
+  const tabs = [byId("show-overview"), byId("show-evaluation"), byId("show-account"), byId("show-live")];
+  const panels = [byId("overview-view"), byId("evaluation-view"), byId("account-view"), byId("live-trading-view")];
+  const hashes = ["", "#evaluasi", "#akun", "#live"];
   const refreshButton = byId("evaluation-refresh");
   const status = byId("evaluation-status");
   const progressBar = byId("evaluation-progress");
@@ -116,9 +116,11 @@
     const activated = panels[index].hidden;
     for (const [position, tab] of tabs.entries()) {
       const selected = position === index;
+      const deactivated = !selected && !panels[position].hidden;
       tab.setAttribute("aria-selected", String(selected));
       tab.tabIndex = selected ? 0 : -1;
       panels[position].hidden = !selected;
+      if (deactivated) panels[position].dispatchEvent(new Event("dashboard:tab-deactivated"));
     }
 
     const hash = hashes[index];

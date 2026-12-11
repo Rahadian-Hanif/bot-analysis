@@ -6,11 +6,12 @@
   <meta name="color-scheme" content="dark">
   <title>Dashboard · Bot Analisis Tokocrypto</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/dashboard.css?v=6">
+  <link rel="stylesheet" href="/static/dashboard.css?v=7">
   <script src="/static/dashboard.js?v=3" defer></script>
-  <script src="/static/evaluation.js?v=2" defer></script>
+  <script src="/static/evaluation.js?v=3" defer></script>
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
+  <script src="/static/live.js?v=1" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Ke konten utama</a>
@@ -32,6 +33,7 @@
       <button type="button" id="show-overview" role="tab" aria-controls="overview-view" aria-selected="true" tabindex="0">Ringkasan</button>
       <button type="button" id="show-evaluation" role="tab" aria-controls="evaluation-view" aria-selected="false" tabindex="-1">Evaluasi Strategi</button>
       <button type="button" id="show-account" role="tab" aria-controls="account-view" aria-selected="false" tabindex="-1">Koneksi Akun</button>
+      <button type="button" id="show-live" role="tab" aria-controls="live-trading-view" aria-selected="false" tabindex="-1">Trading Live</button>
     </div>
     <p id="logout-error" class="notice" role="alert" hidden>Gagal keluar dari dashboard. Coba lagi.</p>
 
@@ -265,6 +267,67 @@
           </table>
         </div>
       </section>
+    </section>
+
+    <section id="live-trading-view" role="tabpanel" aria-labelledby="show-live" tabindex="0" hidden>
+      <header class="account-header">
+        <div>
+          <h1>Trading Live</h1>
+          <p class="subtle">Order otomatis BTC/USDT memakai saldo spot Tokocrypto.</p>
+        </div>
+      </header>
+
+      <p id="trading-flash" class="notice trading-flash" role="status" hidden></p>
+      <section class="panel" aria-labelledby="trading-settings-title">
+        <div class="panel-heading trading-settings-heading">
+          <h2 id="trading-settings-title">Pengaturan order riil</h2>
+          <span id="trading-mode" class="health" role="status">Memuat pengaturan</span>
+        </div>
+        <form id="trading-settings" class="trading-settings">
+          <div class="trading-limit">
+            <label for="trading-cap">Maksimum per pembelian (USDT)</label>
+            <input id="trading-cap" name="order_limit_usdt" type="text" inputmode="decimal" autocomplete="off" aria-describedby="trading-cap-note" required disabled>
+            <p id="trading-cap-note" class="subtle">Termasuk biaya per order.</p>
+          </div>
+          <div class="trading-actions">
+            <button id="trading-save" class="button" type="submit" disabled>Simpan batas</button>
+            <button id="trading-activate" class="button" type="button" disabled>Aktifkan live</button>
+            <button id="trading-pause" class="button" type="button" hidden>Jeda live</button>
+          </div>
+        </form>
+        <div class="trading-worker" role="status">
+          <p id="trading-worker-message" class="subtle"></p>
+          <p id="trading-pending" class="subtle" hidden>Menunggu konfirmasi status order terakhir dari Tokocrypto.</p>
+          <p id="trading-daily-halt" class="subtle" hidden>Batas rugi harian tercapai. Pembelian dijeda.</p>
+          <p id="trading-heartbeat" class="subtle" hidden></p>
+        </div>
+        <dl class="order-preview-values" aria-label="Posisi dan risiko live">
+          <div><dt>Posisi bot</dt><dd id="trading-position">—</dd></div>
+          <div><dt>Modal dalam posisi</dt><dd id="trading-entry-cost">—</dd></div>
+          <div><dt>Laba/rugi terealisasi</dt><dd id="trading-realized">—</dd></div>
+          <div><dt>Batas rugi harian (UTC)</dt><dd id="trading-daily-loss">—</dd></div>
+          <div><dt>Stop loss</dt><dd id="trading-stop-loss">—</dd></div>
+        </dl>
+      </section>
+
+      <section class="panel history-panel" aria-labelledby="trading-orders-title">
+        <h2 id="trading-orders-title">Order riil terakhir</h2>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="Tabel order riil BTC/USDT">
+          <table>
+            <thead><tr><th scope="col">Waktu (WIB)</th><th scope="col">Sisi</th><th scope="col">Status</th><th scope="col" class="number">Harga limit</th><th scope="col" class="number">Jumlah terisi</th><th scope="col" class="number">Nilai terisi</th><th scope="col" class="number">Biaya</th></tr></thead>
+            <tbody id="trading-orders"><tr><td class="table-empty" colspan="7">Memuat order…</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <dialog id="trading-confirm" class="panel trading-confirm" aria-labelledby="trading-confirm-title" aria-describedby="trading-confirm-detail">
+        <h2 id="trading-confirm-title">Aktifkan order otomatis?</h2>
+        <p id="trading-confirm-detail"></p>
+        <form method="dialog" class="trading-actions">
+          <button class="button" value="cancel" autofocus>Batal</button>
+          <button class="button" value="activate">Aktifkan live</button>
+        </form>
+      </dialog>
     </section>
   </main>
 </body>

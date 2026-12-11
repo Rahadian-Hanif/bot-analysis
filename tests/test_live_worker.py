@@ -1,0 +1,83 @@
+import os
+import tempfile
+import unittest
+from dataclasses import replace
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+
+from bot.config import Settings
+from bot.live_exchange import Credentials, MarketSnapshot, OrderReport, VenueError
+from bot.live_store import LiveStore
+from bot.live_worker import LiveWorker, now_ms, propose_order
+
+
+ZERO = Decimal(0)
+
+
+class LiveWorkerTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.store = LiveStore(str(Path(temp.name) / "live.db"))
+        self.store.initialize()
+        with patch.dict(os.environ, {}, clear=True):
+            self.settings = Settings.from_env()
+        self.close = now_ms() - 1_000
+        self.store.set_settings(True, Decimal("8"), self.close - 1_000)
+        self.source = {
+            "symbol": "BTC/USDT", "interval": "15m",
+            "latest_decision": {"candle_close": self.close, "signal": "BUY"},
+        }
+        self.market = MarketSnapshot(
+            bid=Decimal("49999"), ask=Decimal("50000"), free_base=ZERO, free_quote=Decimal("80"),
+            price_tick=Decimal("0.01"), quantity_min=Decimal("0.00001"), quantity_max=None,
+            quantity_step=Decimal("0.00001"), min_notional=Decimal("5"), max_notional=None,
+        )
+
+    def test_sizing_reserves_fees_and_honors_the_real_order_minimum(self):
+        state = self.store.snapshot()
+        candidate, _ = propose_order(state, "BUY", self.market, self.settings)
+        self.assertEqual(candidate.quantity, Decimal("0.00015"))
+        self.assertLessEqual(candidate.quantity * candidate.price * Decimal("1.01"), state.order_limit)
+        self.store.set_settings(True, Decimal("4"), now_ms())
+        candidate, _ = propose_order(self.store.snapshot(), "BUY", self.market, self.settings)
+        self.assertIsNone(candidate)
+
+    def test_projected_entry_at_a_wide_spread_honors_stop_loss(self):
+        wider_spread = replace(self.market, bid=Decimal("48000"))
+        candidate, message = propose_order(self.store.snapshot(), "BUY", wider_spread, self.settings)
+        self.assertIsNone(candidate)
+        self.assertIn("stop loss", message)
+
+    async def test_restart_reconciles_unknown_order_without_resubmission(self):
+        fill = OrderReport(
+            order_id="21", status="expired", executed_qty=Decimal("0.00011"),
+            executed_quote=Decimal("5.50"), commission_base=Decimal("0.00000011"),
+            commission_quote=ZERO, fees_complete=True,
+        )
+        with (
+            patch("bot.live_worker.Credentials.from_env", return_value=Credentials("fake", "fake")),
+            patch("bot.live_worker.read_status", return_value=self.source),
+            patch("bot.live_worker.read_market", return_value=self.market),
+            patch("bot.live_worker.submit_order", side_effect=VenueError("Timeout")) as send,
+            patch("bot.live_worker.find_order", side_effect=[None, fill]) as find,
+        ):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: self.fail("Unexpected HTTP"))) as client:
+                with self.assertRaises(VenueError):
+                    await LiveWorker(self.store, self.settings).tick(client)
+                order = self.store.pending_order()
+                self.assertIsNotNone(order)
+                await LiveWorker(self.store, self.settings).tick(client)
+                self.assertEqual(self.store.pending_order().client_id, order.client_id)
+                self.store.set_settings(False, Decimal("8"), now_ms())
+                await LiveWorker(self.store, self.settings).tick(client)
+                await LiveWorker(self.store, self.settings).tick(client)
+
+        self.assertEqual(send.await_count, 1)
+        self.assertEqual(find.await_count, 2)
+        self.assertIsNone(self.store.pending_order())
+        self.assertEqual(self.store.snapshot().quantity, Decimal("0.00010989"))
+        self.assertEqual(self.store.snapshot().entry_cost, Decimal("5.50"))

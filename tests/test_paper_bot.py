@@ -17,6 +17,7 @@ from bot.api import DashboardAuth, app, get_auth
 from bot.auth import AuthSettings
 from bot.auth_store import AuthStore, LoginResult
 from bot.config import INTERVAL_MS, Settings
+from bot.live_store import LiveStore
 from bot.market import Candle, MarketDataError, fetch_candles
 from bot.store import PaperState, initialize, load_state, read_decisions
 from bot.strategy import decide
@@ -104,6 +105,41 @@ class StoreMigrationTests(unittest.TestCase):
 
 
 class DashboardAuthTests(unittest.IsolatedAsyncioTestCase):
+    async def test_live_settings_require_login_origin_and_current_revision(self):
+        session_store = Mock(spec=AuthStore)
+        session_store.verify_session.return_value = "admin"
+        auth = DashboardAuth(AuthSettings("", "admin", "", True, "https://bot.test", False), session_store)
+        with tempfile.TemporaryDirectory() as directory:
+            live_path = str(Path(directory) / "live.db")
+            LiveStore(live_path).initialize()
+            with (
+                patch.dict(os.environ, {"LIVE_DB_PATH": live_path}, clear=True),
+                patch.dict(app.dependency_overrides, {get_auth: lambda: auth}),
+            ):
+                transport = httpx.ASGITransport(app=app)
+                async with httpx.AsyncClient(transport=transport, base_url="https://bot.test") as client:
+                    path = "/api/trading/live"
+                    self.assertEqual((await client.get(path)).status_code, 401)
+                    settings = {"enabled": True, "order_limit_usdt": "8", "revision": 0}
+                    self.assertEqual((await client.put(path, json=settings)).status_code, 401)
+                    client.cookies.set(auth.settings.cookie_name, "test-session")
+                    state = (await client.get(path)).json()
+                    self.assertFalse(state["enabled"])
+                    self.assertEqual(state["order_limit_usdt"], "8")
+                    denied = await client.put(path, json=settings, headers={"Origin": "https://other.test"})
+                    self.assertEqual(denied.status_code, 403)
+                    origin = {"Origin": "https://bot.test"}
+                    enabled = await client.put(path, json=settings, headers=origin)
+                    self.assertEqual(enabled.status_code, 200)
+                    self.assertTrue(enabled.json()["enabled"])
+                    settings["enabled"] = False
+                    stale = await client.put(path, json=settings, headers=origin)
+                    self.assertEqual(stale.status_code, 409)
+                    settings["revision"] = enabled.json()["revision"]
+                    paused = await client.put(path, json=settings, headers=origin)
+                    self.assertEqual(paused.status_code, 200)
+                    self.assertFalse(paused.json()["enabled"])
+
     async def test_dashboard_session_and_login_limit(self):
         store = Mock(spec=AuthStore)
         config = AuthSettings("", "admin", "", True, "https://bot.test", True)

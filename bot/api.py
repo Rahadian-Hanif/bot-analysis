@@ -21,6 +21,8 @@ from .auth import SESSION_TTL_SECONDS, AuthSettings, client_key, normalize_usern
 from .auth_store import AuthStore
 from .config import Settings, database_path, is_recent
 from .evaluate import dashboard_evaluation
+from .order_market import MarketRulesError
+from .order_preview import preview_spot_order
 from .store import read_decisions, read_status
 
 
@@ -211,12 +213,32 @@ def evaluation() -> dict:
         raise HTTPException(503, "Evaluasi strategi sementara tidak tersedia.") from exc
 
 
-@app.get("/api/tokocrypto/account", dependencies=[Depends(require_login)])
-async def tokocrypto_account() -> dict:
+@asynccontextmanager
+async def tokocrypto_client():
     try:
-        async with asyncio.timeout(12), httpx.AsyncClient(timeout=10.0, follow_redirects=False, trust_env=False) as client:
-            return await spot_account(client)
+        async with (
+            asyncio.timeout(12),
+            httpx.AsyncClient(timeout=10.0, follow_redirects=False, trust_env=False) as client,
+        ):
+            yield client
     except TimeoutError:
         raise HTTPException(424, "Tokocrypto sedang tidak dapat dihubungi. Coba lagi nanti.") from None
-    except AccountConnectionError as exc:
+    except (AccountConnectionError, MarketRulesError) as exc:
         raise HTTPException(424, str(exc)) from None
+
+
+@app.get("/api/tokocrypto/account", dependencies=[Depends(require_login)])
+async def tokocrypto_account() -> dict:
+    async with tokocrypto_client() as client:
+        return await spot_account(client)
+
+
+@app.get("/api/tokocrypto/order-preview", dependencies=[Depends(require_login)])
+async def tokocrypto_order_preview() -> dict:
+    try:
+        settings = Settings.from_env()
+        state = await asyncio.to_thread(read_status, database_path())
+    except (ValueError, sqlite3.Error):
+        raise HTTPException(503, "Keputusan paper sementara tidak tersedia.") from None
+    async with tokocrypto_client() as client:
+        return await preview_spot_order(client, state, settings)

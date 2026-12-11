@@ -70,6 +70,8 @@ Isi `TOKOCRYPTO_API_KEY` dan `TOKOCRYPTO_API_SECRET` di `.env` privat VPS dengan
 
 Saldo tersebut dibaca langsung dari Tokocrypto saat tab dibuka atau disegarkan. Riwayat dan saldo simulasi paper trading tetap memakai database SQLite.
 
+Di tab yang sama, pilih **Simulasikan order** untuk memeriksa keputusan paper terbaru. Untuk BTC/USDT, calon beli memakai USDT tersedia dan calon jual memakai BTC tersedia, hingga kuantitas yang diusulkan strategi paper. Pemeriksaan memakai batas strategi paper, aturan ukuran Tokocrypto, serta estimasi harga dari candle terakhir dan biaya dari `FEE_BPS`. Hasil simulasi tampil di panel melalui akses baca akun. [Aturan pasar Tokocrypto](https://www.tokocrypto.com/apidocs/#filters)
+
 ## CI/CD GitHub Actions
 
 Workflow **CI** memeriksa logika bot dan konfigurasi Compose pada push dan pull request. Workflow **Deploy to VPS** dijalankan manual dari branch default dan menjalankan CI lagi sebelum menerbitkan image ke GHCR. Deploy memeriksa koneksi PostgreSQL dan akun awal sebelum mengganti layanan yang berjalan, lalu memeriksa kesehatan API melalui Nginx.

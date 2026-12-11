@@ -6,10 +6,11 @@
   <meta name="color-scheme" content="dark">
   <title>Dashboard · Bot Analisis Tokocrypto</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/dashboard.css?v=5">
+  <link rel="stylesheet" href="/static/dashboard.css?v=6">
   <script src="/static/dashboard.js?v=3" defer></script>
   <script src="/static/evaluation.js?v=2" defer></script>
   <script src="/static/account.js?v=2" defer></script>
+  <script src="/static/order_preview.js?v=1" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Ke konten utama</a>
@@ -226,6 +227,29 @@
         <dl class="account-update">
           <dt>Pembaruan terakhir (WIB)</dt>
           <dd id="account-updated-at">—</dd>
+        </dl>
+      </section>
+
+      <section class="panel order-preview" aria-labelledby="preview-title">
+        <div class="panel-heading">
+          <div>
+            <h2 id="preview-title">Simulasi Order Spot</h2>
+            <p class="subtle">Cek keputusan terakhir terhadap saldo tersedia dan aturan pasar. Estimasi memakai harga candle tertutup dan biaya paper trading.</p>
+          </div>
+          <button id="preview-refresh" class="button" type="button">Simulasikan order</button>
+        </div>
+        <div id="preview-feedback" class="account-feedback" role="status" hidden>
+          <span id="preview-status" class="health"></span>
+          <p id="preview-message" class="subtle"></p>
+        </div>
+        <p id="preview-market" class="subtle" hidden></p>
+        <dl id="preview-estimate" class="order-preview-values" aria-label="Estimasi order" hidden>
+          <div><dt>Kuantitas</dt><dd id="preview-quantity"></dd></div>
+          <div><dt>Harga per unit</dt><dd id="preview-price"></dd></div>
+          <div><dt>Nilai order</dt><dd id="preview-notional"></dd></div>
+          <div><dt>Biaya</dt><dd id="preview-fee"></dd></div>
+          <div><dt id="preview-total-label">Estimasi total</dt><dd id="preview-total"></dd></div>
+          <div><dt>Saldo tersedia</dt><dd id="preview-available"></dd></div>
         </dl>
       </section>
 

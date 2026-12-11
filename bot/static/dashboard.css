@@ -206,7 +206,16 @@ tbody tr:hover { background: #192231; }
 .account-update { margin: 0; }
 .account-update dt { color: var(--muted); font-size: 0.8rem; }
 .account-update dd { margin: 5px 0 0; font-size: 0.88rem; font-variant-numeric: tabular-nums; }
-.account-assets { margin-top: 16px; overflow: hidden; }
+.order-preview, .account-assets { margin-top: 16px; }
+.order-preview .panel-heading { flex-wrap: wrap; }
+.order-preview .panel-heading p { max-width: 64ch; line-height: 1.5; }
+.order-preview .account-feedback { margin-top: 16px; }
+#preview-market { margin-top: 9px; font-variant-numeric: tabular-nums; }
+.order-preview-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: 8px; margin: 14px 0 0; }
+.order-preview-values div { min-width: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: #101620; }
+.order-preview-values dt { color: var(--muted); font-size: 0.8rem; }
+.order-preview-values dd { margin: 5px 0 0; font-size: 0.9rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.account-assets { overflow: hidden; }
 .account-assets .table-scroll:focus-visible { outline-offset: -2px; }
 .account-assets .table-empty { margin-top: 14px; padding-inline: 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 0.83rem; line-height: 1.5; }
 

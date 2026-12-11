@@ -117,6 +117,7 @@ class DashboardAuthTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await client.get("/api/status")).status_code, 401)
                 self.assertEqual((await client.get("/api/evaluation")).status_code, 401)
                 self.assertEqual((await client.get("/api/tokocrypto/account")).status_code, 401)
+                self.assertEqual((await client.get("/api/tokocrypto/order-preview")).status_code, 401)
 
                 payload = {"username": " Admin ", "password": "test-password"}
                 denied = await client.post("/api/auth/login", json=payload, headers={"Origin": "https://other.test"})

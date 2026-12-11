@@ -50,6 +50,8 @@ async def process_latest_candle(client: httpx.AsyncClient, path: str, settings: 
         fill_price=result.fill_price,
         fill_quantity=result.fill_quantity,
         fee=result.fee,
+        fast_ma_value=result.analysis.fast_ma_value,
+        slow_ma_value=result.analysis.slow_ma_value,
     )
     if saved:
         logger.info(

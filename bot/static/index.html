@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Dashboard · Bot Analisis Tokocrypto</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/dashboard.css">
+  <script src="/static/dashboard.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Ke konten utama</a>
+  <header class="masthead">
+    <div class="shell masthead-inner">
+      <div class="identity">
+        <span class="identity-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span>Bot Analisis <span class="market-name">/ Tokocrypto</span></span>
+      </div>
+      <a class="api-link" href="/docs">Dokumentasi API <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+
+  <main class="shell main" id="main">
+    <section class="overview" aria-labelledby="overview-title">
+      <div>
+        <div class="market-context"><span class="mode">Paper trading</span><span id="interval">Spot</span></div>
+        <h1 id="overview-title"><span id="symbol">Analisis pasar</span></h1>
+      </div>
+      <div class="monitor-controls">
+        <div class="monitor-status">
+          <span id="health" class="health" data-state="loading" role="status">Memuat data</span>
+          <span id="last-checked" class="last-checked">Menunggu respons API</span>
+        </div>
+        <button id="refresh" class="button" type="button">Segarkan</button>
+      </div>
+    </section>
+
+    <p id="notice" class="notice" role="status" hidden></p>
+
+    <dl class="metrics" aria-label="Ringkasan portofolio simulasi">
+      <div class="metric">
+        <dt>Harga penutupan</dt><dd id="metric-price">—</dd>
+        <dd class="metric-detail" id="price-unit"></dd>
+      </div>
+      <div class="metric">
+        <dt>Ekuitas simulasi</dt><dd id="metric-equity">—</dd>
+        <dd class="metric-detail" id="equity-delta"></dd>
+      </div>
+      <div class="metric">
+        <dt>Saldo tersedia</dt><dd id="metric-cash">—</dd>
+        <dd class="metric-detail" id="cash-unit"></dd>
+      </div>
+      <div class="metric">
+        <dt>Posisi terbuka</dt><dd id="metric-position">—</dd>
+        <dd class="metric-detail" id="position-detail"></dd>
+      </div>
+    </dl>
+
+    <div class="analysis-grid">
+      <section class="panel chart-panel" aria-labelledby="chart-title">
+        <div class="panel-heading">
+          <div>
+            <h2 id="chart-title">Grafik analisis</h2>
+            <p id="chart-caption" class="subtle">Harga pada candle tertutup</p>
+          </div>
+          <div class="segmented" aria-label="Data grafik">
+            <button id="show-price" type="button" aria-pressed="true">Harga</button>
+            <button id="show-equity" type="button" aria-pressed="false">Ekuitas</button>
+          </div>
+        </div>
+        <div id="chart-legend" class="legend"></div>
+        <div id="chart-view" class="chart-view"><p class="chart-empty">Menunggu data candle…</p></div>
+      </section>
+
+      <div class="analysis-aside">
+        <section class="panel decision-panel" aria-labelledby="latest-title">
+          <div class="panel-heading">
+            <h2 id="latest-title">Keputusan terakhir</h2>
+            <span id="latest-action" class="action" hidden></span>
+          </div>
+          <p id="latest-reason" class="decision-reason">Menunggu candle tertutup pertama.</p>
+          <dl class="detail-list">
+            <div><dt>Sinyal strategi</dt><dd id="latest-signal">—</dd></div>
+            <div><dt>Candle ditutup</dt><dd id="latest-time">—</dd></div>
+            <div><dt>MA cepat</dt><dd id="fast-ma">—</dd></div>
+            <div><dt>MA lambat</dt><dd id="slow-ma">—</dd></div>
+          </dl>
+        </section>
+
+        <section class="panel risk-panel" aria-labelledby="risk-title">
+          <h2 id="risk-title">Batas risiko</h2>
+          <dl class="detail-list">
+            <div><dt>Rugi harian (UTC)</dt><dd id="daily-limit">—</dd></div>
+            <div><dt>Stop loss</dt><dd id="stop-loss">—</dd></div>
+            <div><dt>Anggaran posisi maks.</dt><dd id="position-limit">—</dd></div>
+          </dl>
+        </section>
+      </div>
+    </div>
+
+    <section class="panel history-panel" aria-labelledby="history-title">
+      <div class="panel-heading">
+        <div>
+          <h2 id="history-title">Riwayat keputusan</h2>
+          <p id="history-count" class="subtle" aria-live="polite">Menunggu data</p>
+        </div>
+        <label class="filter">Aksi<span class="visually-hidden"> pada riwayat</span>
+          <select id="action-filter">
+            <option value="">Semua</option>
+            <option value="BUY">BUY</option>
+            <option value="SELL">SELL</option>
+            <option value="HOLD">HOLD</option>
+          </select>
+        </label>
+      </div>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Tabel riwayat keputusan">
+        <table>
+          <thead><tr><th scope="col">Candle ditutup (WIB)</th><th scope="col">Aksi</th><th scope="col">Sinyal</th><th scope="col">Alasan</th><th scope="col" class="number">Harga</th><th scope="col" class="number">Ekuitas</th></tr></thead>
+          <tbody id="history-body"><tr><td class="table-empty" colspan="6">Memuat riwayat keputusan…</td></tr></tbody>
+        </table>
+      </div>
+      <div id="history-footer" class="history-footer" hidden><button id="show-more" class="button" type="button">Tampilkan lebih banyak</button></div>
+    </section>
+  </main>
+</body>
+</html>

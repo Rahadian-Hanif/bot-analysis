@@ -12,7 +12,7 @@ docker compose up -d --build
 docker compose logs -f bot
 ```
 
-Di Linux gunakan `cp .env.example .env`. Nginx mendengarkan di `127.0.0.1:8080` secara default. [Swagger UI](http://127.0.0.1:8080/docs) memuat kontrak API.
+Di Linux gunakan `cp .env.example .env`. Nginx mendengarkan di `127.0.0.1:8080` secara default. [Dashboard](http://127.0.0.1:8080/) menampilkan grafik, alasan keputusan, status portofolio, dan batas risiko. [Swagger UI](http://127.0.0.1:8080/docs) memuat kontrak API.
 
 | Endpoint | Kegunaan |
 | --- | --- |
@@ -22,6 +22,8 @@ Di Linux gunakan `cp .env.example .env`. Nginx mendengarkan di `127.0.0.1:8080` 
 | `GET /api/decisions?limit=50` | Riwayat keputusan, terbaru dulu. Batas 1–500 |
 
 SQLite tersimpan di volume `bot-data`. Pertahankan direktori proyek Compose yang sama saat memperbarui layanan. `PAPER_INITIAL_QUOTE` berlaku saat database baru dibuat. Untuk pair atau interval berbeda, gunakan proyek Compose dan volume terpisah.
+
+Dashboard membaca SQLite lewat API. Data MA cepat dan lambat tersedia untuk keputusan yang dicatat setelah fitur analisis ini dipasang. Riwayat keputusan sebelumnya tetap dapat dibaca.
 
 ## Keputusan dan kendali risiko
 

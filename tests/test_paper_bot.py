@@ -1,7 +1,9 @@
 import os
+import sqlite3
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -13,7 +15,7 @@ import httpx
 from bot.api import app
 from bot.config import INTERVAL_MS, Settings
 from bot.market import Candle, MarketDataError, fetch_candles
-from bot.store import PaperState, initialize, load_state
+from bot.store import PaperState, initialize, load_state, read_decisions
 from bot.strategy import decide
 from bot.worker import process_latest_candle
 
@@ -75,6 +77,29 @@ class RiskTests(unittest.TestCase):
         self.assertLess(result.equity, Decimal(1000))
 
 
+class StoreMigrationTests(unittest.TestCase):
+    def test_old_decision_survives_adding_ma_columns(self):
+        config = settings()
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "legacy.db")
+            with closing(sqlite3.connect(path)) as connection, connection:
+                connection.executescript("""
+                    CREATE TABLE decisions (
+                        candle_open INTEGER PRIMARY KEY, candle_close INTEGER, price TEXT,
+                        signal TEXT, action TEXT, reason TEXT, equity TEXT,
+                        fill_price TEXT, fill_quantity TEXT, fee TEXT
+                    );
+                    INSERT INTO decisions VALUES (
+                        1, 2, '110', 'HOLD', 'HOLD', 'no_crossover', '1000', NULL, NULL, NULL
+                    );
+                """)
+            original = read_decisions(path, 1)
+            self.assertEqual(original[0]["action"], "HOLD")
+            self.assertIsNone(original[0]["fast_ma_value"])
+            initialize(path, config.initial_quote, config.symbol, config.interval)
+            self.assertEqual(read_decisions(path, 1), original)
+
+
 class WorkerTests(unittest.IsolatedAsyncioTestCase):
     async def test_worker_rejects_gaps_and_persists_one_fill_across_restarts(self):
         config = settings()
@@ -95,8 +120,14 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             with patch.dict(os.environ, {"DB_PATH": path}, clear=True):
                 transport = httpx.ASGITransport(app=app)
                 async with httpx.AsyncClient(transport=transport, base_url="http://bot.test") as client:
+                    self.assertEqual((await client.get("/")).status_code, 200)
+                    self.assertEqual((await client.get("/static/dashboard.js")).status_code, 200)
                     self.assertEqual((await client.get("/healthz")).status_code, 200)
-                    self.assertEqual((await client.get("/api/status")).json()["mode"], "paper")
+                    status = (await client.get("/api/status")).json()
+                    self.assertEqual(status["mode"], "paper")
+                    self.assertEqual(status["risk"]["max_daily_loss_quote"], "30")
                     history = (await client.get("/api/decisions?limit=5")).json()["decisions"]
                 self.assertEqual(len(history), 1)
                 self.assertEqual(history[0]["action"], "BUY")
+                self.assertEqual(history[0]["fast_ma_value"], "110")
+                self.assertEqual(history[0]["slow_ma_value"], "105")

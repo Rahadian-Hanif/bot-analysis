@@ -30,9 +30,13 @@ CREATE TABLE IF NOT EXISTS decisions (
     equity TEXT NOT NULL,
     fill_price TEXT,
     fill_quantity TEXT,
-    fee TEXT
+    fee TEXT,
+    fast_ma_value TEXT,
+    slow_ma_value TEXT
 )
 """
+
+_MA_COLUMNS = ("fast_ma_value", "slow_ma_value")
 
 _SELECT_STATE = """
 SELECT symbol, interval, cash, quantity, entry_cost,
@@ -41,8 +45,7 @@ FROM paper_state WHERE id = 1
 """
 
 _SELECT_DECISIONS = """
-SELECT candle_open, candle_close, price, signal, action, reason,
-       equity, fill_price, fill_quantity, fee
+SELECT *
 FROM decisions ORDER BY candle_open DESC LIMIT ?
 """
 
@@ -75,6 +78,14 @@ def _decimal_text(value: Decimal | None) -> str | None:
     return None if value is None else str(value)
 
 
+def _decision_dict(row: sqlite3.Row) -> dict:
+    decision = dict(row)
+    # The API can open an existing database while the worker is still starting.
+    for column in _MA_COLUMNS:
+        decision.setdefault(column, None)
+    return decision
+
+
 def initialize(path: str, initial_cash: Decimal, symbol: str, interval: str) -> None:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with closing(_connect(path)) as connection:
@@ -96,6 +107,10 @@ def initialize(path: str, initial_cash: Decimal, symbol: str, interval: str) -> 
                     f"Database belongs to {row['symbol']} at {row['interval']}. "
                     "Use a separate database for a different symbol or interval."
                 )
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(decisions)")}
+            for column in _MA_COLUMNS:
+                if column not in columns:
+                    connection.execute(f"ALTER TABLE decisions ADD COLUMN {column} TEXT")
 
 
 def load_state(path: str) -> PaperState:
@@ -126,6 +141,8 @@ def record_decision(
     fill_price: Decimal | None,
     fill_quantity: Decimal | None,
     fee: Decimal | None,
+    fast_ma_value: Decimal | None = None,
+    slow_ma_value: Decimal | None = None,
 ) -> bool:
     candle_open = state.last_candle_open
     if candle_open is None:
@@ -157,8 +174,9 @@ def record_decision(
         connection.execute(
             """
             INSERT INTO decisions (candle_open, candle_close, price, signal, action,
-                                   reason, equity, fill_price, fill_quantity, fee)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                   reason, equity, fill_price, fill_quantity, fee,
+                                   fast_ma_value, slow_ma_value)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 candle_open,
@@ -171,6 +189,8 @@ def record_decision(
                 _decimal_text(fill_price),
                 _decimal_text(fill_quantity),
                 _decimal_text(fee),
+                _decimal_text(fast_ma_value),
+                _decimal_text(slow_ma_value),
             ),
         )
     return True
@@ -181,7 +201,7 @@ def read_status(path: str) -> dict:
         connection.execute("BEGIN")
         state = dict(_select_state(connection))
         latest = connection.execute(_SELECT_DECISIONS, (1,)).fetchone()
-    state["latest_decision"] = dict(latest) if latest is not None else None
+    state["latest_decision"] = _decision_dict(latest) if latest is not None else None
     return state
 
 
@@ -189,4 +209,4 @@ def read_decisions(path: str, limit: int) -> list[dict]:
     if limit < 0:
         raise ValueError("Decision limit must be non-negative")
     with closing(_connect(path, read_only=True)) as connection:
-        return [dict(row) for row in connection.execute(_SELECT_DECISIONS, (limit,))]
+        return [_decision_dict(row) for row in connection.execute(_SELECT_DECISIONS, (limit,))]

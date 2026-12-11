@@ -1,14 +1,24 @@
 import logging
 import sqlite3
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
-from .config import configured_poll_seconds, database_path, is_recent
+from .config import Settings, database_path, is_recent
 from .store import read_decisions, read_status
 
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="Tokocrypto Paper Trading Bot")
+static_dir = Path(__file__).with_name("static")
+app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+
+@app.get("/", include_in_schema=False)
+def dashboard() -> FileResponse:
+    return FileResponse(static_dir / "index.html")
 
 
 def current_status() -> dict:
@@ -18,15 +28,26 @@ def current_status() -> dict:
         logger.warning("Bot state unavailable: %s", exc)
         raise HTTPException(503, "Bot state unavailable") from exc
 
-    latest = status["latest_decision"]
-    interval = status["interval"]
     try:
-        grace = configured_poll_seconds(interval) + 20  # Allow for both market requests.
-    except (KeyError, ValueError) as exc:
+        settings = Settings.from_env()
+    except ValueError as exc:
         logger.error("Cannot determine bot readiness: %s", exc)
         raise HTTPException(503, "Bot configuration invalid") from exc
-    ready = latest is not None and is_recent(latest["candle_close"], interval, grace_seconds=grace)
-    return {"mode": "paper", "ready": ready, **status}
+
+    latest = status["latest_decision"]
+    same_market = (status["symbol"], status["interval"]) == (settings.symbol, settings.interval)
+    ready = same_market and latest is not None and is_recent(
+        latest["candle_close"], settings.interval, grace_seconds=settings.poll_seconds + 20
+    )
+    risk = {
+        "max_daily_loss_quote": str(settings.max_daily_loss_quote),
+        "stop_loss_pct": str(settings.stop_loss * 100),
+        "max_position_quote": str(settings.max_position_quote),
+        "trade_quote": str(settings.trade_quote),
+        "fast_ma": settings.fast_ma,
+        "slow_ma": settings.slow_ma,
+    }
+    return {"mode": "paper", "ready": ready, "risk": risk, **status}
 
 
 @app.get("/healthz")

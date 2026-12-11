@@ -20,6 +20,7 @@ Di Linux gunakan `cp .env.example .env`. Nginx mendengarkan di `127.0.0.1:8080` 
 | `GET /readyz` | `200` jika keputusan terakhir masih baru, `503` saat menunggu data atau worker tertinggal |
 | `GET /api/status` | Pair, saldo, posisi, dan keputusan terakhir |
 | `GET /api/decisions?limit=50` | Riwayat keputusan, terbaru dulu. Batas 1–500 |
+| `GET /api/evaluation` | Progres data candle dan laporan perbandingan strategi. Memerlukan sesi login |
 
 SQLite tersimpan di volume `bot-data`. Pertahankan direktori proyek Compose yang sama saat memperbarui layanan. `PAPER_INITIAL_QUOTE` berlaku saat database baru dibuat. Untuk pair atau interval berbeda, gunakan proyek Compose dan volume terpisah.
 
@@ -44,13 +45,15 @@ Panel harga live mengikuti mini ticker Tokocrypto melalui WebSocket publik dari 
 
 ## Evaluasi strategi
 
-Setelah terkumpul cukup keputusan dari candle berurutan, jalankan laporan evaluasi:
+Di tab **Evaluasi Strategi**, pantau progres candle berurutan. Konfigurasi MA 9/21 membutuhkan 126 candle untuk laporan pertama. Laporan membandingkan strategi saat ini dan kandidat pada periode uji yang tersendiri, dengan metrik laba/rugi bersih simulasi, drawdown, dan jumlah transaksi. Rekomendasi evaluasi dapat ditinjau sebelum mengubah parameter di `.env`.
+
+Laporan juga tersedia dari terminal. Setelah terkumpul cukup keputusan dari candle berurutan, jalankan perintah berikut.
 
 ```sh
 docker compose exec bot python -m bot.evaluate
 ```
 
-Laporan memilih kandidat parameter MA dari bagian awal riwayat dan membandingkannya dengan strategi saat ini pada bagian waktu yang lebih baru. Metrik mencakup imbal hasil setelah biaya, drawdown maksimum, dan jumlah transaksi. Jalankan berkala untuk menilai perubahan. Untuk menerapkan parameter pilihan, perbarui `.env` dan buat ulang worker. Pada instalasi lokal, jalankan `docker compose up -d bot`.
+Setiap simulasi memulai periode uji dengan saldo awal yang sama. Untuk menerapkan parameter pilihan pada paper trading, perbarui `.env` dan buat ulang worker. Pada instalasi lokal, jalankan `docker compose up -d bot`.
 
 ## CI/CD GitHub Actions
 

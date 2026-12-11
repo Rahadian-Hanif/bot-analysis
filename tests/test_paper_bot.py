@@ -114,6 +114,7 @@ class DashboardAuthTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await client.get("/login")).status_code, 200)
                 self.assertEqual((await client.get("/static/index.html")).status_code, 404)
                 self.assertEqual((await client.get("/api/status")).status_code, 401)
+                self.assertEqual((await client.get("/api/evaluation")).status_code, 401)
 
                 payload = {"username": " Admin ", "password": "test-password"}
                 denied = await client.post("/api/auth/login", json=payload, headers={"Origin": "https://other.test"})
@@ -182,6 +183,10 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(status["mode"], "paper")
                     self.assertEqual(status["risk"]["max_daily_loss_quote"], "30")
                     history = (await client.get("/api/decisions?limit=5")).json()["decisions"]
+                    evaluation = await client.get("/api/evaluation")
+                    self.assertEqual(evaluation.status_code, 200)
+                    self.assertEqual(evaluation.json()["progress"]["contiguous_candles"], 1)
+                    self.assertIsNone(evaluation.json()["report"])
                 self.assertEqual(len(history), 1)
                 self.assertEqual(history[0]["action"], "BUY")
                 self.assertEqual(history[0]["fast_ma_value"], "110")

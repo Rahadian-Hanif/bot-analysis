@@ -24,6 +24,7 @@ class Metrics:
     drawdown_pct: Decimal
     fills: int
     completed_trades: int
+    net_quote: Decimal
 
     def report(self) -> dict:
         return {
@@ -31,6 +32,7 @@ class Metrics:
             "max_drawdown_pct": str(self.drawdown_pct),
             "fills": self.fills,
             "completed_trades": self.completed_trades,
+            "net_quote": str(self.net_quote),
         }
 
 
@@ -79,7 +81,13 @@ def _replay(candles: list[Candle], start: int, end: int, settings: Settings) -> 
         if decision.action == "SELL":
             completed += 1
 
-    return Metrics((equity / initial_cash - 1) * 100, drawdown * 100, fills, completed)
+    return Metrics(
+        return_pct=(equity / initial_cash - 1) * 100,
+        drawdown_pct=drawdown * 100,
+        fills=fills,
+        completed_trades=completed,
+        net_quote=equity - initial_cash,
+    )
 
 
 def _period(candles: list[Candle], start: int, end: int) -> dict:
@@ -94,25 +102,13 @@ def _period(candles: list[Candle], start: int, end: int) -> dict:
     }
 
 
-def evaluate(settings: Settings, path: str, limit: int) -> dict:
-    status = read_status(path)
-    if (status["symbol"], status["interval"]) != (settings.symbol, settings.interval):
-        raise ValueError(
-            f"Database belongs to {status['symbol']} at {status['interval']}. "
-            "BOT_SYMBOL and BOT_INTERVAL must match."
-        )
-
-    rows = read_decisions(path, limit)
-    candles = _recent_contiguous_candles(rows, INTERVAL_MS[settings.interval])
-    candidates = _window_candidates(settings)
-    warmup = max(slow for _, slow in candidates)
-    minimum = max(_MIN_CANDLES, warmup + 10 * _MIN_SCORED_PER_PERIOD // 3)
-    if len(candles) < minimum:
-        raise ValueError(
-            f"Need at least {minimum} contiguous recorded candles for these windows. "
-            f"Found {len(candles)} in the latest segment across {len(rows)} rows."
-        )
-
+def _evaluation_report(
+    settings: Settings,
+    candles: list[Candle],
+    candidates: list[tuple[int, int]],
+    warmup: int,
+    older_rows_before_gap: int,
+) -> dict:
     split = warmup + (len(candles) - warmup) * 7 // 10
     baseline = (settings.fast_ma, settings.slow_ma)
     training = {
@@ -145,7 +141,7 @@ def evaluate(settings: Settings, path: str, limit: int) -> dict:
         "interval": settings.interval,
         "starting_quote_per_period": str(settings.initial_quote),
         "contiguous_candles": len(candles),
-        "older_rows_before_gap": len(rows) - len(candles),
+        "older_rows_before_gap": older_rows_before_gap,
         "training_period": _period(candles, warmup, split),
         "held_out_period": _period(candles, split, len(candles)),
         "candidate_count": len(candidates),
@@ -159,6 +155,50 @@ def evaluate(settings: Settings, path: str, limit: int) -> dict:
         },
         "candidate_worth_reviewing": worth_reviewing,
     }
+
+
+def dashboard_evaluation(settings: Settings, path: str, limit: int = 5000) -> dict:
+    status = read_status(path)
+    if (status["symbol"], status["interval"]) != (settings.symbol, settings.interval):
+        raise ValueError(
+            f"Database belongs to {status['symbol']} at {status['interval']}. "
+            "BOT_SYMBOL and BOT_INTERVAL must match."
+        )
+
+    rows = read_decisions(path, limit)
+    candles = _recent_contiguous_candles(rows, INTERVAL_MS[settings.interval])
+    candidates = _window_candidates(settings)
+    warmup = max(slow for _, slow in candidates)
+    minimum = max(_MIN_CANDLES, warmup + 10 * _MIN_SCORED_PER_PERIOD // 3)
+    older_rows_before_gap = len(rows) - len(candles)
+    report = None
+    if len(candles) >= minimum:
+        report = _evaluation_report(settings, candles, candidates, warmup, older_rows_before_gap)
+
+    return {
+        "symbol": settings.symbol,
+        "interval": settings.interval,
+        "progress": {
+            "contiguous_candles": len(candles),
+            "required_candles": minimum,
+            "older_rows_before_gap": older_rows_before_gap,
+        },
+        "report": report,
+    }
+
+
+def evaluate(settings: Settings, path: str, limit: int) -> dict:
+    result = dashboard_evaluation(settings, path, limit)
+    if result["report"] is not None:
+        return result["report"]
+
+    progress = result["progress"]
+    contiguous_candles = progress["contiguous_candles"]
+    row_count = contiguous_candles + progress["older_rows_before_gap"]
+    raise ValueError(
+        f"Need at least {progress['required_candles']} contiguous recorded candles for these windows. "
+        f"Found {contiguous_candles} in the latest segment across {row_count} rows."
+    )
 
 
 def main() -> None:

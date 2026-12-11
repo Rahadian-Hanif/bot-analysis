@@ -3,6 +3,7 @@ import logging
 import sqlite3
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from decimal import InvalidOperation
 from pathlib import Path
 from typing import Annotated
 
@@ -17,6 +18,7 @@ from pydantic import BaseModel, Field, SecretStr
 from .auth import SESSION_TTL_SECONDS, AuthSettings, client_key, normalize_username, validate_origin
 from .auth_store import AuthStore
 from .config import Settings, database_path, is_recent
+from .evaluate import dashboard_evaluation
 from .store import read_decisions, read_status
 
 
@@ -193,3 +195,12 @@ def decisions(limit: int = Query(default=50, ge=1, le=500)) -> dict:
     except sqlite3.Error as exc:
         logger.warning("Decision history unavailable: %s", exc)
         raise HTTPException(503, "Decision history unavailable") from exc
+
+
+@app.get("/api/evaluation", dependencies=[Depends(require_login)])
+def evaluation() -> dict:
+    try:
+        return dashboard_evaluation(Settings.from_env(), database_path())
+    except (sqlite3.Error, ValueError, InvalidOperation) as exc:
+        logger.warning("Strategy evaluation unavailable: %s", exc)
+        raise HTTPException(503, "Evaluasi strategi sementara tidak tersedia.") from exc

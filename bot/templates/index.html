@@ -6,8 +6,9 @@
   <meta name="color-scheme" content="dark">
   <title>Dashboard · Bot Analisis Tokocrypto</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/dashboard.css?v=3">
+  <link rel="stylesheet" href="/static/dashboard.css?v=4">
   <script src="/static/dashboard.js?v=3" defer></script>
+  <script src="/static/evaluation.js?v=1" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Ke konten utama</a>
@@ -25,6 +26,13 @@
   </header>
 
   <main class="shell main" id="main">
+    <div class="dashboard-tabs" role="tablist" aria-label="Bagian dashboard">
+      <button type="button" id="show-overview" role="tab" aria-controls="overview-view" aria-selected="true" tabindex="0">Ringkasan</button>
+      <button type="button" id="show-evaluation" role="tab" aria-controls="evaluation-view" aria-selected="false" tabindex="-1">Evaluasi Strategi</button>
+    </div>
+    <p id="logout-error" class="notice" role="alert" hidden>Gagal keluar dari dashboard. Coba lagi.</p>
+
+    <div id="overview-view" role="tabpanel" aria-labelledby="show-overview" tabindex="0">
     <section class="overview" aria-labelledby="overview-title">
       <div>
         <div class="market-context"><span class="mode">Paper trading</span><span id="interval">Spot</span></div>
@@ -40,7 +48,6 @@
     </section>
 
     <p id="notice" class="notice" role="status" hidden></p>
-    <p id="logout-error" class="notice" role="alert" hidden>Gagal keluar dari dashboard. Coba lagi.</p>
 
     <section class="live-ticker" aria-labelledby="live-title">
       <div class="live-ticker-quote">
@@ -136,6 +143,65 @@
         </table>
       </div>
       <div id="history-footer" class="history-footer" hidden><button id="show-more" class="button" type="button">Tampilkan lebih banyak</button></div>
+    </section>
+    </div>
+
+    <section id="evaluation-view" role="tabpanel" aria-labelledby="show-evaluation" tabindex="0" aria-busy="false" hidden>
+      <header class="evaluation-header">
+        <div>
+          <h1>Evaluasi Strategi</h1>
+          <p class="subtle">Perbandingan MA pada periode setelah pemilihan kandidat.</p>
+        </div>
+        <button id="evaluation-refresh" class="button" type="button">Segarkan</button>
+      </header>
+      <p id="evaluation-status" class="notice evaluation-status" role="status" hidden></p>
+
+      <section class="panel evaluation-data" aria-labelledby="evaluation-data-title">
+        <div class="panel-heading">
+          <h2 id="evaluation-data-title">Kesiapan data</h2>
+          <span id="evaluation-progress-detail" class="subtle">Memuat jumlah candle…</span>
+        </div>
+        <progress id="evaluation-progress" value="0" max="1" aria-label="Candle berurutan untuk evaluasi" aria-describedby="evaluation-progress-detail"></progress>
+        <p id="evaluation-gap-detail" class="subtle" hidden></p>
+      </section>
+
+      <div id="evaluation-results" class="evaluation-results" hidden>
+        <section class="panel evaluation-period-panel" aria-labelledby="evaluation-period-title">
+          <h2 id="evaluation-period-title">Periode data (WIB)</h2>
+          <dl class="evaluation-periods">
+            <div><dt>Pemilihan kandidat</dt><dd id="evaluation-training">—</dd></div>
+            <div><dt>Uji strategi</dt><dd id="evaluation-held-out">—</dd></div>
+          </dl>
+        </section>
+
+        <section class="panel" aria-labelledby="evaluation-comparison-title">
+          <div class="panel-heading">
+            <div>
+              <h2 id="evaluation-comparison-title">Perbandingan pada periode uji</h2>
+              <p class="subtle">Simulasi memperhitungkan biaya dan selisih harga eksekusi.</p>
+            </div>
+          </div>
+          <p id="evaluation-summary" class="evaluation-summary"></p>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="Tabel perbandingan strategi">
+            <table class="evaluation-table">
+              <thead>
+                <tr>
+                  <th scope="col">Metrik</th>
+                  <th scope="col" class="number">Strategi saat ini<span id="baseline-window" class="subtle"></span></th>
+                  <th scope="col" class="number">Kandidat<span id="candidate-window" class="subtle"></span></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row">Laba/rugi bersih</th><td id="baseline-net-quote" class="number">—</td><td id="candidate-net-quote" class="number">—</td></tr>
+                <tr><th scope="row">Imbal hasil bersih</th><td id="baseline-return-pct" class="number">—</td><td id="candidate-return-pct" class="number">—</td></tr>
+                <tr><th scope="row">Drawdown maksimum</th><td id="baseline-max-drawdown-pct" class="number">—</td><td id="candidate-max-drawdown-pct" class="number">—</td></tr>
+                <tr><th scope="row">Transaksi selesai</th><td id="baseline-completed-trades" class="number">—</td><td id="candidate-completed-trades" class="number">—</td></tr>
+                <tr><th scope="row">Eksekusi beli/jual</th><td id="baseline-fills" class="number">—</td><td id="candidate-fills" class="number">—</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
     </section>
   </main>
 </body>

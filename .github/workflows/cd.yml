@@ -75,29 +75,36 @@ jobs:
           cd -- "$1"
           export BOT_IMAGE="$2"
           stage=$(mktemp -d -- "$PWD/.deploy.XXXXXX")
+          files=(compose.yaml compose.vps.yaml nginx/default.conf nginx/vps.conf)
           cleanup() {
-            rm -f -- "$stage/compose.yaml" "$stage/nginx/default.conf" "$stage/image"
+            for file in "${files[@]}"; do rm -f -- "$stage/$file"; done
+            rm -f -- "$stage/image"
             rmdir -- "$stage/nginx" "$stage" 2>/dev/null || true
           }
           trap cleanup EXIT
-          tar -xzf - -C "$stage" -- compose.yaml nginx/default.conf
+          tar -xzf - -C "$stage" -- "${files[@]}"
 
           staged=(docker compose --project-directory "$PWD" -f "$stage/compose.yaml")
+          compose=(docker compose -f compose.yaml)
+          health_url=http://127.0.0.1/healthz
+          if [[ -f .env ]] && grep -Fxq 'COMPOSE_FILE=compose.yaml:compose.vps.yaml' .env; then
+            staged+=(-f "$stage/compose.vps.yaml")
+            compose+=(-f compose.vps.yaml)
+            health_url=http://127.0.0.1:18081/healthz
+          fi
           "${staged[@]}" config --quiet
           "${staged[@]}" pull
           "${staged[@]}" run --rm --no-deps -T api python -c \
             'from bot.api import initialize_dashboard_auth; initialize_dashboard_auth()' </dev/null
 
           mkdir -p -- nginx
-          mv -f -- "$stage/compose.yaml" compose.yaml
-          mv -f -- "$stage/nginx/default.conf" nginx/default.conf
+          for file in "${files[@]}"; do mv -f -- "$stage/$file" "$file"; done
 
-          compose=(docker compose -f compose.yaml)
           options=(--no-build --pull never --wait --wait-timeout 90)
           "${compose[@]}" up "${options[@]}" bot api
           "${compose[@]}" up "${options[@]}" --force-recreate --no-deps nginx
           for attempt in {1..10}; do
-            if "${compose[@]}" exec -T nginx wget -q -T 3 -O /dev/null http://127.0.0.1/healthz; then
+            if "${compose[@]}" exec -T nginx wget -q -T 3 -O /dev/null "$health_url" </dev/null; then
               break
             fi
             if [[ $attempt == 10 ]]; then
@@ -114,7 +121,7 @@ jobs:
 
           shell_quote() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
           remote_command="bash -c $(shell_quote "$remote_script") -- $(shell_quote "$DEPLOY_DIR") $(shell_quote "$IMAGE")"
-          tar -czf - compose.yaml nginx/default.conf | ssh -T \
+          tar -czf - compose.yaml compose.vps.yaml nginx/default.conf nginx/vps.conf | ssh -T \
             -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o "UserKnownHostsFile=$ssh_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
             -o ConnectTimeout=15 -i "$ssh_dir/key" -p "$DEPLOY_PORT" -l "$DEPLOY_USER" \

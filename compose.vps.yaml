@@ -1,0 +1,17 @@
+services:
+  api:
+    network_mode: host
+    extra_hosts: !reset []
+    environment:
+      DB_HOST: 127.0.0.1
+    command: ["uvicorn", "bot.api:app", "--host", "127.0.0.1", "--port", "18080", "--no-proxy-headers"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:18080/healthz', timeout=2).close()"]
+
+  nginx:
+    network_mode: host
+    ports: !reset []
+    volumes:
+      - ./nginx/vps.conf:/etc/nginx/conf.d/default.conf:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:18081/healthz"]

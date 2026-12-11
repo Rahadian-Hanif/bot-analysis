@@ -31,6 +31,7 @@ Dashboard membaca SQLite lewat API. Data MA cepat dan lambat tersedia untuk kepu
 - Akun awal bernama `admin`. Isi `AUTH_ADMIN_PASSWORD` dengan kata sandi unik minimal 15 karakter untuk pembuatan akun pertama. Aplikasi menyimpannya sebagai hash Argon2id. Setelah akun pernah dibuat, nilai bootstrap dapat dikosongkan. Mengubah nilai env ini tidak mengganti kata sandi yang sudah tercatat.
 - Lima percobaan salah dari satu sumber dalam satu menit memblokir login sumber tersebut selama 60 detik. Sesi berakhir setelah delapan jam atau saat logout.
 - Untuk PostgreSQL di host Docker, gunakan `DB_HOST=host.docker.internal`. Saat API dijalankan langsung di host database, gunakan `DB_HOST=localhost`. Untuk kata sandi yang memuat `$` atau `#`, pakai tanda kutip tunggal pada nilai di `.env`.
+- Pada VPS Linux ini, tambahkan `COMPOSE_FILE=compose.yaml:compose.vps.yaml` di `.env`. API dan Nginx internal memakai jaringan host dengan listener loopback `18080` dan `18081`. API mencapai PostgreSQL melalui `127.0.0.1`, dan Nginx publik tetap meneruskan permintaan ke `127.0.0.1:18081`.
 - Pada VPS, gunakan `AUTH_PUBLIC_ORIGIN=https://aris-analysis.solvexa.my.id` dan `AUTH_COOKIE_SECURE=true`. `AUTH_TRUST_PROXY=true` hanya cocok ketika port Compose terikat ke loopback dan reverse proxy tepercaya selalu menimpa `X-Real-IP`, seperti konfigurasi Nginx VPS ini. Cookie sesi bersifat HttpOnly dan halaman serta API privat memakai `Cache-Control: no-store`.
 
 ## Keputusan dan kendali risiko

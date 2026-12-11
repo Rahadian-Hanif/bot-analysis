@@ -4,7 +4,7 @@ Bot **paper trading spot** untuk satu pair Tokocrypto. Worker Python `asyncio` m
 
 ## Jalankan dengan Docker Compose
 
-Perlu Docker dan Compose v2.24 atau lebih baru. Salin `.env.example` ke `.env` jika ingin mengganti konfigurasi. Contoh PowerShell:
+Perlu Docker, Compose v2, serta koneksi PostgreSQL untuk login dashboard. Salin `.env.example` ke `.env`, isi `DB_PASSWORD` dan kata sandi akun awal di `AUTH_ADMIN_PASSWORD`, lalu jalankan Compose. Contoh PowerShell:
 
 ```powershell
 Copy-Item .env.example .env
@@ -12,7 +12,7 @@ docker compose up -d --build
 docker compose logs -f bot
 ```
 
-Di Linux gunakan `cp .env.example .env`. Nginx mendengarkan di `127.0.0.1:8080` secara default. [Dashboard](http://127.0.0.1:8080/) menampilkan grafik, alasan keputusan, status portofolio, dan batas risiko. [Swagger UI](http://127.0.0.1:8080/docs) memuat kontrak API.
+Di Linux gunakan `cp .env.example .env`. Nginx mendengarkan di `127.0.0.1:8080` secara default. Untuk mencoba login lewat HTTP di komputer sendiri, atur `AUTH_COOKIE_SECURE=false` di `.env` lokal. Dashboard menampilkan grafik, alasan keputusan, status portofolio, dan batas risiko setelah login. [Dashboard lokal](http://127.0.0.1:8080/) · [Swagger UI](http://127.0.0.1:8080/docs)
 
 | Endpoint | Kegunaan |
 | --- | --- |
@@ -24,6 +24,14 @@ Di Linux gunakan `cp .env.example .env`. Nginx mendengarkan di `127.0.0.1:8080` 
 SQLite tersimpan di volume `bot-data`. Pertahankan direktori proyek Compose yang sama saat memperbarui layanan. `PAPER_INITIAL_QUOTE` berlaku saat database baru dibuat. Untuk pair atau interval berbeda, gunakan proyek Compose dan volume terpisah.
 
 Dashboard membaca SQLite lewat API. Data MA cepat dan lambat tersedia untuk keputusan yang dicatat setelah fitur analisis ini dipasang. Riwayat keputusan sebelumnya tetap dapat dibaca.
+
+## Login dashboard
+
+- Akun, sesi, dan batas percobaan disimpan di PostgreSQL pada schema `bot_analysis_auth`. Aplikasi membuat schema dan tabel yang diperlukan saat API pertama kali aktif. Worker dan riwayat trading tetap memakai SQLite.
+- Akun awal bernama `admin`. Isi `AUTH_ADMIN_PASSWORD` dengan kata sandi unik minimal 15 karakter untuk pembuatan akun pertama. Aplikasi menyimpannya sebagai hash Argon2id. Setelah akun pernah dibuat, nilai bootstrap dapat dikosongkan. Mengubah nilai env ini tidak mengganti kata sandi yang sudah tercatat.
+- Lima percobaan salah dari satu sumber dalam satu menit memblokir login sumber tersebut selama 60 detik. Sesi berakhir setelah delapan jam atau saat logout.
+- Untuk PostgreSQL di host Docker, gunakan `DB_HOST=host.docker.internal`. Saat API dijalankan langsung di host database, gunakan `DB_HOST=localhost`. Untuk kata sandi yang memuat `$` atau `#`, pakai tanda kutip tunggal pada nilai di `.env`.
+- Pada VPS, gunakan `AUTH_PUBLIC_ORIGIN=https://aris-analysis.solvexa.my.id` dan `AUTH_COOKIE_SECURE=true`. `AUTH_TRUST_PROXY=true` hanya cocok ketika port Compose terikat ke loopback dan reverse proxy tepercaya selalu menimpa `X-Real-IP`, seperti konfigurasi Nginx VPS ini. Cookie sesi bersifat HttpOnly dan halaman serta API privat memakai `Cache-Control: no-store`.
 
 ## Keputusan dan kendali risiko
 
@@ -43,7 +51,7 @@ Laporan memilih kandidat parameter MA dari bagian awal riwayat dan membandingkan
 
 ## CI/CD GitHub Actions
 
-Workflow **CI** memeriksa logika bot dan konfigurasi Compose pada push dan pull request. Workflow **Deploy to VPS** dijalankan manual dari branch default dan menjalankan CI lagi sebelum menerbitkan image ke GHCR. Deploy memakai digest image yang sama untuk worker dan API, lalu memeriksa kesehatan API melalui Nginx.
+Workflow **CI** memeriksa logika bot dan konfigurasi Compose pada push dan pull request. Workflow **Deploy to VPS** dijalankan manual dari branch default dan menjalankan CI lagi sebelum menerbitkan image ke GHCR. Deploy memeriksa koneksi PostgreSQL dan akun awal sebelum mengganti layanan yang berjalan, lalu memeriksa kesehatan API melalui Nginx.
 
 1. Siapkan direktori deploy yang tetap dan bisa ditulis oleh pengguna SSH pada VPS Linux **x86-64**. Pengguna tersebut perlu akses Docker, Compose v2.24+, Bash, dan tar. Letakkan `.env` di direktori itu jika perlu pengaturan khusus. Untuk paket GHCR privat, autentikasikan Docker pada VPS dengan akses baca paket. [Dokumentasi GHCR](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
 2. Di environment GitHub Actions `production`, isi variabel `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_DIR` (path absolut), dan `DEPLOY_PORT` jika bukan 22. Isi secret `DEPLOY_SSH_KEY` dan `DEPLOY_KNOWN_HOSTS` dengan host key VPS yang sudah diverifikasi. Runner GitHub harus bisa menjangkau SSH VPS. [Dokumentasi environment GitHub](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)

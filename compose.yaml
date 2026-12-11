@@ -2,11 +2,20 @@ x-python-service: &python-service
   image: "${BOT_IMAGE:-bot-analysis:local}"
   build: .
   restart: unless-stopped
-  env_file:
-    - path: ./.env
-      required: false
-  environment:
+  environment: &paper-environment
     DB_PATH: /app/data/bot.db
+    BOT_SYMBOL: "${BOT_SYMBOL:-BTC/USDT}"
+    BOT_INTERVAL: "${BOT_INTERVAL:-15m}"
+    POLL_SECONDS: "${POLL_SECONDS:-30}"
+    FAST_MA: "${FAST_MA:-9}"
+    SLOW_MA: "${SLOW_MA:-21}"
+    PAPER_INITIAL_QUOTE: "${PAPER_INITIAL_QUOTE:-1000}"
+    TRADE_QUOTE: "${TRADE_QUOTE:-100}"
+    MAX_POSITION_QUOTE: "${MAX_POSITION_QUOTE:-250}"
+    MAX_DAILY_LOSS_QUOTE: "${MAX_DAILY_LOSS_QUOTE:-30}"
+    STOP_LOSS_PCT: "${STOP_LOSS_PCT:-3}"
+    FEE_BPS: "${FEE_BPS:-20}"
+    SLIPPAGE_BPS: "${SLIPPAGE_BPS:-10}"
   volumes:
     - bot-data:/app/data
   logging: &local-logging
@@ -18,7 +27,23 @@ services:
 
   api:
     <<: *python-service
-    command: ["uvicorn", "bot.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *paper-environment
+      APP_BIND: "${APP_BIND:-127.0.0.1}"
+      DB_CONNECTION: "${DB_CONNECTION:-pgsql}"
+      DB_HOST: "${DB_HOST:-host.docker.internal}"
+      DB_PORT: "${DB_PORT:-5432}"
+      DB_DATABASE: "${DB_DATABASE:-ppid}"
+      DB_USERNAME: "${DB_USERNAME:-postgres}"
+      DB_PASSWORD: "${DB_PASSWORD:-}"
+      AUTH_ADMIN_USERNAME: "${AUTH_ADMIN_USERNAME:-admin}"
+      AUTH_ADMIN_PASSWORD: "${AUTH_ADMIN_PASSWORD:-}"
+      AUTH_COOKIE_SECURE: "${AUTH_COOKIE_SECURE:-true}"
+      AUTH_PUBLIC_ORIGIN: "${AUTH_PUBLIC_ORIGIN:-}"
+      AUTH_TRUST_PROXY: "${AUTH_TRUST_PROXY:-false}"
+    extra_hosts:
+      - "host.docker.internal=host-gateway"
+    command: ["uvicorn", "bot.api:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/healthz', timeout=2).close()"]
       interval: 15s

@@ -12,6 +12,20 @@ jobs:
   validate:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: bot_analysis_ci
+          POSTGRES_USER: bot_analysis_ci
+          POSTGRES_PASSWORD: ci_auth_test_only
+        ports:
+          - "127.0.0.1:55432:5432"
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U bot_analysis_ci -d bot_analysis_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -22,7 +36,9 @@ jobs:
           cache: pip
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
-      - name: Run unit tests
+      - name: Run unit and PostgreSQL integration tests
+        env:
+          TEST_AUTH_DSN: postgresql://bot_analysis_ci:ci_auth_test_only@127.0.0.1:55432/bot_analysis_ci
         run: python -m unittest discover -s tests
       - name: Validate Compose configuration
         run: docker compose config --quiet

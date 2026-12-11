@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="dark">
   <title>Dashboard · Bot Analisis Tokocrypto</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/dashboard.css">
-  <script src="/static/dashboard.js" defer></script>
+  <link rel="stylesheet" href="/static/dashboard.css?v=2">
+  <script src="/static/dashboard.js?v=2" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Ke konten utama</a>
@@ -17,7 +17,10 @@
         <span class="identity-mark" aria-hidden="true"><i></i><i></i><i></i></span>
         <span>Bot Analisis <span class="market-name">/ Tokocrypto</span></span>
       </div>
-      <a class="api-link" href="/docs">Dokumentasi API <span aria-hidden="true">↗</span></a>
+      <div class="masthead-actions">
+        <a class="api-link" href="/docs">Dokumentasi API <span aria-hidden="true">↗</span></a>
+        <button id="logout" class="button" type="button">Keluar</button>
+      </div>
     </div>
   </header>
 
@@ -37,6 +40,7 @@
     </section>
 
     <p id="notice" class="notice" role="status" hidden></p>
+    <p id="logout-error" class="notice" role="alert" hidden>Gagal keluar dari dashboard. Coba lagi.</p>
 
     <dl class="metrics" aria-label="Ringkasan portofolio simulasi">
       <div class="metric">

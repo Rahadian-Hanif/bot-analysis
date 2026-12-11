@@ -8,11 +8,13 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import httpx
 
-from bot.api import app
+from bot.api import DashboardAuth, app, get_auth
+from bot.auth import AuthSettings
+from bot.auth_store import AuthStore, LoginResult
 from bot.config import INTERVAL_MS, Settings
 from bot.market import Candle, MarketDataError, fetch_candles
 from bot.store import PaperState, initialize, load_state, read_decisions
@@ -100,6 +102,53 @@ class StoreMigrationTests(unittest.TestCase):
             self.assertEqual(read_decisions(path, 1), original)
 
 
+class DashboardAuthTests(unittest.IsolatedAsyncioTestCase):
+    async def test_dashboard_session_and_login_limit(self):
+        store = Mock(spec=AuthStore)
+        config = AuthSettings("", "admin", "", True, "https://bot.test", True)
+        auth = DashboardAuth(config, store)
+        with patch.dict(app.dependency_overrides, {get_auth: lambda: auth}):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="https://bot.test") as client:
+                self.assertEqual((await client.get("/")).headers["location"], "/login")
+                self.assertEqual((await client.get("/login")).status_code, 200)
+                self.assertEqual((await client.get("/static/index.html")).status_code, 404)
+                self.assertEqual((await client.get("/api/status")).status_code, 401)
+
+                payload = {"username": " Admin ", "password": "test-password"}
+                denied = await client.post("/api/auth/login", json=payload, headers={"Origin": "https://other.test"})
+                self.assertEqual(denied.status_code, 403)
+                store.login.assert_not_called()
+
+                invalid = await client.post("/api/auth/login", json={"password": "private-input"})
+                self.assertEqual(invalid.status_code, 422)
+                self.assertNotIn("private-input", invalid.text)
+
+                store.login.return_value = LoginResult(token=None, retry_after=60)
+                blocked = await client.post("/api/auth/login", json=payload, headers={
+                    "origin": "https://bot.test", "x-real-ip": "172.64.1.2", "cf-connecting-ip": "192.0.2.5",
+                })
+                self.assertEqual(blocked.status_code, 429)
+                self.assertEqual(blocked.headers["retry-after"], "60")
+                store.login.assert_called_with("admin", "test-password", "192.0.2.5")
+
+                store.login.return_value = LoginResult(token="test-session", retry_after=None)
+                store.verify_session.return_value = "admin"
+                accepted = await client.post("/api/auth/login", json=payload, headers={
+                    "x-real-ip": "198.51.100.5", "cf-connecting-ip": "192.0.2.5",
+                })
+                store.login.assert_called_with("admin", "test-password", "198.51.100.5")
+                self.assertEqual(accepted.status_code, 204)
+                for attr in ("__Host-bot-analysis=", "HttpOnly", "Secure", "SameSite=strict"):
+                    self.assertIn(attr, accepted.headers["set-cookie"])
+                page = await client.get("/")
+                self.assertEqual(page.status_code, 200)
+                self.assertEqual(page.headers["cache-control"], "no-store")
+                self.assertEqual((await client.post("/api/auth/logout")).status_code, 204)
+                store.logout.assert_called_once_with("test-session")
+                self.assertEqual((await client.get("/api/decisions")).status_code, 401)
+
+
 class WorkerTests(unittest.IsolatedAsyncioTestCase):
     async def test_worker_rejects_gaps_and_persists_one_fill_across_restarts(self):
         config = settings()
@@ -117,9 +166,15 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
                     await process_latest_candle(None, path, config)
 
             self.assertEqual(load_state(path).cash, Decimal(900))
-            with patch.dict(os.environ, {"DB_PATH": path}, clear=True):
+            auth_store = Mock(spec=AuthStore)
+            auth_store.verify_session.return_value = "admin"
+            auth = DashboardAuth(AuthSettings("", "admin", "", False, "", False), auth_store)
+            with patch.dict(os.environ, {"DB_PATH": path}, clear=True), patch.dict(
+                app.dependency_overrides, {get_auth: lambda: auth},
+            ):
                 transport = httpx.ASGITransport(app=app)
                 async with httpx.AsyncClient(transport=transport, base_url="http://bot.test") as client:
+                    client.cookies.set(auth.settings.cookie_name, "test-session")
                     self.assertEqual((await client.get("/")).status_code, 200)
                     self.assertEqual((await client.get("/static/dashboard.js")).status_code, 200)
                     self.assertEqual((await client.get("/healthz")).status_code, 200)

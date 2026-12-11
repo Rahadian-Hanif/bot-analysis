@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Masuk · Bot Analisis Tokocrypto</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/dashboard.css?v=2">
+  <script src="/static/login.js" defer></script>
+</head>
+<body class="login-page">
+  <main class="panel login-card" aria-labelledby="login-title">
+    <div class="identity">
+      <span class="identity-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span>Bot Analisis <span class="market-name">/ Tokocrypto</span></span>
+    </div>
+    <h1 id="login-title">Masuk ke dashboard</h1>
+    <p class="login-description">Pantau keputusan bot dan hasil simulasi trading.</p>
+
+    <form id="login-form" action="/api/auth/login" method="post">
+      <label for="username">Nama pengguna</label>
+      <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+
+      <label for="password">Kata sandi</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+
+      <div class="login-feedback">
+        <p id="login-message" role="alert" hidden></p>
+        <p id="login-countdown" aria-live="off" hidden></p>
+      </div>
+      <button id="login-submit" class="button login-submit" type="submit">Masuk</button>
+    </form>
+    <noscript><p class="login-description">Aktifkan JavaScript agar bisa masuk.</p></noscript>
+  </main>
+</body>
+</html>

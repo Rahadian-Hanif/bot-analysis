@@ -32,6 +32,7 @@ const amountFormat = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 2 }
 const smallAmountFormat = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 8 });
 const deltaFormat = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 2, signDisplay: "exceptZero" });
 const state = { status: null, decisions: [], chart: "price", limit: 12, loading: false, chartWidth: 0 };
+class SessionExpired extends Error {}
 
 function setText(id, value) {
   const element = byId(id);
@@ -257,6 +258,7 @@ function renderChart() {
 
 async function getJson(url) {
   const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(8000) });
+  if (response.status === 401) throw new SessionExpired();
   if (!response.ok) throw new Error(`API ${response.status}`);
   return response.json();
 }
@@ -287,7 +289,11 @@ async function refresh() {
       const notice = status.latest_decision ? "Keputusan terakhir sudah melewati batas kesegaran." : "Menunggu candle tertutup pertama.";
       setHealth("Menunggu data terbaru", "waiting", notice);
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof SessionExpired) {
+      window.location.replace("/login");
+      return;
+    }
     const notice = state.status ? "API tidak merespons. Menampilkan data terakhir yang berhasil dimuat." : "API belum dapat dijangkau. Gunakan tombol Segarkan untuk mencoba lagi.";
     setHealth("Koneksi terputus", "offline", notice);
     if (!state.status) {
@@ -300,6 +306,28 @@ async function refresh() {
     state.loading = false;
   }
 }
+
+byId("logout").addEventListener("click", async () => {
+  const button = byId("logout");
+  const error = byId("logout-error");
+  button.disabled = true;
+  error.hidden = true;
+  try {
+    const response = await fetch("/api/auth/logout", {
+      method: "POST",
+      cache: "no-store",
+      signal: AbortSignal.timeout(8000),
+    });
+    if (response.ok || response.status === 401) {
+      window.location.replace("/login");
+      return;
+    }
+  } catch {
+    // Keep the dashboard available if the logout request cannot be completed.
+  }
+  error.hidden = false;
+  button.disabled = false;
+});
 
 byId("refresh").addEventListener("click", refresh);
 byId("action-filter").addEventListener("change", () => {

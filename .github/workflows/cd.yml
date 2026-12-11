@@ -85,6 +85,8 @@ jobs:
           staged=(docker compose --project-directory "$PWD" -f "$stage/compose.yaml")
           "${staged[@]}" config --quiet
           "${staged[@]}" pull
+          "${staged[@]}" run --rm --no-deps -T api python -c \
+            'from bot.api import initialize_dashboard_auth; initialize_dashboard_auth()' </dev/null
 
           mkdir -p -- nginx
           mv -f -- "$stage/compose.yaml" compose.yaml

@@ -1,0 +1,276 @@
+"""Observe paper trading health and deliver durable Telegram alerts."""
+
+import asyncio
+import logging
+import math
+import sqlite3
+import time
+from dataclasses import replace
+from datetime import datetime, timezone
+from decimal import InvalidOperation
+from uuid import uuid4
+
+import httpx
+
+from .config import INTERVAL_MS, Settings, database_path
+from .evaluate import evaluation_progress
+from .monitor_health import WorkerHealth, read_worker_health
+from .monitor_store import (
+    Alert,
+    MonitorState,
+    enqueue_notification,
+    initialize_monitor,
+    mark_delivered,
+    monitor_database_path,
+    next_notification,
+    notification_exists,
+    observation_transaction,
+    postpone_notification,
+    read_monitor_state,
+    write_monitor_state,
+)
+from .store import read_new_decisions, read_status
+from .telegram import TelegramDeliveryError, TelegramNotifier
+
+
+logger = logging.getLogger(__name__)
+_OBSERVATION_SECONDS = 30
+_OUTBOX_POLL_SECONDS = 5
+_MAX_TELEGRAM_RETRY_SECONDS = 365 * 24 * 60 * 60
+
+
+def _now_ms() -> int:
+    return time.time_ns() // 1_000_000
+
+
+def _market(settings: Settings) -> str:
+    return f"{settings.symbol} ({settings.interval})"
+
+
+def _read_worker(path: str, settings: Settings) -> tuple[dict | None, WorkerHealth | None, str | None]:
+    try:
+        status = read_status(path)
+    except sqlite3.Error:
+        return None, None, "Database paper trading belum dapat dibaca."
+    if (status["symbol"], status["interval"]) != (settings.symbol, settings.interval):
+        return None, None, "Pasangan atau interval di database berbeda dari konfigurasi worker."
+
+    try:
+        health = read_worker_health(path)
+    except sqlite3.Error:
+        return status, None, "Status worker belum dapat dibaca."
+    if health is None:
+        return status, None, "Worker belum mengirim heartbeat."
+    return status, health, None
+
+
+def _outage_reason(
+    state: MonitorState,
+    latest: dict | None,
+    health: WorkerHealth | None,
+    source_problem: str | None,
+    now: int,
+    settings: Settings,
+) -> str | None:
+    grace = max(90, 3 * settings.poll_seconds) * 1000
+    if health is not None:
+        if health.consecutive_failures >= 3:
+            detail = f" ({health.last_error})" if health.last_error else ""
+            return f"Polling pasar gagal {health.consecutive_failures} kali berturut-turut{detail}."
+        if now > max(health.updated_at, health.retry_at or 0) + grace:
+            return "Heartbeat worker terlambat."
+
+    if (
+        source_problem is not None and state.source_unavailable_since is not None
+        and now - state.source_unavailable_since >= grace
+    ):
+        return source_problem
+
+    if now - state.first_observed_at < grace:
+        return None
+    if latest is None:
+        if health is not None and now - health.started_at >= grace:
+            return "Belum ada candle tertutup yang tercatat."
+    elif now - latest["candle_close"] > INTERVAL_MS[settings.interval] + grace:
+        return "Candle tertutup terbaru terlambat tercatat."
+    return None
+
+
+def _worker_alerts(
+    state: MonitorState,
+    status: dict | None,
+    health: WorkerHealth | None,
+    source_problem: str | None,
+    now: int,
+    settings: Settings,
+) -> tuple[MonitorState, list[Alert]]:
+    alerts = []
+    market = _market(settings)
+    if health is not None and health.instance_id != state.worker_instance_id:
+        if state.worker_instance_id is not None:
+            alerts.append(Alert(f"worker-restarted:{health.instance_id}", f"Worker paper {market} dimulai ulang."))
+        state = replace(state, worker_instance_id=health.instance_id)
+
+    unavailable_since = state.source_unavailable_since
+    if source_problem is None:
+        unavailable_since = None
+    elif unavailable_since is None:
+        unavailable_since = now
+    state = replace(state, source_unavailable_since=unavailable_since)
+
+    latest = status["latest_decision"] if status is not None else None
+    reason = _outage_reason(state, latest, health, source_problem, now, settings)
+    if reason is not None and state.outage_id is None:
+        outage_id = uuid4().hex
+        state = replace(state, outage_id=outage_id)
+        alerts.append(Alert(f"outage:{outage_id}", f"Pemantauan paper {market} mendeteksi gangguan.\n{reason}"))
+    elif (
+        reason is None and state.outage_id is not None and latest is not None
+        and health is not None and health.consecutive_failures == 0 and health.last_success_at is not None
+    ):
+        alerts.append(Alert(f"recovery:{state.outage_id}", f"Worker paper {market} kembali menerima data pasar."))
+        state = replace(state, outage_id=None)
+    return state, alerts
+
+
+def _risk_alert(settings: Settings, decision: dict) -> Alert | None:
+    reason = decision["reason"]
+    if reason not in ("stop_loss", "daily_loss_limit"):
+        return None
+
+    market = _market(settings)
+    scope = f"{settings.symbol}:{settings.interval}"
+    quote = settings.symbol.split("/")[1]
+    equity = f"Ekuitas paper {decision['equity']} {quote}."
+    if reason == "stop_loss":
+        return Alert(
+            f"stop-loss:{scope}:{decision['candle_open']}",
+            f"Stop loss menutup posisi paper {market}.\n{equity}",
+        )
+
+    day = datetime.fromtimestamp(decision["candle_close"] / 1000, timezone.utc).date().isoformat()
+    return Alert(
+        f"daily-loss-limit:{scope}:{day}",
+        f"Batas rugi harian paper {market} tercapai untuk {day} UTC.\n{equity}",
+    )
+
+
+def _new_risk_alerts(
+    paper_path: str, settings: Settings, state: MonitorState, status: dict,
+) -> tuple[MonitorState, list[Alert]]:
+    if not state.cursor_initialized:
+        return replace(state, cursor_initialized=True, last_candle_open=status["last_candle_open"]), []
+    if state.last_candle_open == status["last_candle_open"]:
+        return state, []
+
+    try:
+        decisions = read_new_decisions(paper_path, state.last_candle_open)
+    except sqlite3.Error as exc:
+        logger.warning("Gagal membaca keputusan paper (%s).", type(exc).__name__)
+        return state, []
+
+    alerts = []
+    for decision in decisions:
+        alert = _risk_alert(settings, decision)
+        if alert is not None:
+            alerts.append(alert)
+    if decisions:
+        state = replace(state, last_candle_open=decisions[-1]["candle_open"])
+    return state, alerts
+
+
+def _evaluation_alert(
+    connection: sqlite3.Connection, paper_path: str, settings: Settings,
+) -> Alert | None:
+    key = f"evaluation:{settings.symbol}:{settings.interval}:{settings.fast_ma}:{settings.slow_ma}"
+    if notification_exists(connection, key):
+        return None
+    try:
+        progress = evaluation_progress(settings, paper_path)
+    except (sqlite3.Error, ValueError, InvalidOperation) as exc:
+        logger.warning("Gagal membaca progres evaluasi (%s).", type(exc).__name__)
+        return None
+    if progress["contiguous_candles"] < progress["required_candles"]:
+        return None
+    return Alert(
+        key,
+        f"Evaluasi strategi paper {_market(settings)} siap di dashboard.\n"
+        f"Tercatat {progress['contiguous_candles']} candle berurutan dari minimum "
+        f"{progress['required_candles']} untuk MA {settings.fast_ma}/{settings.slow_ma}.",
+    )
+
+
+def observe(paper_path: str, monitor_path: str, settings: Settings, now: int) -> list[Alert]:
+    with observation_transaction(monitor_path) as connection:
+        state = read_monitor_state(connection, now)
+        status, health, source_problem = _read_worker(paper_path, settings)
+        state, alerts = _worker_alerts(state, status, health, source_problem, now, settings)
+        if status is not None:
+            state, risk_alerts = _new_risk_alerts(paper_path, settings, state, status)
+            alerts.extend(risk_alerts)
+            if status["latest_decision"] is not None:
+                evaluation_alert = _evaluation_alert(connection, paper_path, settings)
+                if evaluation_alert is not None:
+                    alerts.append(evaluation_alert)
+
+        queued_alerts = [alert for alert in alerts if enqueue_notification(connection, alert)]
+        write_monitor_state(connection, state)
+    return queued_alerts
+
+
+async def _watch(paper_path: str, monitor_path: str, settings: Settings) -> None:
+    while True:
+        try:
+            alerts = await asyncio.to_thread(observe, paper_path, monitor_path, settings, _now_ms())
+        except sqlite3.Error as exc:
+            logger.warning("Pemantauan SQLite gagal (%s).", type(exc).__name__)
+        else:
+            for alert in alerts:
+                logger.info("Notifikasi dicatat. %s", alert.message.replace("\n", " "))
+        await asyncio.sleep(_OBSERVATION_SECONDS)
+
+
+async def _deliver(monitor_path: str, notifier: TelegramNotifier) -> None:
+    async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
+        while True:
+            try:
+                notification = await asyncio.to_thread(next_notification, monitor_path, _now_ms())
+                if notification is not None:
+                    try:
+                        await notifier.deliver(client, notification.message)
+                    except TelegramDeliveryError as exc:
+                        backoff = min(30 * 2 ** min(notification.attempts, 7), 3600)
+                        retry_after = min(exc.retry_after or 0, _MAX_TELEGRAM_RETRY_SECONDS)
+                        delay = max(backoff, retry_after)
+                        retry_at = _now_ms() + math.ceil(delay * 1000)
+                        await asyncio.to_thread(postpone_notification, monitor_path, notification.id, retry_at)
+                        logger.warning("Pengiriman Telegram gagal. Dicoba lagi dalam %.0f detik.", delay)
+                    else:
+                        await asyncio.to_thread(mark_delivered, monitor_path, notification.id, _now_ms())
+                        continue
+            except sqlite3.Error as exc:
+                logger.warning("Gagal memperbarui antrean notifikasi (%s).", type(exc).__name__)
+            await asyncio.sleep(_OUTBOX_POLL_SECONDS)
+
+
+async def run() -> None:
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    settings = Settings.from_env()
+    paper_path = database_path()
+    monitor_path = monitor_database_path(paper_path)
+    await asyncio.to_thread(initialize_monitor, monitor_path)
+    logger.info("Memulai pemantauan paper %s.", _market(settings))
+
+    notifier = TelegramNotifier.from_env()
+    if notifier is None:
+        logger.info("Telegram belum aktif. Notifikasi disimpan di antrean dan log.")
+        await _watch(paper_path, monitor_path, settings)
+    else:
+        logger.info("Pengiriman Telegram aktif.")
+        await asyncio.gather(_watch(paper_path, monitor_path, settings), _deliver(monitor_path, notifier))
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    asyncio.run(run())

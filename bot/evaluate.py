@@ -157,7 +157,9 @@ def _evaluation_report(
     }
 
 
-def dashboard_evaluation(settings: Settings, path: str, limit: int = 5000) -> dict:
+def _prepare_evaluation(
+    settings: Settings, path: str, limit: int,
+) -> tuple[list[Candle], list[tuple[int, int]], int, dict[str, int]]:
     status = read_status(path)
     if (status["symbol"], status["interval"]) != (settings.symbol, settings.interval):
         raise ValueError(
@@ -170,19 +172,29 @@ def dashboard_evaluation(settings: Settings, path: str, limit: int = 5000) -> di
     candidates = _window_candidates(settings)
     warmup = max(slow for _, slow in candidates)
     minimum = max(_MIN_CANDLES, warmup + 10 * _MIN_SCORED_PER_PERIOD // 3)
-    older_rows_before_gap = len(rows) - len(candles)
+    progress = {
+        "contiguous_candles": len(candles),
+        "required_candles": minimum,
+        "older_rows_before_gap": len(rows) - len(candles),
+    }
+    return candles, candidates, warmup, progress
+
+
+def evaluation_progress(settings: Settings, path: str, limit: int = 5000) -> dict[str, int]:
+    _, _, _, progress = _prepare_evaluation(settings, path, limit)
+    return progress
+
+
+def dashboard_evaluation(settings: Settings, path: str, limit: int = 5000) -> dict:
+    candles, candidates, warmup, progress = _prepare_evaluation(settings, path, limit)
     report = None
-    if len(candles) >= minimum:
-        report = _evaluation_report(settings, candles, candidates, warmup, older_rows_before_gap)
+    if len(candles) >= progress["required_candles"]:
+        report = _evaluation_report(settings, candles, candidates, warmup, progress["older_rows_before_gap"])
 
     return {
         "symbol": settings.symbol,
         "interval": settings.interval,
-        "progress": {
-            "contiguous_candles": len(candles),
-            "required_candles": minimum,
-            "older_rows_before_gap": older_rows_before_gap,
-        },
+        "progress": progress,
         "report": report,
     }
 

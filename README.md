@@ -55,6 +55,14 @@ docker compose exec bot python -m bot.evaluate
 
 Setiap simulasi memulai periode uji dengan saldo awal yang sama. Untuk menerapkan parameter pilihan pada paper trading, perbarui `.env` dan buat ulang worker. Pada instalasi lokal, jalankan `docker compose up -d bot`.
 
+## Monitoring dan Telegram
+
+Layanan `monitor` memeriksa keterlambatan candle, kegagalan data berulang, restart worker, pemicu stop loss dan batas rugi harian, serta kesiapan laporan evaluasi. Status pemantauan dan antrean kirim tersimpan di SQLite terpisah pada volume `bot-data`, sehingga restart container mempertahankan progres dan notifikasi yang menunggu pengiriman.
+
+Buat bot melalui `@BotFather`, buka bot tersebut di Telegram, lalu kirim `/start`. Isi `TELEGRAM_BOT_TOKEN` dan `TELEGRAM_CHAT_ID` di `.env` privat pada VPS. Jalankan `docker compose up -d --no-build monitor` agar container membaca konfigurasi baru. [Panduan bot Telegram](https://core.telegram.org/bots/tutorial)
+
+Monitor tetap mencatat kejadian saat konfigurasi Telegram kosong. Periksa aktivitasnya dengan `docker compose logs --tail=50 monitor`.
+
 ## CI/CD GitHub Actions
 
 Workflow **CI** memeriksa logika bot dan konfigurasi Compose pada push dan pull request. Workflow **Deploy to VPS** dijalankan manual dari branch default dan menjalankan CI lagi sebelum menerbitkan image ke GHCR. Deploy memeriksa koneksi PostgreSQL dan akun awal sebelum mengganti layanan yang berjalan, lalu memeriksa kesehatan API melalui Nginx.

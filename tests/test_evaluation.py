@@ -4,7 +4,7 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from bot.config import INTERVAL_MS, Settings
-from bot.evaluate import dashboard_evaluation
+from bot.evaluate import dashboard_evaluation, evaluation_progress
 
 
 def recorded_prices(count: int, *, add_gap: bool = False) -> list[dict]:
@@ -37,6 +37,18 @@ class EvaluationTests(unittest.TestCase):
             "contiguous_candles": 125, "required_candles": 126, "older_rows_before_gap": 1,
         })
         self.assertIsNone(result["report"])
+
+    def test_progress_can_compute_readiness_without_replaying_strategy(self):
+        with patch.dict(os.environ, clear=True):
+            settings = Settings.from_env()
+        with (
+            patch("bot.evaluate.read_status", return_value={"symbol": settings.symbol, "interval": settings.interval}),
+            patch("bot.evaluate.read_decisions", return_value=recorded_prices(126)),
+            patch("bot.evaluate._evaluation_report") as replay,
+        ):
+            progress = evaluation_progress(settings, "unused.db")
+        self.assertEqual((progress["contiguous_candles"], progress["required_candles"]), (126, 126))
+        replay.assert_not_called()
 
     def test_minimum_history_reports_separate_training_and_held_out_results(self):
         result = self.evaluation(recorded_prices(126))

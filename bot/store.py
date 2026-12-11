@@ -210,3 +210,15 @@ def read_decisions(path: str, limit: int) -> list[dict]:
         raise ValueError("Decision limit must be non-negative")
     with closing(_connect(path, read_only=True)) as connection:
         return [_decision_dict(row) for row in connection.execute(_SELECT_DECISIONS, (limit,))]
+
+
+def read_new_decisions(path: str, after_candle_open: int | None, limit: int = 200) -> list[dict]:
+    if limit < 0:
+        raise ValueError("Decision limit must be non-negative")
+    after = -1 if after_candle_open is None else after_candle_open
+    with closing(_connect(path, read_only=True)) as connection:
+        rows = connection.execute(
+            "SELECT * FROM decisions WHERE candle_open > ? ORDER BY candle_open LIMIT ?",
+            (after, limit),
+        )
+        return [_decision_dict(row) for row in rows]

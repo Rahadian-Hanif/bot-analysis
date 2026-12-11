@@ -25,6 +25,14 @@ services:
   bot:
     <<: *python-service
 
+  monitor:
+    <<: *python-service
+    environment:
+      <<: *paper-environment
+      TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
+      TELEGRAM_CHAT_ID: "${TELEGRAM_CHAT_ID:-}"
+    command: ["python", "-m", "bot.monitor"]
+
   api:
     <<: *python-service
     environment:

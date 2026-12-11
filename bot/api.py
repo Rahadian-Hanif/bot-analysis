@@ -214,7 +214,9 @@ def evaluation() -> dict:
 @app.get("/api/tokocrypto/account", dependencies=[Depends(require_login)])
 async def tokocrypto_account() -> dict:
     try:
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False, trust_env=False) as client:
+        async with asyncio.timeout(12), httpx.AsyncClient(timeout=10.0, follow_redirects=False, trust_env=False) as client:
             return await spot_account(client)
+    except TimeoutError:
+        raise HTTPException(424, "Tokocrypto sedang tidak dapat dihubungi. Coba lagi nanti.") from None
     except AccountConnectionError as exc:
-        raise HTTPException(502, str(exc)) from None
+        raise HTTPException(424, str(exc)) from None

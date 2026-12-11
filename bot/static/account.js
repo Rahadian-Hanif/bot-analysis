@@ -96,7 +96,7 @@
         return;
       }
       if (!response.ok) {
-        const body = response.status === 502 ? await response.json().catch(() => null) : null;
+        const body = response.status === 424 ? await response.json().catch(() => null) : null;
         showError(typeof body?.detail === "string" ? body.detail : undefined);
         return;
       }

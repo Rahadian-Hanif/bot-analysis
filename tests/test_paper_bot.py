@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 import httpx
 
+from bot.account import AccountConnectionError
 from bot.api import DashboardAuth, app, get_auth
 from bot.auth import AuthSettings
 from bot.auth_store import AuthStore, LoginResult
@@ -192,6 +193,10 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(account.status_code, 200)
                     self.assertEqual(account.json()["status"], "not_configured")
                     self.assertEqual(account.headers["cache-control"], "no-store")
+                    with patch("bot.api.spot_account", side_effect=AccountConnectionError("Koneksi gagal.")):
+                        account = await client.get("/api/tokocrypto/account")
+                    self.assertEqual(account.status_code, 424)
+                    self.assertEqual(account.json()["detail"], "Koneksi gagal.")
                 self.assertEqual(len(history), 1)
                 self.assertEqual(history[0]["action"], "BUY")
                 self.assertEqual(history[0]["fast_ma_value"], "110")

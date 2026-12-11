@@ -55,6 +55,8 @@ class SpotAccountTests(unittest.IsolatedAsyncioTestCase):
                         {"asset": "ADA", "free": "272.5550000000000000", "locked": "3.0000000000000000"},
                         {"asset": "BTC", "free": "0.0000", "locked": "0"},
                         {"asset": "IDR", "free": "0", "locked": "1.00"},
+                        {"asset": "Token (旧)", "free": "1.001", "locked": "0"},
+                        {"asset": "", "free": "0", "locked": "0.00"},
                     ],
                 },
             })
@@ -69,6 +71,7 @@ class SpotAccountTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(account["balances"], [
             {"asset": "ADA", "free": "272.5550000000000000", "locked": "3.0000000000000000"},
             {"asset": "IDR", "free": "0", "locked": "1.00"},
+            {"asset": "Token (旧)", "free": "1.001", "locked": "0"},
         ])
         self.assertEqual(datetime.fromisoformat(account["updated_at"]).tzinfo, timezone.utc)
 

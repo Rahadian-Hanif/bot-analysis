@@ -65,14 +65,16 @@ def _balances(data: Any) -> list[dict[str, str]]:
     for row in rows:
         if not isinstance(row, dict):
             raise AccountConnectionError(_INVALID_RESPONSE)
-        asset, free, locked = row.get("asset"), row.get("free"), row.get("locked")
-        if not isinstance(asset, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,50}", asset):
-            raise AccountConnectionError(_INVALID_RESPONSE)
+        free, locked = row.get("free"), row.get("locked")
         for value in (free, locked):
             if not isinstance(value, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value):
                 raise AccountConnectionError(_INVALID_RESPONSE)
-        if Decimal(free) or Decimal(locked):
-            balances.append({"asset": asset, "free": free, "locked": locked})
+        if not (Decimal(free) or Decimal(locked)):
+            continue
+        asset = row.get("asset")
+        if not isinstance(asset, str) or len(asset) > 128 or not asset.strip() or not asset.isprintable():
+            raise AccountConnectionError(_INVALID_RESPONSE)
+        balances.append({"asset": asset, "free": free, "locked": locked})
     return balances
 
 

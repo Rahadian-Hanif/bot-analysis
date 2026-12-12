@@ -69,10 +69,42 @@ CREATE TABLE IF NOT EXISTS live_buy_fee_corrections (
 )
 """
 
+_STOP_STATE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_stop_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    mode TEXT NOT NULL CHECK (mode IN ('shadow', 'active')),
+    status TEXT NOT NULL,
+    message TEXT NOT NULL,
+    checked_ms INTEGER NOT NULL,
+    bid TEXT,
+    trigger_price TEXT
+)
+"""
+
+_STOP_EVENT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_stop_events (
+    event_id INTEGER PRIMARY KEY,
+    mode TEXT NOT NULL,
+    status TEXT NOT NULL,
+    message TEXT NOT NULL,
+    checked_ms INTEGER NOT NULL,
+    bid TEXT,
+    trigger_price TEXT
+)
+"""
+
+_STOP_ORDER_SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_stop_orders (
+    client_id TEXT PRIMARY KEY REFERENCES live_orders(client_id),
+    stop_trigger_price TEXT NOT NULL
+)
+"""
+
 _SELECT_ORDER = """
 SELECT orders.*, recovery.submission_http_status, recovery.submission_exchange_code,
-       recovery.first_missing_ms, recovery.closed_without_record_ms
+       recovery.first_missing_ms, recovery.closed_without_record_ms, stop.stop_trigger_price
 FROM live_orders AS orders LEFT JOIN live_order_recovery AS recovery USING (client_id)
+LEFT JOIN live_stop_orders AS stop USING (client_id)
 """
 
 _DECISION_SCHEMA = """
@@ -95,6 +127,7 @@ CREATE TABLE IF NOT EXISTS live_risk_settings (
 _STATE_AMOUNT_FIELDS = ("order_limit", "quantity", "entry_cost", "realized_pnl", "day_start_equity", "max_daily_loss")
 _FILL_AMOUNT_FIELDS = ("executed_qty", "executed_quote", "commission_base", "commission_quote")
 _TERMINAL = {"filled", "canceled", "rejected", "expired"}
+_STOP_ORDER_COOLDOWN_MS = 60_000
 _ZERO = Decimal("0")
 _JAKARTA = ZoneInfo("Asia/Jakarta")
 
@@ -150,6 +183,22 @@ class LiveOrder:
     submission_exchange_code: int | None = None
     first_missing_ms: int | None = None
     closed_without_record_ms: int | None = None
+    stop_trigger_price: Decimal | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LiveStopState:
+    mode: str
+    status: str
+    message: str
+    checked_ms: int
+    bid: Decimal | None
+    trigger_price: Decimal | None
+
+
+@dataclass(frozen=True, slots=True)
+class LiveStopEvent(LiveStopState):
+    event_id: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,9 +251,19 @@ def _read_order(row: sqlite3.Row) -> LiveOrder:
     values = dict(row)
     for field in ("price", "quantity", *_FILL_AMOUNT_FIELDS):
         values[field] = Decimal(values[field])
+    if values["stop_trigger_price"] is not None:
+        values["stop_trigger_price"] = Decimal(values["stop_trigger_price"])
     if values["closed_without_record_ms"] is not None:
         values["status"] = "closed_without_record"
     return LiveOrder(**values)
+
+
+def _stop_values(row: sqlite3.Row) -> dict:
+    values = dict(row)
+    for field in ("bid", "trigger_price"):
+        if values[field] is not None:
+            values[field] = Decimal(values[field])
+    return values
 
 
 def _get_order(connection: sqlite3.Connection, client_id: str) -> LiveOrder:
@@ -275,6 +334,9 @@ class LiveStore:
             connection.execute(_ORDER_SCHEMA)
             connection.execute(_RECOVERY_SCHEMA)
             connection.execute(_BUY_FEE_CORRECTION_SCHEMA)
+            connection.execute(_STOP_STATE_SCHEMA)
+            connection.execute(_STOP_EVENT_SCHEMA)
+            connection.execute(_STOP_ORDER_SCHEMA)
             connection.execute(_DECISION_SCHEMA)
             connection.execute(_RISK_SCHEMA)
             connection.execute(
@@ -288,6 +350,62 @@ class LiveStore:
     def snapshot(self) -> LiveState:
         with closing(self._connect(read_only=True)) as connection:
             return _read_state(connection)
+
+    def stop_status(self) -> LiveStopState | None:
+        with closing(self._connect(read_only=True)) as connection:
+            row = connection.execute(
+                "SELECT mode, status, message, checked_ms, bid, trigger_price FROM live_stop_state WHERE id = 1"
+            ).fetchone()
+            return LiveStopState(**_stop_values(row)) if row is not None else None
+
+    def stop_events_after(self, event_id: int, limit: int = 100) -> list[LiveStopEvent]:
+        if event_id < 0 or limit < 0:
+            raise ValueError("The stop event cursor and limit must be nonnegative")
+        with closing(self._connect(read_only=True)) as connection:
+            rows = connection.execute(
+                "SELECT * FROM live_stop_events WHERE event_id > ? ORDER BY event_id LIMIT ?", (event_id, limit),
+            )
+            return [LiveStopEvent(**_stop_values(row)) for row in rows]
+
+    def record_stop_status(self, state: LiveStopState) -> None:
+        if (
+            state.mode not in ("shadow", "active") or not state.status or not state.message
+            or type(state.checked_ms) is not int or state.checked_ms <= 0
+            or any(value is not None and (not value.is_finite() or value <= _ZERO)
+                   for value in (state.bid, state.trigger_price))
+        ):
+            raise ValueError("The stop observation requires a mode, status, time, and valid prices")
+        values = (
+            state.mode, state.status, state.message, state.checked_ms,
+            None if state.bid is None else str(state.bid),
+            None if state.trigger_price is None else str(state.trigger_price),
+        )
+        with self._write() as connection:
+            previous = connection.execute(
+                "SELECT mode, status, message, checked_ms FROM live_stop_state WHERE id = 1",
+            ).fetchone()
+            if previous is not None and state.checked_ms < previous["checked_ms"]:
+                return
+            connection.execute(
+                """
+                INSERT INTO live_stop_state (id, mode, status, message, checked_ms, bid, trigger_price)
+                VALUES (1, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET mode = excluded.mode, status = excluded.status,
+                                              message = excluded.message, checked_ms = excluded.checked_ms,
+                                              bid = excluded.bid, trigger_price = excluded.trigger_price
+                """,
+                values,
+            )
+            if state.status in ("triggered", "blocked") and (
+                previous is None or tuple(previous)[:3] != values[:3]
+            ):
+                connection.execute(
+                    """
+                    INSERT INTO live_stop_events (mode, status, message, checked_ms, bid, trigger_price)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    values,
+                )
 
     def set_settings(
         self,
@@ -403,6 +521,7 @@ class LiveStore:
         created_ms: int,
         expected_position: tuple[Decimal, Decimal, Decimal] | None = None,
         decision: LiveDecision | None = None,
+        stop_trigger_price: Decimal | None = None,
     ) -> LiveOrder | None:
         if side not in {"BUY", "SELL"} or not 0 < candle_close <= created_ms:
             raise ValueError("An order requires a supported side and a closed candle")
@@ -410,9 +529,14 @@ class LiveStore:
             raise ValueError("The order price and quantity must be positive and finite")
         if decision is not None and (decision.candle_close, decision.action) != (candle_close, side):
             raise ValueError("The decision must match the reserved order")
+        if stop_trigger_price is not None and (
+            side != "SELL" or candle_close != created_ms or expected_position is None or decision is not None
+            or not stop_trigger_price.is_finite() or stop_trigger_price <= _ZERO
+        ):
+            raise ValueError("A protective order requires a SELL, trigger price, its own time, and a confirmed position")
         if candle_close >= 10**15:
             raise ValueError("The candle timestamp exceeds 15 digits")
-        # Reserve a fixed prefix and encode the candle close as a Tokocrypto decimal client ID.
+        # Encode the strategy candle close or protective order timestamp as the Tokocrypto client ID.
         client_id = f"705{candle_close:015d}"
 
         with self._write() as connection:
@@ -435,6 +559,14 @@ class LiveStore:
                 and _daily_buy_orders(connection, created_ms) >= state.max_daily_buy_orders
             ):
                 return None
+            if stop_trigger_price is not None and connection.execute(
+                """
+                SELECT 1 FROM live_stop_orders AS stop JOIN live_orders AS orders USING (client_id)
+                WHERE orders.candle_close > ? LIMIT 1
+                """,
+                (created_ms - _STOP_ORDER_COOLDOWN_MS,),
+            ).fetchone():
+                return None
             connection.execute(
                 """
                 INSERT INTO live_orders (client_id, candle_close, created_ms, side, price, quantity)
@@ -444,6 +576,11 @@ class LiveStore:
             )
             if decision is not None:
                 _save_decision(connection, decision)
+            if stop_trigger_price is not None:
+                connection.execute(
+                    "INSERT INTO live_stop_orders (client_id, stop_trigger_price) VALUES (?, ?)",
+                    (client_id, str(stop_trigger_price)),
+                )
             return _get_order(connection, client_id)
 
     def pending_order(self) -> LiveOrder | None:

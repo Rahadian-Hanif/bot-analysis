@@ -13,7 +13,7 @@
   <script src="/static/signal_quality.js?v=1" defer></script>
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
-  <script src="/static/live.js?v=4" defer></script>
+  <script src="/static/live.js?v=5" defer></script>
   <script src="/static/live_report.js?v=1" defer></script>
 </head>
 <body>
@@ -403,6 +403,22 @@
           <div><dt>Batas rugi harian (WIB)</dt><dd id="trading-daily-loss">—</dd></div>
           <div><dt>Pembelian hari ini (WIB)</dt><dd id="trading-daily-buys">—</dd></div>
           <div><dt>Stop loss</dt><dd id="trading-stop-loss">—</dd></div>
+        </dl>
+      </section>
+
+      <section class="panel" aria-labelledby="trading-intrabar-title">
+        <div class="panel-heading">
+          <h2 id="trading-intrabar-title">Stop-loss intrakandle</h2>
+          <span id="trading-intrabar-mode" class="health">Menunggu worker</span>
+        </div>
+        <div class="trading-worker" role="status">
+          <strong id="trading-intrabar-status">Menunggu pemeriksaan</strong>
+          <p id="trading-intrabar-message" class="subtle"></p>
+        </div>
+        <dl class="order-preview-values" aria-label="Pemeriksaan stop-loss terakhir">
+          <div><dt>Harga bid BTC terakhir</dt><dd id="trading-intrabar-bid">—</dd></div>
+          <div><dt>Harga pemicu</dt><dd id="trading-intrabar-trigger">—</dd></div>
+          <div><dt>Pemeriksaan terakhir (WIB)</dt><dd id="trading-intrabar-checked">—</dd></div>
         </dl>
       </section>
 

@@ -42,6 +42,7 @@ services:
     environment:
       <<: *paper-environment
       LIVE_DB_PATH: /app/live/live.db
+      LIVE_INTRABAR_STOP_MODE: "${LIVE_INTRABAR_STOP_MODE:-shadow}"
       TOKOCRYPTO_API_KEY: "${TOKOCRYPTO_API_KEY:-}"
       TOKOCRYPTO_API_SECRET: "${TOKOCRYPTO_API_SECRET:-}"
       TOKOCRYPTO_TRADE_API_KEY: "${TOKOCRYPTO_TRADE_API_KEY:-}"

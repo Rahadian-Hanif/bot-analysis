@@ -34,6 +34,11 @@ CREATE TABLE IF NOT EXISTS live_order_cursor (
     last_candle_close INTEGER
 );
 
+CREATE TABLE IF NOT EXISTS live_stop_cursor (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    last_event_id INTEGER NOT NULL CHECK (last_event_id > 0)
+);
+
 CREATE TABLE IF NOT EXISTS live_health_watch (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     enabled_since_ms INTEGER NOT NULL,
@@ -164,6 +169,21 @@ def write_live_order_cursor(connection: sqlite3.Connection, cursor: LiveOrderCur
             last_candle_close = excluded.last_candle_close
         """,
         (cursor.initial_created_since, cursor.last_candle_close),
+    )
+
+
+def read_live_stop_cursor(connection: sqlite3.Connection) -> int:
+    row = connection.execute("SELECT last_event_id FROM live_stop_cursor WHERE id = 1").fetchone()
+    return row["last_event_id"] if row is not None else 0
+
+
+def write_live_stop_cursor(connection: sqlite3.Connection, event_id: int) -> None:
+    connection.execute(
+        """
+        INSERT INTO live_stop_cursor (id, last_event_id) VALUES (1, ?)
+        ON CONFLICT (id) DO UPDATE SET last_event_id = excluded.last_event_id
+        """,
+        (event_id,),
     )
 
 

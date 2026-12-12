@@ -31,9 +31,11 @@ from .monitor_store import (
     postpone_notification,
     read_live_health_watch,
     read_live_order_cursor,
+    read_live_stop_cursor,
     read_monitor_state,
     write_live_health_watch,
     write_live_order_cursor,
+    write_live_stop_cursor,
     write_monitor_state,
 )
 from .store import read_new_decisions, read_status
@@ -217,6 +219,9 @@ def _evaluation_alert(
 def _live_order_alert(order: LiveOrder) -> Alert:
     subject = f"Order live {order.side} BTC/USDT"
     reference = f"ID order: {order.order_id}" if order.order_id else f"Referensi: {order.client_id}"
+    if order.stop_trigger_price is not None:
+        subject = "Order SELL stop-loss intrakandle BTC/USDT"
+        reference = f"{reference}\nAmbang stop-loss {order.stop_trigger_price:f} USDT/BTC."
     key = f"live-order:{order.client_id}:{'pending' if order.status == 'pending' else 'terminal'}"
     if order.status == "pending":
         return Alert(key, f"{subject} belum terkonfirmasi sepenuhnya. Bot menunggu konfirmasi Tokocrypto.\n{reference}")
@@ -266,6 +271,30 @@ def _new_live_order_alerts(connection: sqlite3.Connection, live_path: str, now: 
 
     if cursor != saved_cursor:
         write_live_order_cursor(connection, cursor)
+    return alerts
+
+
+def _new_live_stop_alerts(connection: sqlite3.Connection, live_path: str) -> list[Alert]:
+    cursor = read_live_stop_cursor(connection)
+    try:
+        events = LiveStore(live_path).stop_events_after(cursor)
+    except (sqlite3.Error, ValueError, InvalidOperation) as exc:
+        logger.debug("Riwayat stop-loss intrakandle belum dapat dibaca (%s).", type(exc).__name__)
+        return []
+
+    alerts = []
+    for event in events:
+        mode = "pantau" if event.mode == "shadow" else "eksekusi"
+        status = "terpicu" if event.status == "triggered" else "tertunda"
+        lines = [f"Stop-loss intrakandle BTC/USDT {status} (mode {mode}).", event.message]
+        if event.bid is not None:
+            lines.append(f"Bid {event.bid:f} USDT/BTC.")
+        if event.trigger_price is not None:
+            lines.append(f"Ambang stop-loss {event.trigger_price:f} USDT/BTC.")
+        alerts.append(Alert(f"live-stop:{event.event_id}", "\n".join(lines)))
+
+    if events:
+        write_live_stop_cursor(connection, events[-1].event_id)
     return alerts
 
 
@@ -362,6 +391,7 @@ def observe(
                 if evaluation_alert is not None:
                     alerts.append(evaluation_alert)
 
+        alerts.extend(_new_live_stop_alerts(connection, live_path))
         alerts.extend(_new_live_order_alerts(connection, live_path, now))
         alerts.extend(_live_health_alerts(connection, live, status, now, settings, paper_outage=state.outage_id is not None))
 

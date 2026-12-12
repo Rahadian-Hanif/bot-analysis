@@ -8,7 +8,7 @@ from decimal import Decimal
 from pathlib import Path
 from threading import Barrier
 
-from bot.live_store import _ORDER_SCHEMA, _STATE_SCHEMA, LiveSettingsConflict, LiveStore
+from bot.live_store import _ORDER_SCHEMA, _STATE_SCHEMA, LiveSettingsConflict, LiveStopState, LiveStore
 
 
 class LiveStoreTests(unittest.TestCase):
@@ -197,6 +197,67 @@ class LiveStoreTests(unittest.TestCase):
         self.assertEqual(after_sell.realized_pnl, Decimal("1.48"))
         self.assertIsNone(self.store.pending_order())
         self.assertEqual([order.status for order in self.store.recent_orders()], ["expired", "filled"])
+
+    def test_stop_status_updates_prices_but_only_new_alerts_survive_restart(self):
+        self.assertIsNone(self.store.stop_status())
+        self.assertEqual(self.store.stop_events_after(0), [])
+        threshold = Decimal("19.50")
+        for state in (
+            LiveStopState("shadow", "watching", "Memantau stop-loss.", 1_001, Decimal("20"), threshold),
+            LiveStopState("shadow", "triggered", "Ambang stop-loss tercapai.", 1_002, Decimal("19.40"), threshold),
+            LiveStopState("shadow", "triggered", "Ambang stop-loss tercapai.", 1_004, Decimal("19.30"), threshold),
+            LiveStopState("active", "blocked", "Data kedaluwarsa.", 1_003, None, threshold),
+        ):
+            self.store.record_stop_status(state)
+
+        restarted = LiveStore(self.path)
+        restarted.initialize()
+        latest = restarted.stop_status()
+        self.assertEqual((latest.status, latest.checked_ms, latest.bid), ("triggered", 1_004, Decimal("19.30")))
+        alerts = restarted.stop_events_after(0)
+        self.assertEqual([(event.status, event.checked_ms, event.bid) for event in alerts], [
+            ("triggered", 1_002, Decimal("19.40")),
+        ])
+
+        restarted.record_stop_status(LiveStopState("active", "blocked", "Data kedaluwarsa.", 1_005, None, threshold))
+        restarted.record_stop_status(LiveStopState("active", "blocked", "Saldo berbeda.", 1_006, None, threshold))
+        new_alerts = restarted.stop_events_after(alerts[0].event_id, limit=1)
+        self.assertEqual([(event.mode, event.status, event.message) for event in new_alerts], [
+            ("active", "blocked", "Data kedaluwarsa."),
+        ])
+        self.assertEqual(restarted.stop_status().message, "Saldo berbeda.")
+        self.assertEqual(restarted.stop_events_after(new_alerts[0].event_id)[0].message, "Saldo berbeda.")
+
+    def test_protective_claim_survives_restart_and_cooldown_covers_partial_ioc(self):
+        self.store.set_settings(True, Decimal("8"), 100)
+        buy = self.claim()
+        self.settle(buy.client_id)
+        self.assertIsNone(self.store.recent_orders()[0].stop_trigger_price)
+        trigger = Decimal("19.40")
+
+        def claim_stop(created_ms, quantity="0.20"):
+            state = self.store.snapshot()
+            return self.store.claim_order(
+                side="SELL", candle_close=created_ms, price=Decimal("19.25"), quantity=Decimal(quantity),
+                expected_revision=state.revision, created_ms=created_ms,
+                expected_position=(state.quantity, state.entry_cost, state.realized_pnl), stop_trigger_price=trigger,
+            )
+
+        sell = claim_stop(1_000)
+        self.assertEqual(sell.stop_trigger_price, trigger)
+        self.store = LiveStore(self.path)
+        self.store.initialize()
+        self.assertEqual(self.store.pending_order(), sell)
+        self.assertIsNone(claim_stop(62_000))
+        self.settle(sell.client_id, order_id="2", status="expired", qty="0.09", quote="1.7325")
+        self.assertEqual(self.store.snapshot().quantity, Decimal("0.16"))
+        self.assertIsNone(claim_stop(60_999, quantity="0.10"))
+        self.assertIsNone(claim_stop(61_000, quantity="0.20"))
+        resized = claim_stop(61_000, quantity="0.15")
+        self.assertEqual(resized.stop_trigger_price, trigger)
+        self.assertEqual(resized.quantity, Decimal("0.15"))
+        self.assertNotEqual(resized.client_id, sell.client_id)
+        self.assertEqual(self.store.recent_decisions(), [])
 
     def test_reconciled_buy_fees_update_position_once_and_preserve_the_old_fees(self):
         self.store.set_settings(True, Decimal("8"), 100)

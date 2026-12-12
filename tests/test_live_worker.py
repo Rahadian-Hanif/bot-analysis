@@ -35,6 +35,7 @@ class LiveWorkerTests(unittest.IsolatedAsyncioTestCase):
             bid=Decimal("49999"), ask=Decimal("50000"), free_base=ZERO, free_quote=Decimal("80"),
             price_tick=Decimal("0.01"), quantity_min=Decimal("0.00001"), quantity_max=None,
             quantity_step=Decimal("0.00001"), min_notional=Decimal("5"), max_notional=None,
+            quote_expires_ms=now_ms() + 10_000,
         )
 
     def test_sizing_reserves_fees_and_honors_the_real_order_minimum(self):
@@ -81,6 +82,104 @@ class LiveWorkerTests(unittest.IsolatedAsyncioTestCase):
         next_sale, reason = propose_order(remainder, "SELL", market, self.settings)
         self.assertIsNone(next_sale)
         self.assertIn("ukuran minimum", reason)
+
+    def _managed_position(self):
+        order = self.store.claim_order(
+            side="BUY", candle_close=self.close, price=Decimal("25000"), quantity=Decimal("0.00030"),
+            expected_revision=self.store.snapshot().revision, created_ms=now_ms(),
+        )
+        self.store.settle_order(
+            order.client_id, order_id="15", status="filled", executed_qty=Decimal("0.00030"),
+            executed_quote=Decimal("7.50"), commission_base=ZERO, commission_quote=ZERO,
+        )
+        return replace(self.market, bid=Decimal("24000"), ask=Decimal("24001"), free_base=Decimal("0.00030"))
+
+    async def test_shadow_observes_trigger_without_a_candle_or_a_post(self):
+        market = self._managed_position()
+        with (
+            patch("bot.live_worker.Credentials.from_env", return_value=Credentials("fake", "fake")),
+            patch("bot.live_worker.read_status", return_value={**self.source, "latest_decision": None}),
+            patch("bot.live_worker.read_market", return_value=market) as quote,
+            patch("bot.live_worker.submit_order") as send,
+        ):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: self.fail("Unexpected HTTP"))) as client:
+                worker = LiveWorker(self.store, self.settings)
+                await worker.tick(client)
+                await worker.tick(client)
+
+        stop = self.store.stop_status()
+        self.assertEqual((stop.mode, stop.status, stop.bid), ("shadow", "triggered", Decimal("24000")))
+        self.assertGreater(stop.trigger_price, stop.bid)
+        self.assertEqual(len(self.store.stop_events_after(0)), 1)
+        self.assertEqual(quote.await_count, 2)
+        send.assert_not_awaited()
+
+    async def test_active_stop_blocks_expired_quote_and_short_wallet(self):
+        market = self._managed_position()
+        settings = replace(self.settings, intrabar_stop_mode="active")
+        with (
+            patch("bot.live_worker.Credentials.from_env", return_value=Credentials("fake", "fake")),
+            patch("bot.live_worker.read_status", return_value=self.source),
+            patch("bot.live_worker.read_market", side_effect=[
+                replace(market, quote_expires_ms=now_ms() - 1), replace(market, free_base=ZERO),
+            ]),
+            patch("bot.live_worker.submit_order") as send,
+        ):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: self.fail("Unexpected HTTP"))) as client:
+                worker = LiveWorker(self.store, settings)
+                await worker.tick(client)
+                self.assertEqual(self.store.stop_status().status, "blocked")
+                self.assertIsNone(self.store.stop_status().bid)
+                await worker.tick(client)
+        self.assertEqual([event.status for event in self.store.stop_events_after(0)], ["blocked", "blocked"])
+        self.assertIn("Saldo BTC", self.store.stop_status().message)
+        send.assert_not_awaited()
+        self.assertIsNone(self.store.pending_order())
+
+    async def test_active_stop_reconciles_partial_after_restart_before_sizing_remaining_btc(self):
+        at = now_ms()
+        market = replace(self._managed_position(), quote_expires_ms=at + 100_000)
+        settings = replace(self.settings, intrabar_stop_mode="active")
+        expired = OrderReport(
+            order_id="99", status="expired", executed_qty=Decimal("0.00008"), executed_quote=Decimal("1.92"),
+            commission_quote=Decimal("0.01"), fees_complete=True,
+        )
+        with (
+            patch("bot.live_worker.now_ms", side_effect=lambda: at),
+            patch("bot.live_worker.Credentials.from_env", return_value=Credentials("fake", "fake")),
+            patch("bot.live_worker.read_status", return_value={**self.source, "latest_decision": None}),
+            patch("bot.live_worker.read_market", return_value=market) as quote,
+            patch("bot.live_worker.submit_order", side_effect=VenueError("Timeout", http_status=504)) as send,
+            patch("bot.live_worker.find_order", side_effect=[None, expired]) as find,
+        ):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: self.fail("Unexpected HTTP"))) as client:
+                worker = LiveWorker(self.store, settings)
+                with self.assertRaises(VenueError):
+                    await worker.tick(client)
+                first = self.store.pending_order()
+                self.assertIsNotNone(first.stop_trigger_price)
+                self.assertEqual(first.quantity, Decimal("0.00029"))
+                self.assertEqual(send.await_args.kwargs["latest_submission_ms"], at + 60_000)
+
+                worker = LiveWorker(self.store, settings)
+                await worker.tick(client)
+                await worker.tick(client)
+                self.assertEqual(send.await_count, 1)
+                self.assertEqual(quote.await_count, 1)
+                self.assertEqual(find.await_count, 2)
+                self.assertEqual(self.store.snapshot().quantity, Decimal("0.00022"))
+
+                at += 30_000
+                await worker.tick(client)
+                self.assertEqual(self.store.stop_status().status, "cooldown")
+                self.assertEqual(send.await_count, 1)
+                at += 31_000
+                with self.assertRaises(VenueError):
+                    await worker.tick(client)
+                next_order = self.store.pending_order()
+                self.assertNotEqual(next_order.client_id, first.client_id)
+                self.assertEqual(next_order.quantity, Decimal("0.00021"))
+                self.assertEqual(send.await_args.kwargs["latest_submission_ms"], market.quote_expires_ms)
 
     async def test_restart_reconciles_unknown_order_without_resubmission(self):
         skipped = LiveDecision(self.close, "BUY", "SKIP", "Data pasar belum tersedia.")

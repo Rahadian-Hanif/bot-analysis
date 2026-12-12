@@ -99,7 +99,7 @@ def _matched_realized(
     quantity = matched_qty = live_cost = paper_cost = live_pnl = paper_pnl = _ZERO
     closes = 0
     for order in reversed(fills):
-        paper = paper_fills.get((order.candle_close, order.side))
+        paper = paper_fills.get((order.candle_close, order.side)) if order.stop_trigger_price is None else None
         fee = paper.fee_per_btc if paper else None
         if order.side == "BUY":
             net_qty = order.executed_qty - order.commission_base
@@ -139,9 +139,12 @@ def live_evaluation(store: LiveStore, paper_path: str) -> dict:
         order for order in recent[:_MAX_ORDERS]
         if order.status != "pending" and order.executed_qty > 0 and order.executed_quote > 0
     ]
-    paper = _paper_fills(paper_path, {order.candle_close for order in fills})
+    paper = _paper_fills(paper_path, {order.candle_close for order in fills if order.stop_trigger_price is None})
     matches = paper or {}
-    rows = [_compare_fill(order, matches.get((order.candle_close, order.side))) for order in fills]
+    rows = [
+        _compare_fill(order, matches.get((order.candle_close, order.side)) if order.stop_trigger_price is None else None)
+        for order in fills
+    ]
     matched_count = sum(row["paper_price_usdt"] is not None for row in rows)
     count, live_pnl, paper_pnl = (0, _ZERO, _ZERO) if truncated else _matched_realized(fills, matches)
     realized = store.snapshot().realized_pnl

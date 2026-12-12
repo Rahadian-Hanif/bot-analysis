@@ -4,8 +4,10 @@ import asyncio
 import hmac
 import os
 import re
+import time
 from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
+from email.utils import parsedate_to_datetime
 from urllib.parse import urlencode
 
 import httpx
@@ -21,6 +23,8 @@ _ZERO = Decimal(0)
 _UNAVAILABLE = "Tokocrypto sementara tidak dapat dihubungi."
 _INVALID = "Respons Tokocrypto tidak dapat diverifikasi."
 _UNKNOWN = "Status pengiriman order belum diketahui. Periksa riwayat Tokocrypto."
+_STALE_BOOK = "Data harga Tokocrypto kedaluwarsa atau waktunya belum dapat diverifikasi."
+_BOOK_MAX_AGE_MS = 10_000
 _STATUS = {
     "-2": "processing", "0": "new", "1": "partial", "2": "filled",
     "3": "canceled", "4": "processing", "5": "rejected", "6": "expired",
@@ -96,6 +100,7 @@ class MarketSnapshot:
     price_min: Decimal = _ZERO
     price_max: Decimal | None = None
     account_can_trade: bool = True
+    quote_expires_ms: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,14 +145,39 @@ def _backoff(response: httpx.Response) -> int | None:
     return 300 if response.status_code == 418 else 60
 
 
-async def _get(client: httpx.AsyncClient, url: str, *, headers: dict | None = None) -> dict:
+async def _get_response(client: httpx.AsyncClient, url: str, *, headers: dict | None = None) -> httpx.Response:
     try:
         response = await client.send(httpx.Request("GET", url, headers=headers), auth=None, follow_redirects=False)
     except httpx.HTTPError:
         raise VenueError(_UNAVAILABLE) from None
     if not response.is_success:
         raise VenueError(_UNAVAILABLE, retry_after=_backoff(response))
-    return _object(response)
+    return response
+
+
+async def _get(client: httpx.AsyncClient, url: str, *, headers: dict | None = None) -> dict:
+    return _object(await _get_response(client, url, headers=headers))
+
+
+async def _depth(client: httpx.AsyncClient) -> tuple[dict, int]:
+    response = await _get_response(
+        client, f"{_PUBLIC}/depth?symbol={_PUBLIC_SYMBOL}&limit=5", headers={"Cache-Control": "no-cache"},
+    )
+    try:
+        response_date = parsedate_to_datetime(response.headers.get("Date", ""))
+        if response_date.utcoffset() is None or response_date.utcoffset().total_seconds() != 0:
+            raise ValueError
+        response_ms = int(response_date.timestamp() * 1000)
+    except (ValueError, TypeError, OverflowError, OSError):
+        raise VenueError(_STALE_BOOK) from None
+    now = time.time_ns() // 1_000_000
+    age_header = response.headers.get("Age", "0")
+    if not re.fullmatch(r"[0-9]{1,9}", age_header) or response_ms > now + 2_000:
+        raise VenueError(_STALE_BOOK)
+    expires = min(response_ms, now - int(age_header) * 1000) + _BOOK_MAX_AGE_MS
+    if expires <= now:
+        raise VenueError(_STALE_BOOK)
+    return _object(response), expires
 
 
 async def _exchange_timestamp(client: httpx.AsyncClient) -> int:
@@ -162,9 +192,10 @@ async def _signed_fields(
     client: httpx.AsyncClient, credentials: Credentials, fields: dict, *, latest_timestamp: int | None = None,
 ) -> str:
     timestamp = await _exchange_timestamp(client)
-    if latest_timestamp is not None and timestamp > latest_timestamp:
+    window = 5000 if latest_timestamp is None else min(5000, latest_timestamp - timestamp)
+    if window <= 0:
         raise VenueError("Masa pengiriman order sudah berakhir.")
-    query = urlencode({**fields, "timestamp": timestamp, "recvWindow": 5000})
+    query = urlencode({**fields, "timestamp": timestamp, "recvWindow": window})
     signature = hmac.digest(credentials.secret.encode(), query.encode(), "sha256").hex()
     return f"{query}&signature={signature}"
 
@@ -234,9 +265,9 @@ def _filters(metadata: dict) -> dict:
 
 async def read_market(client: httpx.AsyncClient, credentials: Credentials) -> MarketSnapshot:
     """Fetch available balances and the limit-order rules for BTC/USDT."""
-    metadata, depth, account = await asyncio.gather(
+    metadata, (depth, expires), account = await asyncio.gather(
         _get(client, f"{_PUBLIC}/exchangeInfo?symbol={_PUBLIC_SYMBOL}"),
-        _get(client, f"{_PUBLIC}/depth?symbol={_PUBLIC_SYMBOL}&limit=5"),
+        _depth(client),
         _signed_get(client, credentials, "/account/spot", {}),
     )
     filters = _filters(metadata)
@@ -264,7 +295,7 @@ async def read_market(client: httpx.AsyncClient, credentials: Credentials) -> Ma
         bid=bid, ask=ask, free_base=base, free_quote=quote, price_tick=_amount(price.get("tickSize")),
         price_min=price_min, price_max=price_max, quantity_min=quantity_min, quantity_max=quantity_max,
         quantity_step=_amount(lot.get("stepSize")), min_notional=minimum_notional,
-        max_notional=max_notional, account_can_trade=can_trade,
+        max_notional=max_notional, account_can_trade=can_trade, quote_expires_ms=expires,
     )
 
 

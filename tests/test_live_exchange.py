@@ -1,15 +1,17 @@
 import hashlib
 import hmac
 import os
+import time
 import unittest
 from decimal import Decimal
+from email.utils import formatdate
 from urllib.parse import parse_qsl
 from unittest.mock import patch
 
 import httpx
 
 from bot.live_exchange import (
-    Credentials, OrderNotSent, OrderRejected, VenueError, find_order,
+    Credentials, OrderNotSent, OrderRejected, VenueError, _depth, find_order,
     probe_unknown_submission, read_market, submit_order,
 )
 
@@ -385,7 +387,9 @@ class LiveExchangeTests(unittest.IsolatedAsyncioTestCase):
             if name == "spot":
                 return _response({"canTrade": 1, "accountAssets": [{"asset": "USDT", "free": "8", "locked": "2"}]})
             if name == "depth":
-                return httpx.Response(200, json={"bids": [["50000", "1"]], "asks": [["50001", "1"]]})
+                return httpx.Response(200, headers={"Date": formatdate(usegmt=True)}, json={
+                    "bids": [["50000", "1"]], "asks": [["50001", "1"]],
+                })
             return httpx.Response(200, json={"symbols": [{
                 "symbol": "BTCUSDT", "baseAsset": "BTC", "quoteAsset": "USDT", "status": "TRADING",
                 "isSpotTradingAllowed": True, "orderTypes": ["LIMIT", "MARKET"], "filters": [
@@ -406,6 +410,34 @@ class LiveExchangeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.quantity_min, Decimal("0.00001"))
         self.assertEqual(result.min_notional, Decimal(5))
         self.assertTrue(result.account_can_trade)
+
+    async def test_depth_rejects_old_or_unverifiable_response(self):
+        current = time.time()
+        for headers in (
+            {}, {"Date": formatdate(current - 12, usegmt=True)},
+            {"Date": formatdate(current, usegmt=True), "Age": "10"},
+            {"Date": formatdate(current + 30, usegmt=True)},
+        ):
+            with self.subTest(headers=headers):
+                def handle(request):
+                    self.assertEqual(request.headers["cache-control"], "no-cache")
+                    return httpx.Response(200, headers=headers, json={"bids": [], "asks": []})
+
+                async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+                    with self.assertRaisesRegex(VenueError, "kedaluwarsa"):
+                        await _depth(client)
+
+    async def test_signed_order_window_cannot_outlast_fresh_quote(self):
+        def handle(request):
+            if request.url.path.endswith("/time"):
+                return _time_response()
+            self.assertEqual(dict(parse_qsl(request.content.decode()))["recvWindow"], "1250")
+            return _response(_order(status=0, executedQty="0", executedQuoteQty="0"))
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            await submit_order(client, CREDENTIALS, side="SELL", price=Decimal("50000"),
+                               quantity=Decimal("0.00015"), client_id=CLIENT_ID,
+                               latest_submission_ms=TIMESTAMP + 1250)
 
     def test_partial_explicit_credentials_are_not_replaced_with_a_mixed_pair(self):
         values = {"TOKOCRYPTO_TRADE_API_KEY": "only-one", "TOKOCRYPTO_API_KEY": "fallback", "TOKOCRYPTO_API_SECRET": "fallback"}

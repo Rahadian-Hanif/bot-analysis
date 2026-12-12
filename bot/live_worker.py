@@ -16,7 +16,7 @@ from .live_exchange import (
     Credentials, MarketSnapshot, OrderNotSent, OrderRejected, OrderReport, VenueError,
     find_order, probe_unknown_submission, read_market, submit_order,
 )
-from .live_store import LiveDecision, LiveOrder, LiveSettingsConflict, LiveState, LiveStore, live_database_path
+from .live_store import LiveDecision, LiveOrder, LiveSettingsConflict, LiveState, LiveStopState, LiveStore, live_database_path
 from .store import read_status
 
 
@@ -28,10 +28,21 @@ TERMINAL = frozenset({"filled", "expired", "canceled", "rejected"})
 MISSING_ORDER_GRACE_MS = 10 * 60 * 1000
 MISSING_ORDER_RECHECK_MS = 30 * 1000
 ORDER_SUBMISSION_WINDOW_MS = 60 * 1000
+STALE_QUOTE = "Harga Tokocrypto sudah kedaluwarsa. Menunggu data baru."
+BALANCE_MISMATCH = "Saldo BTC tersedia lebih kecil dari posisi bot. Periksa transaksi atau order lain di akun."
+SPOT_UNAVAILABLE = "Akun Tokocrypto sedang tidak mengizinkan perdagangan spot."
 
 
 def now_ms() -> int:
     return time.time_ns() // 1_000_000
+
+
+def _position(state: LiveState) -> tuple[Decimal, Decimal, Decimal]:
+    return state.quantity, state.entry_cost, state.realized_pnl
+
+
+def _valid_quote(market: MarketSnapshot) -> bool:
+    return market.quote_expires_ms is not None and now_ms() < market.quote_expires_ms
 
 
 @dataclass(frozen=True)
@@ -62,7 +73,7 @@ def propose_order(
     state: LiveState, signal: str, market: MarketSnapshot, settings: Settings, *, daily_buy_orders: int = 0,
 ) -> tuple[Candidate | None, str]:
     if market.free_base < state.quantity:
-        return None, "Saldo BTC tersedia lebih kecil dari posisi bot. Periksa transaksi atau order lain di akun."
+        return None, BALANCE_MISMATCH
 
     # Reserve base commission as well, so a sale can only consume BTC attributed to this bot.
     close_size = _size(state.quantity / (1 + FEE_RESERVE), market.bid, market)
@@ -112,6 +123,13 @@ class LiveWorker:
 
     def activity(self, status: str, message: str) -> None:
         self.store.update_activity(status, message, now_ms())
+
+    def stop_activity(
+        self, status: str, message: str, *, bid: Decimal | None = None, trigger_price: Decimal | None = None,
+    ) -> None:
+        self.store.record_stop_status(LiveStopState(
+            self.settings.intrabar_stop_mode, status, message, now_ms(), bid, trigger_price,
+        ))
 
     def apply_report(self, order: LiveOrder, report: OrderReport) -> None:
         self.store.remember_order_id(order.client_id, report.order_id)
@@ -165,12 +183,17 @@ class LiveWorker:
         else:
             self.activity("pending", "Order belum ditemukan di Tokocrypto. Bot akan mengecek ulang riwayat.")
 
-    async def send(self, client: httpx.AsyncClient, credentials: Credentials, order: LiveOrder) -> None:
+    async def send(
+        self, client: httpx.AsyncClient, credentials: Credentials, order: LiveOrder, *, quote_expires_ms: int | None = None,
+    ) -> None:
+        submission_deadline = order.created_ms + ORDER_SUBMISSION_WINDOW_MS
+        if quote_expires_ms is not None:
+            submission_deadline = min(submission_deadline, quote_expires_ms)
         try:
             report = await submit_order(
                 client, credentials, side=order.side, price=order.price,
                 quantity=order.quantity, client_id=order.client_id,
-                latest_submission_ms=order.created_ms + ORDER_SUBMISSION_WINDOW_MS,
+                latest_submission_ms=submission_deadline,
             )
         except (OrderRejected, OrderNotSent) as error:
             if error.http_status is not None or error.exchange_code is not None:
@@ -203,10 +226,58 @@ class LiveWorker:
         else:
             self.apply_report(order, report)
 
+    async def check_stop(
+        self, client: httpx.AsyncClient, credentials: Credentials, state: LiveState, market: MarketSnapshot,
+    ) -> bool:
+        """Observe every quoted cycle. Return whether the strategy must wait this cycle."""
+        threshold = state.entry_cost * (1 - self.settings.stop_loss) / (state.quantity * (1 - FEE_RESERVE))
+        if not _valid_quote(market):
+            self.stop_activity("blocked", STALE_QUOTE, trigger_price=threshold)
+            self.activity("error", STALE_QUOTE)
+            return True
+
+        prices = {"bid": market.bid, "trigger_price": threshold}
+        if not market.account_can_trade or market.free_base < state.quantity:
+            reason = SPOT_UNAVAILABLE if not market.account_can_trade else BALANCE_MISMATCH
+            self.stop_activity("blocked", reason, **prices)
+            self.activity("error", reason)
+            return True
+
+        quantity = _size(state.quantity / (1 + FEE_RESERVE), market.bid, market)
+        if not quantity:
+            self.stop_activity("dust", "Posisi tersisa belum memenuhi ukuran minimum jual.", **prices)
+            return False
+        if market.bid > threshold:
+            self.stop_activity("watching", "Harga dipantau untuk posisi BTC.", **prices)
+            return False
+        if self.settings.intrabar_stop_mode == "shadow":
+            self.stop_activity("triggered", "Ambang stop-loss tercapai dalam mode pantau.", **prices)
+            return False
+
+        created_at = now_ms()
+        if market.quote_expires_ms is None or created_at >= market.quote_expires_ms:
+            self.stop_activity("blocked", STALE_QUOTE, trigger_price=threshold)
+            self.activity("error", STALE_QUOTE)
+            return True
+        order = self.store.claim_order(
+            side="SELL", candle_close=created_at, price=market.bid, quantity=quantity,
+            expected_revision=state.revision, created_ms=created_at, expected_position=_position(state),
+            stop_trigger_price=threshold,
+        )
+        if order is None:
+            reason = "Menunggu jeda antarpercobaan stop-loss atau pemeriksaan status posisi."
+            self.stop_activity("cooldown", reason, **prices)
+            self.activity("waiting", reason)
+            return True
+        self.stop_activity("triggered", "Ambang stop-loss tercapai. SELL limit IOC dicadangkan.", **prices)
+        await self.send(client, credentials, order, quote_expires_ms=market.quote_expires_ms)
+        return True
+
     async def tick(self, client: httpx.AsyncClient) -> None:
         state = self.store.snapshot()
         pending = self.store.pending_order()
         if not state.enabled and pending is None:
+            self.stop_activity("paused", "Trading live dijeda.")
             if state.activity_state == "error":
                 self.activity("error", state.activity_message)
             else:
@@ -214,12 +285,39 @@ class LiveWorker:
             return
         credentials = Credentials.from_env()
         if pending is not None:
+            trigger = pending.stop_trigger_price
+            self.stop_activity(
+                "pending", "Menunggu rekonsiliasi order sebelum mengecek stop-loss.",
+                bid=pending.price if trigger is not None else None, trigger_price=trigger,
+            )
             await self.reconcile(client, credentials, pending)
             return
         if self.settings.symbol != "BTC/USDT":
-            self.activity("error", "Trading live tersedia untuk pasangan BTC/USDT.")
+            reason = "Trading live tersedia untuk pasangan BTC/USDT."
+            self.stop_activity("blocked", reason)
+            self.activity("error", reason)
             return
 
+        market = None
+        if state.quantity > ZERO:
+            try:
+                market = await read_market(client, credentials)
+            except VenueError as error:
+                self.stop_activity("blocked", str(error))
+                raise
+            current = self.store.snapshot()
+            if current.revision != state.revision or _position(current) != _position(state):
+                return
+            if await self.check_stop(client, credentials, current, market):
+                return
+        else:
+            self.stop_activity("waiting", "Belum ada posisi BTC yang dikelola.")
+
+        await self.trade_candle(client, credentials, state, market)
+
+    async def trade_candle(
+        self, client: httpx.AsyncClient, credentials: Credentials, state: LiveState, market: MarketSnapshot | None,
+    ) -> None:
         source = await asyncio.to_thread(read_status, database_path())
         decision = source["latest_decision"]
         if (
@@ -238,25 +336,26 @@ class LiveWorker:
 
         signal = decision["signal"]
         try:
-            market = await read_market(client, credentials)
+            if market is None:
+                market = await read_market(client, credentials)
         except VenueError as error:
             self.store.record_decision(LiveDecision(close, signal, "SKIP", str(error)))
             raise
-        if not market.account_can_trade:
-            reason = "Akun Tokocrypto sedang tidak mengizinkan perdagangan spot."
+        if not market.account_can_trade or not _valid_quote(market):
+            reason = SPOT_UNAVAILABLE if not market.account_can_trade else STALE_QUOTE
             self.store.record_decision(LiveDecision(close, signal, "SKIP", reason))
             self.activity("error", reason)
             return
         current = self.store.snapshot()
-        if current.revision != state.revision:
+        if current.revision != state.revision or _position(current) != _position(state):
             return
 
         equity = current.realized_pnl + current.quantity * market.bid * (1 - FEE_RESERVE) - current.entry_cost
-        position = (current.quantity, current.entry_cost, current.realized_pnl)
+        position = _position(current)
         checked_at = now_ms()
         day = datetime.fromtimestamp(checked_at / 1000, JAKARTA).date().isoformat()
         current = self.store.start_day(day, equity)
-        if current.revision != state.revision or position != (current.quantity, current.entry_cost, current.realized_pnl):
+        if current.revision != state.revision or position != _position(current):
             return
         if (
             current.day_start_equity is not None
@@ -275,7 +374,7 @@ class LiveWorker:
             self.activity("waiting", reason)
             return
         created_at = now_ms()
-        if datetime.fromtimestamp(created_at / 1000, JAKARTA).date().isoformat() != day:
+        if datetime.fromtimestamp(created_at / 1000, JAKARTA).date().isoformat() != day or not _valid_quote(market):
             return
         order = self.store.claim_order(
             side=candidate.side, candle_close=close, price=candidate.price, quantity=candidate.quantity,
@@ -285,7 +384,7 @@ class LiveWorker:
         self.last_checked = (close, current.revision)
         if order is not None:
             # A durable reservation precedes the only POST. On restart the pending branch only queries it.
-            await self.send(client, credentials, order)
+            await self.send(client, credentials, order, quote_expires_ms=market.quote_expires_ms)
 
 
 async def run() -> None:

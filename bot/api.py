@@ -276,6 +276,7 @@ class LiveSettingsUpdate(BaseModel):
 
 def _public_live_status(store: LiveStore, settings: Settings) -> dict:
     state = store.snapshot()
+    stop = store.stop_status()
     orders = [
         {key: format(value, "f") if isinstance(value, Decimal) else value for key, value in asdict(order).items()}
         for order in store.recent_orders()
@@ -296,6 +297,14 @@ def _public_live_status(store: LiveStore, settings: Settings) -> dict:
         "max_daily_buy_orders": state.max_daily_buy_orders,
         "daily_buy_orders": store.daily_buy_orders(time.time_ns() // 1_000_000),
         "stop_loss_pct": format(settings.stop_loss * 100, "f"),
+        "intrabar_stop": {
+            "mode": stop.mode,
+            "status": stop.status,
+            "message": stop.message,
+            "checked_ms": stop.checked_ms,
+            "bid": format(stop.bid, "f") if stop.bid is not None else None,
+            "trigger_price": format(stop.trigger_price, "f") if stop.trigger_price is not None else None,
+        } if stop is not None else None,
         "orders": orders,
     }
 

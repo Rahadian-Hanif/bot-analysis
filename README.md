@@ -86,6 +86,8 @@ Tab **Trading Live** juga memuat catatan keputusan per candle dan evaluasi live 
 
 Ubah **Batas rugi harian** dan **Maksimum pembelian harian** dari tab yang sama. Jumlah beli menghitung order dengan eksekusi penuh atau sebagian sejak 00.00 WIB. Kosongkan batas jumlah untuk menggunakan perilaku awal, atau isi nol untuk menjeda pembelian sambil tetap mengizinkan penjualan posisi yang dikelola bot. Monitor juga mengabarkan gangguan worker live yang berlanjut dan pemulihannya.
 
+Stop-loss intrakandle mengecek harga bid pada setiap siklus worker live selama ada posisi BTC. `LIVE_INTRABAR_STOP_MODE=shadow` mencatat pemicu di dashboard dan Telegram. `active` mengizinkan SELL limit IOC dari pemicu itu. Bot memeriksa umur respons harga, saldo spot, ukuran minimum, dan order tertunda sebelum mengirim. Setelah percobaan SELL intrakandle, bot menunggu minimal 60 detik dan merekonsiliasi hasilnya sebelum menghitung ulang kuantitas. [Aturan order Tokocrypto](https://www.tokocrypto.com/apidocs/#new-order-signed)
+
 Tab **Evaluasi Strategi** mengukur perubahan harga sesuai arah sinyal BUY atau SELL setelah 1, 3, dan 6 candle berturut-turut, termasuk sinyal yang dilewati bot. Angka tersebut menunjukkan pergerakan harga sebelum biaya. Unduh hingga 50 baris sinyal terbaru melalui **Unduh CSV** untuk ditinjau terpisah.
 
 ### Backtest historis

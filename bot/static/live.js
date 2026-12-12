@@ -25,6 +25,16 @@
     canceled: "Dibatalkan",
     closed_without_record: "Ditutup di bot",
   };
+  const stopLabels = {
+    waiting: "Menunggu posisi",
+    paused: "Dijeda",
+    watching: "Memantau harga",
+    dust: "Di bawah minimum jual",
+    blocked: "Pemeriksaan tertahan",
+    triggered: "Harga pemicu tercapai",
+    pending: "Menunggu konfirmasi order",
+    cooldown: "Menunggu pemeriksaan ulang",
+  };
   const wib = new Intl.DateTimeFormat("id-ID", {
     timeZone: "Asia/Jakarta",
     day: "numeric",
@@ -51,11 +61,11 @@
     return Number.isFinite(value) ? wib.format(value) : "—";
   }
 
-  function amount(value, unit) {
+  function amount(value, unit, precision) {
     if (value === null || value === undefined) return "—";
     const [whole, fraction] = String(value).split(".");
     const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
-    const decimals = fraction?.replace(/0+$/, "");
+    const decimals = fraction?.slice(0, precision).replace(/0+$/, "");
     const number = decimals ? `${grouped},${decimals}` : grouped;
     return unit === "%" ? `${number}%` : `${number} ${unit}`;
   }
@@ -115,6 +125,12 @@
           : "Dua pemeriksaan Tokocrypto tidak menemukan order atau transaksi terkait.";
         status.append(reference);
       }
+      if (order.stop_trigger_price != null) {
+        const trigger = document.createElement("small");
+        trigger.className = "execution";
+        trigger.textContent = `Stop-loss intrakandle · pemicu ${amount(order.stop_trigger_price, "USDT", 2)}`;
+        status.append(trigger);
+      }
       const submission = [
         [order.submission_http_status, "HTTP"],
         [order.submission_exchange_code, "Kode Tokocrypto"],
@@ -142,6 +158,17 @@
     ordersKey = key;
   }
 
+  function renderStop(stop) {
+    const mode = stop?.mode;
+    field("intrabar-mode").dataset.state = mode === "active" ? "ready" : "waiting";
+    text("intrabar-mode", mode === "active" ? "Mode eksekusi" : mode === "shadow" ? "Mode pantau" : "Menunggu worker");
+    text("intrabar-status", stopLabels[stop?.status] || "Menunggu pemeriksaan");
+    text("intrabar-message", stop?.message || "");
+    text("intrabar-bid", amount(stop?.bid, "USDT", 2));
+    text("intrabar-trigger", amount(stop?.trigger_price, "USDT", 2));
+    text("intrabar-checked", date(stop?.checked_ms));
+  }
+
   function render(data) {
     snapshot = data;
     if (draftRevision === null) {
@@ -165,6 +192,7 @@
     const limit = data.max_daily_buy_orders === null ? "" : ` / ${countFormat.format(data.max_daily_buy_orders)}`;
     text("daily-buys", `${used}${limit}`);
     text("stop-loss", amount(data.stop_loss_pct, "%"));
+    renderStop(data.intrabar_stop);
     renderOrders(data.orders);
     renderControls();
   }

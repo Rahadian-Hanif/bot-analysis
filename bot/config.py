@@ -58,6 +58,7 @@ class Settings:
     poll_seconds: int
     fast_ma: int
     slow_ma: int
+    intrabar_stop_mode: str = "shadow"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -78,6 +79,9 @@ class Settings:
         slippage = decimal_setting("SLIPPAGE_BPS", "10", allow_zero=True) / 10_000
         if max(stop_loss, fee_rate, slippage) >= 1:
             raise ValueError("Stop loss, fee, and slippage must each be below 100%")
+        intrabar_stop_mode = os.getenv("LIVE_INTRABAR_STOP_MODE", "shadow").strip()
+        if intrabar_stop_mode not in {"shadow", "active"}:
+            raise ValueError("LIVE_INTRABAR_STOP_MODE must be shadow or active")
 
         return cls(
             symbol=symbol,
@@ -92,4 +96,5 @@ class Settings:
             poll_seconds=configured_poll_seconds(interval),
             fast_ma=fast_ma,
             slow_ma=slow_ma,
+            intrabar_stop_mode=intrabar_stop_mode,
         )

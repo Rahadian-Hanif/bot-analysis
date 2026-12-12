@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from bot.config import INTERVAL_MS, Settings
-from bot.live_store import LiveOrder, LiveStore
+from bot.live_store import LiveOrder, LiveStopState, LiveStore
 from bot.monitor import observe
 from bot.monitor_health import WorkerHealth, start_worker_health, write_worker_health
 from bot.monitor_store import initialize_monitor, mark_delivered, next_notification, postpone_notification
@@ -158,6 +158,64 @@ class MonitorTests(unittest.TestCase):
         )
         alerts = [key for key in self.observe(now + 3_600_000) if key.startswith("live-order:")]
         self.assertEqual(alerts, [f"live-order:{order.client_id}:terminal"])
+
+    def test_intrabar_alerts_resume_without_duplicates_after_restart(self):
+        now = self.start
+        self.assertEqual(self.observe(now), [])
+        store = self.live_store(now - 100)
+        triggered = LiveStopState(
+            mode="shadow", status="triggered", message="Stop-loss mencapai ambang di mode pantau.",
+            checked_ms=now, bid=Decimal("47000"), trigger_price=Decimal("47500"),
+        )
+        store.record_stop_status(triggered)
+        alerts = observe(self.paper_path, self.monitor_path, self.settings, now, live_path=self.live_path)
+        first = next(alert for alert in alerts if alert.event_key.startswith("live-stop:"))
+        self.assertIn("terpicu (mode pantau)", first.message)
+        self.assertIn("Bid 47000 USDT/BTC", first.message)
+        self.assertIn("Ambang stop-loss 47500 USDT/BTC", first.message)
+
+        initialize_monitor(self.monitor_path)
+        store.record_stop_status(replace(triggered, checked_ms=now + 1, bid=Decimal("46990")))
+        self.assertNotIn(first.event_key, self.observe(now + 1))
+
+        store.record_stop_status(LiveStopState(
+            mode="active", status="blocked", message="Harga tidak cukup segar untuk pemeriksaan risiko.",
+            checked_ms=now + 2, bid=None, trigger_price=Decimal("47500"),
+        ))
+        alerts = observe(self.paper_path, self.monitor_path, self.settings, now + 2, live_path=self.live_path)
+        second = next(alert for alert in alerts if alert.event_key.startswith("live-stop:"))
+        self.assertNotEqual(first.event_key, second.event_key)
+        self.assertIn("tertunda (mode eksekusi)", second.message)
+        self.assertIn("Harga tidak cukup segar", second.message)
+        self.assertFalse(any(key.startswith("live-stop:") for key in self.observe(now + 3)))
+
+    def test_intrabar_sell_alert_reports_partial_result_and_trigger(self):
+        now = self.start
+        store = self.live_store(now - 100)
+        buy = self.claim_buy(store, now)
+        zero = Decimal(0)
+        store.settle_order(
+            buy.client_id, order_id="212", status="filled", executed_qty=buy.quantity,
+            executed_quote=Decimal("7.50"), commission_base=zero, commission_quote=zero,
+        )
+        state = store.snapshot()
+        sell = store.claim_order(
+            side="SELL", candle_close=now + 1, price=Decimal("47000"), quantity=Decimal("0.00014"),
+            expected_revision=state.revision, created_ms=now + 1,
+            expected_position=(state.quantity, state.entry_cost, state.realized_pnl),
+            stop_trigger_price=Decimal("47500"),
+        )
+        self.assertIsNotNone(sell)
+        store.settle_order(
+            sell.client_id, order_id="213", status="expired", executed_qty=Decimal("0.00012"),
+            executed_quote=Decimal("5.64"), commission_base=zero, commission_quote=zero,
+        )
+        alerts = observe(self.paper_path, self.monitor_path, self.settings, now + 2, live_path=self.live_path)
+        result = next(alert for alert in alerts if alert.event_key == f"live-order:{sell.client_id}:terminal")
+        self.assertIn("SELL stop-loss intrakandle", result.message)
+        self.assertIn("terisi sebagian", result.message)
+        self.assertIn("Ambang stop-loss 47500 USDT/BTC", result.message)
+        self.assertNotIn(result.event_key, self.observe(now + 3))
 
     def test_live_heartbeat_alert_and_debounced_recovery_persist_across_restart(self):
         now = self.record(0, "no_crossover")

@@ -78,18 +78,22 @@ def _balances(data: Any) -> list[dict[str, str]]:
     return balances
 
 
-async def spot_account(client: httpx.AsyncClient) -> dict[str, Any]:
-    """Return configured connection status and nonzero balances on demand."""
+def read_credentials() -> tuple[str, str]:
     api_key = os.getenv("TOKOCRYPTO_API_KEY", "").strip()
     secret = os.getenv("TOKOCRYPTO_API_SECRET", "").strip()
+    if api_key and secret and (not re.fullmatch(r"[!-~]+", api_key) or not secret.isascii()):
+        raise AccountConnectionError("Format API key atau secret Tokocrypto tidak valid.")
+    return api_key, secret
+
+
+async def spot_account(client: httpx.AsyncClient) -> dict[str, Any]:
+    """Return configured connection status and nonzero balances on demand."""
+    api_key, secret = read_credentials()
     if not (api_key and secret):
         result = {"status": "not_configured", "balances": []}
         if api_key or secret:
             result["message"] = "Lengkapi API key dan secret Tokocrypto di server."
         return result
-    if not re.fullmatch(r"[!-~]+", api_key) or not secret.isascii():
-        raise AccountConnectionError("Format API key atau secret Tokocrypto tidak valid.")
-
     time_payload = await _get_payload(client, _TIME_URL)
     timestamp = time_payload.get("timestamp")
     if type(timestamp) is not int or timestamp <= 0:

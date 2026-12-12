@@ -17,6 +17,7 @@
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
   <script src="/static/live.js?v=7" defer></script>
+  <script src="/static/live_reconciliation.js?v=1" defer></script>
   <script src="/static/live_report.js?v=3" defer></script>
 </head>
 <body>
@@ -571,6 +572,38 @@
           <div><dt>Pembelian hari ini (WIB)</dt><dd id="trading-daily-buys">—</dd></div>
           <div><dt>Stop loss</dt><dd id="trading-stop-loss">—</dd></div>
         </dl>
+      </section>
+
+      <section id="live-reconciliation" class="panel history-panel live-report" aria-labelledby="live-reconciliation-title" aria-busy="false">
+        <div class="panel-heading">
+          <h2 id="live-reconciliation-title">Rekonsiliasi posisi dan order</h2>
+          <button class="button" id="live-reconciliation-refresh" type="button" aria-label="Segarkan rekonsiliasi posisi dan order">Segarkan</button>
+        </div>
+        <div class="account-feedback" role="status">
+          <span id="live-reconciliation-status" class="health">Menunggu data</span>
+          <p id="live-reconciliation-message" class="subtle"></p>
+        </div>
+        <div id="live-reconciliation-report" hidden>
+          <dl class="order-preview-values" aria-label="Saldo Tokocrypto dan posisi bot">
+            <div><dt>BTC tersedia di Tokocrypto</dt><dd id="live-reconciliation-free">—</dd></div>
+            <div><dt>BTC terkunci di Tokocrypto</dt><dd id="live-reconciliation-locked">—</dd></div>
+            <div><dt>Total BTC akun</dt><dd id="live-reconciliation-total">—</dd></div>
+            <div><dt>BTC tercatat oleh bot</dt><dd id="live-reconciliation-position">—</dd></div>
+            <div><dt>Status posisi bot</dt><dd id="live-reconciliation-position-status">—</dd></div>
+            <div><dt>Perkiraan kuantitas jual</dt><dd id="live-reconciliation-sellable">—</dd></div>
+            <div id="live-reconciliation-protective-position" hidden><dt>Posisi untuk proteksi sementara</dt><dd id="live-reconciliation-protective">—</dd></div>
+          </dl>
+          <p id="live-reconciliation-checked" class="subtle live-report-note" hidden></p>
+          <p id="live-reconciliation-rules" class="subtle live-report-note" hidden></p>
+          <ul id="live-reconciliation-findings" class="subtle live-report-note" hidden></ul>
+          <h3 class="signal-rows-heading">Order bot</h3>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="Status rekonsiliasi order bot">
+            <table>
+              <thead><tr><th scope="col">Waktu (WIB)</th><th scope="col">Order</th><th scope="col">Status</th><th scope="col">Umur</th><th scope="col" class="number">Terisi (BTC)</th><th scope="col">Biaya</th></tr></thead>
+              <tbody id="live-reconciliation-orders"></tbody>
+            </table>
+          </div>
+        </div>
       </section>
 
       <section class="panel" aria-labelledby="trading-intrabar-title">

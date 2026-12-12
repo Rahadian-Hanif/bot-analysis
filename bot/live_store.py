@@ -580,6 +580,22 @@ class LiveStore:
         with closing(self._connect(read_only=True)) as connection:
             return _read_state(connection)
 
+    def reconciliation_snapshot(self, *, fee_reserve: Decimal) -> tuple[LiveState, tuple[LiveOrder, ...], Decimal | None]:
+        """Read position and unresolved orders from the same SQLite snapshot."""
+        _validate_fee_reserve(fee_reserve)
+        with closing(self._connect(read_only=True)) as connection:
+            connection.execute("BEGIN")
+            state = _read_state(connection)
+            outstanding = connection.execute(
+                _SELECT_ORDER + " WHERE orders.status = 'pending' OR deferral.finalized = 0"
+                " ORDER BY (orders.status = 'pending') DESC, orders.candle_close DESC",
+            ).fetchall()
+            latest = connection.execute(_SELECT_ORDER + " ORDER BY orders.candle_close DESC LIMIT 5").fetchall()
+            orders = {row["client_id"]: _read_order(row) for row in (*outstanding, *latest)}
+            deferred = _deferred_buy(connection)
+            protective = _protective_state(connection, state, deferred, fee_reserve).quantity if deferred else None
+            return state, tuple(orders.values()), protective
+
     def deferred_buy(self) -> LiveOrder | None:
         with closing(self._connect(read_only=True)) as connection:
             return _deferred_buy(connection)

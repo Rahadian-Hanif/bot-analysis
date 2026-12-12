@@ -28,6 +28,7 @@
     ended: ["Periode selesai", ""],
   };
   const componentLabels = { worker: "heartbeat worker", candles: "candle 15 menit", quotes: "bid/ask" };
+  const weekLabels = { partial: "Periode parsial", running: "Minggu berjalan", complete: "Selesai" };
   let request;
   let timer;
 
@@ -87,6 +88,66 @@
     field(`${arm}-spread`).textContent = number(result?.spread_cost_usdt, amount, " USDT");
   }
 
+  function note(cell, value) {
+    const detail = document.createElement("small");
+    detail.className = "execution";
+    detail.textContent = value;
+    cell.append(detail);
+  }
+
+  function outageDuration(seconds) {
+    if (!Number.isFinite(seconds) || seconds < 0) return "—";
+    const minutes = Math.floor(seconds / 60);
+    const hours = Math.floor(minutes / 60);
+    if (hours > 0) return `${number(hours, count, " jam")} ${number(minutes % 60, count, " menit")}`;
+    if (minutes > 0) return `${number(minutes, count, " menit")} ${number(seconds % 60, count, " detik")}`;
+    return number(seconds, count, " detik");
+  }
+
+  function weeklyStrategy(row, result) {
+    const cell = row.insertCell();
+    cell.className = "number";
+    cell.textContent = number(result?.net_usdt, signed, " USDT");
+    note(cell, `Drawdown ${number(result?.drawdown_pct, amount, "%")}`);
+    note(cell, `Transaksi selesai ${number(result?.closed_trades, count)}`);
+  }
+
+  function weeklySummary(weekly) {
+    const weeks = weekly?.weeks ?? [];
+    const start = field("weekly-start");
+    start.hidden = !Number.isFinite(weekly?.tracked_since_ms);
+    start.textContent = start.hidden ? "" : `Pencatatan mingguan sejak ${date(weekly.tracked_since_ms)} WIB.`;
+    const rows = weeks.map((week) => {
+      const row = document.createElement("tr");
+      const period = document.createElement("th");
+      period.scope = "row";
+      period.textContent = `${date(week.starts_ms)} – ${date(week.ends_ms)}`;
+      if (weekLabels[week.status]) note(period, weekLabels[week.status]);
+      row.append(period);
+      weeklyStrategy(row, week.arms?.baseline);
+      weeklyStrategy(row, week.arms?.candidate);
+
+      const outcomes = row.insertCell();
+      if (week.outcomes) {
+        const { avoided_losses, missed_gains, breakeven, unresolved } = week.outcomes;
+        outcomes.textContent = `${number(avoided_losses, count)} rugi · ${number(missed_gains, count)} untung`;
+        note(outcomes, `${number(breakeven, count)} impas · ${number(unresolved, count)} menunggu hasil`);
+      } else {
+        outcomes.textContent = "—";
+      }
+
+      const coverage = row.insertCell();
+      coverage.textContent = `${number(week.buy_signals, count)} sinyal BUY`;
+      note(coverage, `${number(week.unscored_buys, count)} tanpa skor`);
+      note(coverage, `${number(week.quote_samples, count)} kutipan pasar`);
+      note(coverage, `Gangguan teramati ${outageDuration(week.outage_seconds)}`);
+      return row;
+    });
+    field("weekly-empty").hidden = rows.length > 0;
+    field("weekly-table").hidden = rows.length === 0;
+    field("weekly-rows").replaceChildren(...rows);
+  }
+
   function decisionCell(row, decision) {
     const cell = row.insertCell();
     cell.className = "reason-cell";
@@ -98,12 +159,7 @@
       && decision.quantity_available != null && decision.quantity_requested != null) {
       detail = `Tersedia ${number(decision.quantity_available, feeAmount)} dari ${number(decision.quantity_requested, feeAmount, " BTC")}`;
     }
-    if (detail) {
-      const note = document.createElement("small");
-      note.className = "execution";
-      note.textContent = detail;
-      cell.append(note);
-    }
+    if (detail) note(cell, detail);
   }
 
   function buyDecisions(entries, outcomes) {
@@ -183,6 +239,7 @@
     field("samples").textContent = `${number(report.signals, count)} sinyal · ${number(report.quote_samples, count)} kutipan`;
     metrics("baseline", report.arms?.baseline);
     metrics("candidate", report.arms?.candidate);
+    weeklySummary(report.weekly);
     buyDecisions(report.recent_buy_decisions ?? [], report.filtered_outcomes);
     fills(report.recent_fills ?? []);
   }

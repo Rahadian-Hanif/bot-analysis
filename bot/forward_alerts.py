@@ -6,6 +6,7 @@ import sqlite3
 from dataclasses import replace
 from uuid import uuid4
 
+from .forward_outages import initialize_outages, record_health_segment
 from .forward_paper import ForwardStore
 from .monitor import _OBSERVATION_SECONDS, _deliver, _now_ms
 from .monitor_store import (
@@ -29,12 +30,13 @@ _STALE_REASONS = {
 
 
 def observe(health: dict | None, monitor_path: str, now: int) -> Alert | None:
-    if health is None or health.get("status") not in ("stale", "healthy"):
-        return None
-
+    status = health.get("status") if health else None
     with observation_transaction(monitor_path) as connection:
+        record_health_segment(connection, status, now, max_gap_ms=2 * _OBSERVATION_SECONDS * 1_000)
+        if status not in ("stale", "healthy"):
+            return None
         state = read_monitor_state(connection, now)
-        if health["status"] == "stale" and state.outage_id is None:
+        if status == "stale" and state.outage_id is None:
             outage_id = uuid4().hex
             components = health.get("stale_components", [])
             details = [_STALE_REASONS[component] for component in _STALE_REASONS if component in components]
@@ -42,7 +44,7 @@ def observe(health: dict | None, monitor_path: str, now: int) -> Alert | None:
                 f"forward-paper:outage:{outage_id}",
                 "\n".join(["Uji paper BTC/USDT mendeteksi gangguan data.", *details]),
             )
-        elif health["status"] == "healthy" and state.outage_id is not None:
+        elif status == "healthy" and state.outage_id is not None:
             outage_id = None
             alert = Alert(
                 f"forward-paper:recovery:{state.outage_id}",
@@ -60,9 +62,13 @@ async def _watch(store: ForwardStore, monitor_path: str) -> None:
     while True:
         try:
             health = await asyncio.to_thread(store.health)
-            alert = await asyncio.to_thread(observe, health, monitor_path, _now_ms())
         except (OSError, sqlite3.Error, ValueError) as error:
+            health = None
             logger.warning("Pemantauan uji paper gagal membaca status (%s).", type(error).__name__)
+        try:
+            alert = await asyncio.to_thread(observe, health, monitor_path, _now_ms())
+        except sqlite3.Error as error:
+            logger.warning("Notifikasi uji paper tidak dapat dicatat (%s).", type(error).__name__)
         else:
             if alert is not None:
                 logger.info("Notifikasi dicatat. %s", alert.message.replace("\n", " "))
@@ -76,6 +82,7 @@ async def run() -> None:
     store = ForwardStore(root / "forward-paper.db")
     monitor_path = str(root / "forward-alerts.db")
     await asyncio.to_thread(initialize_monitor, monitor_path)
+    await asyncio.to_thread(initialize_outages, monitor_path)
     notifier = TelegramNotifier.from_env()
     if notifier is None:
         logger.info("Telegram uji paper belum aktif. Notifikasi disimpan di antrean dan log.")

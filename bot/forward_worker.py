@@ -163,6 +163,9 @@ async def run() -> None:
         raise ValueError("Forward paper requires its own storage.")
     store = ForwardStore(path)
     config = store.initialize(store.configuration() or new_forward_config(settings, now_ms=_now_ms()))
+    now = _now_ms()
+    if now < config.ends_ms:
+        store.start_weekly_tracking(now)
     logger.info("Forward paper comparison loaded for a fixed 30-day window")
     next_idle_sample = 0.0
     async with httpx.AsyncClient(timeout=12, trust_env=False, follow_redirects=False) as client:

@@ -11,7 +11,7 @@
   <script src="/static/evaluation.js?v=3" defer></script>
   <script src="/static/historical_backtest.js?v=1" defer></script>
   <script src="/static/training.js?v=1" defer></script>
-  <script src="/static/forward_paper.js?v=3" defer></script>
+  <script src="/static/forward_paper.js?v=4" defer></script>
   <script src="/static/signal_quality.js?v=1" defer></script>
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
@@ -339,6 +339,25 @@
               </tbody>
             </table>
           </div>
+          <section aria-labelledby="forward-weekly-title">
+            <h3 id="forward-weekly-title" class="historical-period-title">Ringkasan mingguan uji paper</h3>
+            <p id="forward-weekly-start" class="subtle signal-context" hidden></p>
+            <p id="forward-weekly-empty" class="subtle signal-context">Belum ada ringkasan mingguan.</p>
+            <div id="forward-weekly-table" class="table-scroll historical-table" tabindex="0" role="region" aria-labelledby="forward-weekly-title" hidden>
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Periode (WIB)</th>
+                    <th scope="col" class="number">SMA 9/21</th>
+                    <th scope="col" class="number">Dengan penyaring</th>
+                    <th scope="col">Baseline untuk BUY yang ditolak filter</th>
+                    <th scope="col">Cakupan data</th>
+                  </tr>
+                </thead>
+                <tbody id="forward-weekly-rows"></tbody>
+              </table>
+            </div>
+          </section>
           <p id="forward-buy-empty" class="subtle signal-context">Menunggu catatan keputusan BUY pertama.</p>
           <section id="forward-buy-decisions" aria-labelledby="forward-buy-title" hidden>
             <h3 id="forward-buy-title" class="historical-period-title">Keputusan sinyal BUY</h3>

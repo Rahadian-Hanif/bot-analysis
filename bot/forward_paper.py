@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .config import Settings
 from .forward_health import summarize_health
+from .forward_weekly import WEEKLY_SCHEMA, begin_weekly_tracking, outcome_counts, record_weekly_mark, weekly_report
 from .live_entry_cost import LiveEntryCost, estimate_entry_cost
 from .live_exchange import MarketSnapshot
 from .live_store import LiveState
@@ -291,9 +292,8 @@ def _report_portfolio(portfolio: _Portfolio) -> dict:
 
 
 def _buy_report(connection: sqlite3.Connection) -> tuple[list[dict], dict[str, int]]:
-    outcomes = dict(avoided_losses=0, missed_gains=0, breakeven=0, unresolved=0)
     if connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'forward_buy_decisions'").fetchone() is None:
-        return [], outcomes
+        return [], outcome_counts(())
     decisions = [dict(row) for row in connection.execute(
         """
         SELECT decision.observed_ms, decision.signal_ms, decision.arm, decision.score, decision.cutoff,
@@ -305,26 +305,15 @@ def _buy_report(connection: sqlite3.Connection) -> tuple[list[dict], dict[str, i
         ORDER BY decision.signal_ms DESC, decision.arm LIMIT 40
         """
     )]
-    for row in connection.execute(
+    outcomes = connection.execute(
         """
         SELECT baseline.baseline_outcome_usdt
         FROM forward_buy_decisions AS candidate
         JOIN forward_buy_decisions AS baseline ON baseline.signal_ms = candidate.signal_ms AND baseline.arm = 'baseline'
         WHERE candidate.arm = 'candidate' AND candidate.code = 'below_cutoff' AND baseline.code = 'filled'
         """
-    ):
-        raw = row["baseline_outcome_usdt"]
-        if raw is None:
-            outcomes["unresolved"] += 1
-        else:
-            result = Decimal(raw)
-            if result < 0:
-                outcomes["avoided_losses"] += 1
-            elif result > 0:
-                outcomes["missed_gains"] += 1
-            else:
-                outcomes["breakeven"] += 1
-    return decisions, outcomes
+    )
+    return decisions, outcome_counts(row[0] for row in outcomes)
 
 
 def _has_position(connection: sqlite3.Connection) -> bool:
@@ -358,7 +347,7 @@ class ForwardStore:
     def initialize(self, config: ForwardConfig) -> ForwardConfig:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as connection, connection:
-            connection.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
+            connection.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA + WEEKLY_SCHEMA)
             row = connection.execute("SELECT config_json FROM forward_run WHERE id = 1").fetchone()
             if row is not None:
                 return _read_configuration(row["config_json"])
@@ -379,6 +368,10 @@ class ForwardStore:
     def has_position(self) -> bool:
         with closing(self._connect(read_only=True)) as connection:
             return _has_position(connection)
+
+    def start_weekly_tracking(self, now_ms: int) -> None:
+        with closing(self._connect()) as connection, connection:
+            begin_weekly_tracking(connection, now_ms)
 
     def record_heartbeat(
         self, now_ms: int, *, last_candle_ms: int | None = None, retry_until_ms: int | None = None,
@@ -479,13 +472,20 @@ class ForwardStore:
                     bid=market.bid, ask=market.ask, fee_rate=config.fee_rate, slippage=config.slippage,
                     max_rise_bps=config.max_rise_bps,
                 )
+            weekly_tracking = connection.execute(
+                "SELECT 1 FROM forward_weekly_tracking WHERE id = 1 AND tracked_since_ms <= ?", (observed_ms,),
+            ).fetchone()
             rows = connection.execute("SELECT arm, state_json FROM forward_portfolios").fetchall()
             for row in rows:
                 arm = row["arm"]
-                state = _Portfolio(**_decode(row["state_json"], _PORTFOLIO_DECIMALS))
-                previous_realized = state.realized
-                state, fill, decision = _advance(state, config, market, arm, observed_ms, signal_ms, signal, score, entry_cost)
+                previous = _Portfolio(**_decode(row["state_json"], _PORTFOLIO_DECIMALS))
+                state, fill, decision = _advance(previous, config, market, arm, observed_ms, signal_ms, signal, score, entry_cost)
                 connection.execute("UPDATE forward_portfolios SET state_json = ? WHERE arm = ?", (_json(state), arm))
+                if weekly_tracking is not None:
+                    record_weekly_mark(
+                        connection, observed_ms=observed_ms, arm=arm, prior_equity=previous.equity,
+                        equity=state.equity, sold=state.sells > previous.sells,
+                    )
                 if decision is not None and entry_cost is not None:
                     connection.execute(
                         _SAVE_BUY_DECISION,
@@ -512,7 +512,7 @@ class ForwardStore:
                                     WHERE arm = 'baseline' AND id < ? ORDER BY id DESC LIMIT 1
                                 )
                             """,
-                            (str(state.realized - previous_realized), sale.lastrowid),
+                            (str(state.realized - previous.realized), sale.lastrowid),
                         )
             connection.execute(
                 """
@@ -550,6 +550,10 @@ class ForwardStore:
                 connection, now_ms=now_ms, ends_ms=config.ends_ms, quote_ms=run["last_observed_ms"],
                 has_position=any(Decimal(arm["btc"]) > 0 for arm in arms.values()),
             )
+            weekly = weekly_report(
+                connection, experiment_start_ms=config.started_ms, experiment_end_ms=config.ends_ms,
+                now_ms=now_ms, alert_path=self.path.with_name("forward-alerts.db"),
+            )
         status = "ended" if now_ms >= config.ends_ms else (
             "running" if run["last_observed_ms"] is not None else "waiting"
         )
@@ -561,5 +565,5 @@ class ForwardStore:
             "last_bid": run["last_bid"], "last_ask": run["last_ask"], "order_limit_usdt": str(config.order_limit),
             "arms": arms, "recent_fills": fills,
             "recent_buy_decisions": decisions, "filtered_outcomes": filtered_outcomes,
-            "health": health,
+            "health": health, "weekly": weekly,
         }

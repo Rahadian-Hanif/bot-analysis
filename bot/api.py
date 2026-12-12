@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 import sqlite3
 import time
 from contextlib import asynccontextmanager
@@ -27,9 +28,11 @@ from .live_execution import execution_report
 from .live_store import LiveSettingsConflict, LiveStore, live_database_path
 from .order_market import MarketRulesError
 from .order_preview import preview_spot_order
-from .research import research_dashboard
+from .research import research_dashboard, research_directory
 from .signal_quality import signal_quality
 from .store import read_decisions, read_status
+from .training import read_training_report
+from .training_observer import observation_summary
 
 
 logger = logging.getLogger(__name__)
@@ -239,6 +242,31 @@ def evaluation_history() -> dict:
         return research_dashboard()
     except (OSError, ValueError):
         raise HTTPException(503, "Laporan backtest historis sementara tidak tersedia.") from None
+
+
+@app.get("/api/research/buy-filter", dependencies=[Depends(require_login)])
+def buy_filter_report() -> dict:
+    try:
+        return {"report": read_training_report(), "quotes": observation_summary()}
+    except (OSError, sqlite3.Error, ValueError):
+        raise HTTPException(503, "Laporan uji penyaring BUY sementara tidak tersedia.") from None
+
+
+@app.get("/api/research/buy-filter/dataset", dependencies=[Depends(require_login)])
+def download_buy_filter_dataset() -> FileResponse:
+    try:
+        report = read_training_report()
+        dataset = report.get("dataset") if report is not None else None
+        filename = dataset.get("csv") if isinstance(dataset, dict) else None
+        if not isinstance(filename, str) or not re.fullmatch(r"buy-filter-dataset-[0-9]+\.csv", filename):
+            raise HTTPException(404, "Dataset uji penyaring BUY belum tersedia.")
+        directory = research_directory().resolve()
+        path = directory / filename
+        if path.is_symlink() or not path.is_file():
+            raise HTTPException(404, "Dataset uji penyaring BUY belum tersedia.")
+    except (OSError, ValueError):
+        raise HTTPException(503, "Dataset uji penyaring BUY sementara tidak tersedia.") from None
+    return FileResponse(path, filename=filename, media_type="text/csv")
 
 
 @asynccontextmanager

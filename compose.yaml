@@ -108,6 +108,30 @@ services:
       - research-data:/app/research
     command: ["python", "-m", "bot.research", "--paper-candidate"]
 
+  buy-filter-training:
+    <<: *python-service
+    profiles: [research]
+    restart: "no"
+    environment:
+      <<: *paper-environment
+      RESEARCH_DIR: /app/research
+      LIVE_DB_PATH: /app/live/live.db
+    volumes:
+      - research-data:/app/research
+      - live-data:/app/live:ro
+    command: ["python", "-m", "bot.training"]
+
+  training-observer:
+    <<: *python-service
+    profiles: [research]
+    environment:
+      <<: *paper-environment
+      RESEARCH_DIR: /app/research
+    volumes:
+      - bot-data:/app/data:ro
+      - research-data:/app/research
+    command: ["python", "-m", "bot.training_observer"]
+
   nginx:
     image: nginx:stable-alpine
     restart: unless-stopped

@@ -128,7 +128,8 @@ services:
       <<: *paper-environment
       RESEARCH_DIR: /app/research
     volumes:
-      - bot-data:/app/data:ro
+      # SQLite may need WAL sidecars in this directory even when read_status opens the database read-only.
+      - bot-data:/app/data
       - research-data:/app/research
     command: ["python", "-m", "bot.training_observer"]
 

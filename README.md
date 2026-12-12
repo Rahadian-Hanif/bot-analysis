@@ -107,7 +107,7 @@ Jalankan `docker compose run --rm --no-deps backtest python -m bot.research --da
 
 Jalankan `docker compose run --rm --no-deps buy-filter-training` untuk membangun dataset BTC/USDT SMA 9/21 dan menguji regresi logistik secara paper. Opsi `python -m bot.training --latest` memakai 180 hari hingga jam terakhir yang sudah selesai. Sinyal masuk pada pembukaan candle berikutnya dengan estimasi fee dan slippage. Dataset menyimpan hasil bersih setelah 1, 3, dan 6 candle serta hasil sampai exit strategi. Model dilatih pada 90 hari awal, ambang skor dipilih pada 45 hari berikutnya dan diukur di 45 hari terakhir. Label yang keluar dari periode asal dikecualikan dari fitting.
 
-`docker compose up -d --no-deps training-observer` mencatat bid, ask, spread, dan estimasi impas dari sinyal BUY paper yang baru. Quote yang waktunya cocok ikut disimpan di CSV. Model historis memakai fitur candle karena data bid/ask historis tidak tersedia di cache. Laporan menampilkan biaya fill riil sebagai pembanding estimasi, beserta jumlah sampelnya. Tab **Evaluasi Strategi** menampilkan hasil baseline dan kandidat serta unduhan dataset.
+`docker compose up -d --no-deps training-observer` mencatat bid, ask, spread, dan estimasi impas dari sinyal BUY paper yang baru. Pencatat membuka database sumber dengan koneksi baca-saja. SQLite tetap memakai direktori volume untuk berkas pendukung WAL. Quote yang waktunya cocok ikut disimpan di CSV. Model historis memakai fitur candle karena data bid/ask historis tidak tersedia di cache. Laporan menampilkan biaya fill riil sebagai pembanding estimasi, beserta jumlah sampelnya. Tab **Evaluasi Strategi** menampilkan hasil baseline dan kandidat serta unduhan dataset.
 
 ## CI/CD GitHub Actions
 

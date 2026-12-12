@@ -11,6 +11,7 @@
   <script src="/static/evaluation.js?v=3" defer></script>
   <script src="/static/historical_backtest.js?v=1" defer></script>
   <script src="/static/training.js?v=1" defer></script>
+  <script src="/static/forward_paper.js?v=1" defer></script>
   <script src="/static/signal_quality.js?v=1" defer></script>
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
@@ -288,6 +289,49 @@
                 <tr><th scope="row">BUY dilewati penyaring</th><td id="training-baseline-blocked" class="number">—</td><td id="training-candidate-blocked" class="number">—</td></tr>
               </tbody>
             </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="forward-paper" class="panel history-panel historical-backtest" aria-labelledby="forward-title" aria-busy="false">
+        <div class="panel-heading">
+          <div>
+            <h2 id="forward-title">Uji paper paralel</h2>
+            <p class="subtle">Simulasi BTC/USDT selama 30 hari dengan kutipan bid/ask yang sama dan parameter tetap.</p>
+          </div>
+          <button id="forward-refresh" class="button" type="button">Segarkan</button>
+        </div>
+        <p id="forward-status" class="subtle signal-context" role="status" hidden></p>
+        <div id="forward-report" hidden>
+          <dl class="evaluation-periods">
+            <div><dt>Periode (WIB)</dt><dd id="forward-period">—</dd></div>
+            <div><dt>Batas per BUY</dt><dd id="forward-limit">—</dd></div>
+            <div><dt>Kutipan terakhir (WIB)</dt><dd id="forward-latest">—</dd></div>
+            <div><dt>Bid / ask terakhir</dt><dd id="forward-quote">—</dd></div>
+          </dl>
+          <p id="forward-samples" class="subtle signal-context"></p>
+          <div class="table-scroll historical-table" tabindex="0" role="region" aria-label="Hasil kedua strategi paper">
+            <table class="evaluation-table">
+              <thead><tr><th scope="col">Hasil</th><th scope="col" class="number">SMA 9/21</th><th scope="col" class="number">SMA 9/21 dengan penyaring</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">Laba/rugi bersih</th><td id="forward-baseline-net" class="number">—</td><td id="forward-candidate-net" class="number">—</td></tr>
+                <tr><th scope="row">Drawdown maksimum</th><td id="forward-baseline-drawdown" class="number">—</td><td id="forward-candidate-drawdown" class="number">—</td></tr>
+                <tr><th scope="row">Transaksi selesai</th><td id="forward-baseline-trades" class="number">—</td><td id="forward-candidate-trades" class="number">—</td></tr>
+                <tr><th scope="row">Rata-rata hasil bersih per SELL</th><td id="forward-baseline-average" class="number">—</td><td id="forward-candidate-average" class="number">—</td></tr>
+                <tr><th scope="row">Total biaya transaksi</th><td id="forward-baseline-fees" class="number">—</td><td id="forward-candidate-fees" class="number">—</td></tr>
+                <tr><th scope="row">Estimasi biaya spread</th><td id="forward-baseline-spread" class="number">—</td><td id="forward-candidate-spread" class="number">—</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p id="forward-empty" class="subtle signal-context">Belum ada transaksi paper tercatat.</p>
+          <div id="forward-fills" hidden>
+            <h3>Kutipan saat transaksi paper</h3>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="Kutipan transaksi paper terbaru">
+              <table>
+                <thead><tr><th scope="col">Waktu (WIB)</th><th scope="col">Strategi</th><th scope="col">Aksi</th><th scope="col" class="number">Bid (USDT)</th><th scope="col" class="number">Ask (USDT)</th><th scope="col" class="number">Harga simulasi (USDT)</th><th scope="col" class="number">Biaya</th></tr></thead>
+                <tbody id="forward-fill-rows"></tbody>
+              </table>
+            </div>
           </div>
         </div>
       </section>

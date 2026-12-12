@@ -23,6 +23,7 @@ from .auth import SESSION_TTL_SECONDS, AuthSettings, client_key, normalize_usern
 from .auth_store import AuthStore
 from .config import Settings, database_path, is_recent
 from .evaluate import dashboard_evaluation
+from .forward_paper import ForwardStore
 from .live_evaluation import live_evaluation
 from .live_execution import execution_report
 from .live_store import LiveSettingsConflict, LiveStore, live_database_path
@@ -267,6 +268,14 @@ def download_buy_filter_dataset() -> FileResponse:
     except (OSError, ValueError):
         raise HTTPException(503, "Dataset uji penyaring BUY sementara tidak tersedia.") from None
     return FileResponse(path, filename=filename, media_type="text/csv")
+
+
+@app.get("/api/research/buy-filter/forward", dependencies=[Depends(require_login)])
+def forward_buy_filter_report() -> dict:
+    try:
+        return {"report": ForwardStore(research_directory() / "forward-paper.db").report()}
+    except (OSError, sqlite3.Error, ValueError, InvalidOperation):
+        raise HTTPException(503, "Laporan paper paralel sementara tidak tersedia.") from None
 
 
 @asynccontextmanager

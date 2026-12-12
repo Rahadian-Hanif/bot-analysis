@@ -109,6 +109,8 @@ Jalankan `docker compose run --rm --no-deps buy-filter-training` untuk membangun
 
 `docker compose up -d --no-deps training-observer` mencatat bid, ask, spread, dan estimasi impas dari sinyal BUY paper yang baru. Pencatat membuka database sumber dengan koneksi baca-saja. SQLite tetap memakai direktori volume untuk berkas pendukung WAL. Quote yang waktunya cocok ikut disimpan di CSV. Model historis memakai fitur candle karena data bid/ask historis tidak tersedia di cache. Laporan menampilkan biaya fill riil sebagai pembanding estimasi, beserta jumlah sampelnya. Tab **Evaluasi Strategi** menampilkan hasil baseline dan kandidat serta unduhan dataset.
 
+Setelah laporan training tersedia, `docker compose up -d --no-deps forward-paper` memulai uji paper 30 hari. Baseline BTC/USDT SMA 9/21 15m dan kandidat dengan penyaring BUY masing-masing mendapat saldo virtual 1.000 USDT dengan batas 8 USDT per BUY serta aturan keluar dan risiko yang sama. Keduanya memakai bid/ask publik yang sama, mensimulasikan fill jika volume di harga terbaik mencukupi, dan memakai estimasi biaya dari laporan training. Model dan pengaturan dibekukan saat uji dimulai dan dilanjutkan dari `forward-paper.db` bila layanan dimulai ulang. Tab **Evaluasi Strategi** menampilkan P&L bersih, drawdown, dan hasil rata-rata per penutupan posisi.
+
 ## CI/CD GitHub Actions
 
 Workflow **CI** memeriksa logika bot dan konfigurasi Compose pada push dan pull request. Workflow **Deploy to VPS** dijalankan manual dari branch default dan menjalankan CI lagi sebelum menerbitkan image ke GHCR. Deploy memeriksa koneksi PostgreSQL dan akun awal sebelum mengganti layanan yang berjalan, lalu memeriksa kesehatan API melalui Nginx.

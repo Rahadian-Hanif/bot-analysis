@@ -99,6 +99,8 @@ class MarketSnapshot:
     price_max: Decimal | None = None
     account_can_trade: bool = True
     quote_expires_ms: int | None = None
+    bid_quantity: Decimal | None = None
+    ask_quantity: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,14 +230,15 @@ def _balances(account: dict) -> tuple[Decimal, Decimal, bool]:
     return balances.get("BTC", _ZERO), balances.get("USDT", _ZERO), bool(can_trade)
 
 
-def _best_price(book: dict, side: str) -> Decimal:
+def _best_level(book: dict, side: str) -> tuple[Decimal, Decimal]:
     levels = book.get(side)
     if not isinstance(levels, list) or not levels or not isinstance(levels[0], list) or len(levels[0]) < 2:
         raise VenueError(_INVALID)
     price = _amount(levels[0][0])
-    if not price or not _amount(levels[0][1]):
+    quantity = _amount(levels[0][1])
+    if not price or not quantity:
         raise VenueError(_INVALID)
-    return price
+    return price, quantity
 
 
 def _filters(metadata: dict) -> dict:
@@ -264,19 +267,18 @@ def _filters(metadata: dict) -> dict:
     return result
 
 
-async def read_market(client: httpx.AsyncClient, credentials: Credentials) -> MarketSnapshot:
-    """Fetch available balances and the limit-order rules for BTC/USDT."""
-    metadata, (depth, expires), account = await asyncio.gather(
+async def read_public_market(client: httpx.AsyncClient) -> MarketSnapshot:
+    """Read current BTC/USDT quotes, displayed depth, and order rules."""
+    metadata, (depth, expires) = await asyncio.gather(
         _get(client, f"{_PUBLIC}/exchangeInfo?symbol={_PUBLIC_SYMBOL}"),
         _depth(client),
-        _signed_get(client, credentials, "/account/spot", {}),
     )
     filters = _filters(metadata)
     price, lot = filters["PRICE_FILTER"], filters["LOT_SIZE"]
-    bid, ask = _best_price(depth, "bids"), _best_price(depth, "asks")
+    bid, bid_quantity = _best_level(depth, "bids")
+    ask, ask_quantity = _best_level(depth, "asks")
     if bid > ask:
         raise VenueError(_INVALID)
-    base, quote, can_trade = _balances(account)
     minimum_notional = max(
         (_amount(filters[key].get("minNotional")) for key in ("MIN_NOTIONAL", "NOTIONAL") if key in filters),
         default=_ZERO,
@@ -293,11 +295,21 @@ async def read_market(client: httpx.AsyncClient, credentials: Credentials) -> Ma
     ):
         raise VenueError(_INVALID)
     return MarketSnapshot(
-        bid=bid, ask=ask, free_base=base, free_quote=quote, price_tick=_amount(price.get("tickSize")),
+        bid=bid, ask=ask, free_base=_ZERO, free_quote=_ZERO, price_tick=_amount(price.get("tickSize")),
         price_min=price_min, price_max=price_max, quantity_min=quantity_min, quantity_max=quantity_max,
         quantity_step=_amount(lot.get("stepSize")), min_notional=minimum_notional,
-        max_notional=max_notional, account_can_trade=can_trade, quote_expires_ms=expires,
+        max_notional=max_notional, quote_expires_ms=expires,
+        bid_quantity=bid_quantity, ask_quantity=ask_quantity,
     )
+
+
+async def read_market(client: httpx.AsyncClient, credentials: Credentials) -> MarketSnapshot:
+    """Combine public market rules with authenticated available balances."""
+    market, account = await asyncio.gather(
+        read_public_market(client), _signed_get(client, credentials, "/account/spot", {}),
+    )
+    base, quote, can_trade = _balances(account)
+    return replace(market, free_base=base, free_quote=quote, account_can_trade=can_trade)
 
 
 def _matches_client_id(value: object, client_id: str) -> bool:

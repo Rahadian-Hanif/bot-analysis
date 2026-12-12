@@ -8,7 +8,7 @@ from decimal import Decimal
 from .config import INTERVAL_MS, Settings
 from .market import Candle
 from .store import PaperState
-from .strategy import ZERO, analyze, decide
+from .strategy import Analysis, ZERO, analyze, decide
 from .training_market import TrainingBar
 
 
@@ -73,9 +73,9 @@ def _signal_history(quarters: Sequence[TrainingBar], slow_ma: int) -> dict[int, 
     }
 
 
-def _features(quarters: Sequence[TrainingBar], hours: Sequence[TrainingBar], quarter_count: int, hour_count: int,
-              fast: Decimal, slow: Decimal) -> tuple[float, ...] | None:
-    if quarter_count < 21 or hour_count < 51:
+def _buy_features(quarters: Sequence[TrainingBar], hours: Sequence[TrainingBar], quarter_count: int, hour_count: int,
+                  analysis: Analysis) -> tuple[float, ...] | None:
+    if analysis.signal != "BUY" or quarter_count < 21 or hour_count < 51:
         return None
     recent = quarters[quarter_count - 21:quarter_count]
     prior_volume = sum((bar.volume for bar in recent[:-1]), ZERO) / 20
@@ -89,12 +89,29 @@ def _features(quarters: Sequence[TrainingBar], hours: Sequence[TrainingBar], qua
     average = sum((bar.close for bar in hourly[1:]), ZERO) / 50
     previous_average = sum((bar.close for bar in hourly[:-1]), ZERO) / 50
     return tuple(map(float, (
-        (fast / slow - 1) * BPS,
+        (analysis.fast_ma_value / analysis.slow_ma_value - 1) * BPS,
         (hourly[-1].close / average - 1) * BPS,
         (average / previous_average - 1) * BPS,
         atr / recent[-1].close * BPS,
         recent[-1].volume / prior_volume,
     )))
+
+
+def features_for_buy_signal(
+    bars: Sequence[TrainingBar], signal_ms: int, settings: Settings,
+) -> tuple[float, ...] | None:
+    """Score only the BUY confirmed by bars ending on the exact signal close."""
+    _validate_bars(bars)
+    end_ms = bars[-1].open_ms + BAR_MS
+    if type(signal_ms) is not int or signal_ms != end_ms - 1 or end_ms % SIGNAL_MS:
+        raise ValueError("The finalized five-minute history must end at the exact fifteen-minute signal close.")
+    quarters = _completed_groups(bars, SIGNAL_MS)
+    hours = _completed_groups(bars, HOUR_MS)
+    if len(quarters) <= settings.slow_ma:
+        return None
+    closes = [bar.close for bar in quarters[-settings.slow_ma - 1:]]
+    analysis = analyze(closes, settings.fast_ma, settings.slow_ma)
+    return _buy_features(quarters, hours, len(quarters), len(hours), analysis)
 
 
 def _opening_candle(bar: TrainingBar) -> Candle:
@@ -155,10 +172,10 @@ def training_samples(bars: Sequence[TrainingBar], settings: Settings) -> list[Sa
     first_quarter, first_hour = quarters[0].open_ms, hours[0].open_ms
     first_bar, last_bar = bars[0].open_ms, bars[-1].open_ms
     for time, analysis in analyses.items():
-        if analysis.signal != "BUY" or time > last_bar:
+        if time > last_bar:
             continue
-        features = _features(quarters, hours, (time - first_quarter) // SIGNAL_MS, (time - first_hour) // HOUR_MS,
-                             analysis.fast_ma_value, analysis.slow_ma_value)
+        features = _buy_features(quarters, hours, (time - first_quarter) // SIGNAL_MS,
+                                 (time - first_hour) // HOUR_MS, analysis)
         if features is None:
             continue
         horizons, policy_return, policy_exit = _sample_labels(

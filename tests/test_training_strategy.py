@@ -5,7 +5,7 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from bot.config import Settings
-from bot.training_strategy import BAR_MS, HORIZONS, HOUR_MS, TrainingBar, replay_training, training_samples
+from bot.training_strategy import BAR_MS, HORIZONS, HOUR_MS, TrainingBar, features_for_buy_signal, replay_training, training_samples
 
 
 def candles() -> list[TrainingBar]:
@@ -52,6 +52,16 @@ class TrainingStrategyTests(unittest.TestCase):
         self.assertEqual(at_end.horizon_returns_bps, {})
         self.assertIsNone(at_end.policy_return_bps)
         self.assertIsNone(at_end.policy_exit_ms)
+
+    def test_forward_features_match_training_at_exact_signal_close(self):
+        sample = training_samples(self.bars, self.settings)[0]
+        entry = (sample.entry_ms - self.bars[0].open_ms) // BAR_MS
+        self.assertEqual(features_for_buy_signal(self.bars[:entry], sample.signal_ms, self.settings), sample.features)
+        with self.assertRaisesRegex(ValueError, "exact fifteen-minute"):
+            features_for_buy_signal(self.bars[:entry + 1], sample.signal_ms, self.settings)
+        flat = [replace(bar, open_price=Decimal(100), high=Decimal(100), low=Decimal(100), close=Decimal(100))
+                for bar in self.bars[:entry]]
+        self.assertIsNone(features_for_buy_signal(flat, sample.signal_ms, self.settings))
 
     def test_one_accepted_buy_has_same_real_exit_as_its_policy_label(self):
         sample = training_samples(self.bars, self.settings)[0]

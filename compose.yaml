@@ -133,6 +133,18 @@ services:
       - research-data:/app/research
     command: ["python", "-m", "bot.training_observer"]
 
+  forward-paper:
+    <<: *python-service
+    profiles: [research]
+    environment:
+      <<: *paper-environment
+      RESEARCH_DIR: /app/research
+    volumes:
+      # The SQLite reader opens the source file using mode=ro and needs its WAL sidecars.
+      - bot-data:/app/data
+      - research-data:/app/research
+    command: ["python", "-m", "bot.forward_worker"]
+
   nginx:
     image: nginx:stable-alpine
     restart: unless-stopped

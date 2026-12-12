@@ -11,6 +11,7 @@ import httpx
 
 from .config import INTERVAL_MS, Settings, database_path
 from .forward_features import public_buy_features
+from .forward_health import IDLE_SAMPLE_SECONDS, POLL_SECONDS
 from .forward_paper import ForwardConfig, ForwardStore
 from .live_exchange import VenueError, read_public_market
 from .research import research_directory
@@ -22,9 +23,7 @@ from .training_strategy import FEATURE_NAMES
 
 logger = logging.getLogger(__name__)
 _DURATION_MS = 30 * 86_400_000
-_POLL_SECONDS = 30
-_IDLE_SAMPLE_SECONDS = 15 * 60
-_SIGNAL_AGE_MS = 2 * _POLL_SECONDS * 1_000
+_SIGNAL_AGE_MS = 2 * POLL_SECONDS * 1_000
 _MARKET = "BTC/USDT"
 _INTERVAL = "15m"
 
@@ -52,19 +51,24 @@ def new_forward_config(settings: Settings, *, now_ms: int) -> ForwardConfig:
     )
 
 
+def _closed_candle(decision: dict | None, now_ms: int) -> int | None:
+    close = decision.get("candle_close") if decision else None
+    if type(close) is int and 0 < close <= now_ms and (close + 1) % INTERVAL_MS[_INTERVAL] == 0:
+        return close
+    return None
+
+
 def _fresh_signal(source: dict, *, started_ms: int, last_signal_ms: int | None, now_ms: int) -> tuple[int | None, str]:
     if (source.get("symbol"), source.get("interval")) != (_MARKET, _INTERVAL):
         raise ValueError("Forward paper requires the BTC/USDT 15m signal source.")
     decision = source.get("latest_decision")
-    if decision is None:
-        return None, "HOLD"
-    close = decision.get("candle_close")
-    signal = decision.get("signal")
+    close = _closed_candle(decision, now_ms)
     if (
-        type(close) is not int or close < started_ms or (close + 1) % INTERVAL_MS[_INTERVAL]
-        or (last_signal_ms is not None and close <= last_signal_ms) or not 0 <= now_ms - close <= _SIGNAL_AGE_MS
+        close is None or close < started_ms or now_ms - close > _SIGNAL_AGE_MS
+        or (last_signal_ms is not None and close <= last_signal_ms)
     ):
         return None, "HOLD"
+    signal = decision.get("signal")
     if signal not in ("BUY", "SELL"):
         return None, "HOLD"
     return close, signal
@@ -79,6 +83,17 @@ async def _record_unavailable_buy(
         logger.warning("Forward BUY diagnostic could not be saved (%s)", type(error).__name__)
 
 
+async def _record_heartbeat(
+    store: ForwardStore, now_ms: int, *, last_candle_ms: int | None = None, retry_until_ms: int | None = None,
+) -> None:
+    try:
+        await asyncio.to_thread(
+            store.record_heartbeat, now_ms, last_candle_ms=last_candle_ms, retry_until_ms=retry_until_ms,
+        )
+    except sqlite3.Error as error:
+        logger.warning("Forward heartbeat could not be saved (%s)", type(error).__name__)
+
+
 async def observe_once(
     client: httpx.AsyncClient, settings: Settings, store: ForwardStore, config: ForwardConfig,
     *, paper_path: str, sample_idle_quote: bool = False,
@@ -86,10 +101,15 @@ async def observe_once(
     now = _now_ms()
     if now >= config.ends_ms:
         return False
-    source, last_signal = await asyncio.gather(
-        asyncio.to_thread(read_status, paper_path), asyncio.to_thread(store.last_signal_ms),
-    )
-    signal_ms, signal = _fresh_signal(source, started_ms=config.started_ms, last_signal_ms=last_signal, now_ms=now)
+    last_candle = None
+    try:
+        source, last_signal = await asyncio.gather(
+            asyncio.to_thread(read_status, paper_path), asyncio.to_thread(store.last_signal_ms),
+        )
+        signal_ms, signal = _fresh_signal(source, started_ms=config.started_ms, last_signal_ms=last_signal, now_ms=now)
+        last_candle = _closed_candle(source.get("latest_decision"), now)
+    finally:
+        await _record_heartbeat(store, now, last_candle_ms=last_candle)
     if signal_ms is None and not sample_idle_quote and not await asyncio.to_thread(store.has_position):
         return False
 
@@ -147,15 +167,18 @@ async def run() -> None:
     next_idle_sample = 0.0
     async with httpx.AsyncClient(timeout=12, trust_env=False, follow_redirects=False) as client:
         while _now_ms() < config.ends_ms:
-            delay = _POLL_SECONDS
+            delay = POLL_SECONDS
             try:
                 if await observe_once(
                     client, settings, store, config, paper_path=paper_path,
                     sample_idle_quote=time.monotonic() >= next_idle_sample,
                 ):
-                    next_idle_sample = time.monotonic() + _IDLE_SAMPLE_SECONDS
+                    next_idle_sample = time.monotonic() + IDLE_SAMPLE_SECONDS
             except VenueError as error:
                 delay = max(delay, error.retry_after or 0)
+                now = _now_ms()
+                if delay > POLL_SECONDS and now < config.ends_ms:
+                    await _record_heartbeat(store, now, retry_until_ms=now + int(delay * 1_000))
                 logger.warning("Forward paper market snapshot unavailable: %s", error)
             except (ValueError, sqlite3.Error, ArithmeticError, httpx.HTTPError) as error:
                 logger.warning("Forward paper cycle skipped (%s)", type(error).__name__)

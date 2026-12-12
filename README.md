@@ -111,6 +111,8 @@ Jalankan `docker compose run --rm --no-deps buy-filter-training` untuk membangun
 
 Setelah laporan training tersedia, `docker compose up -d --no-deps forward-paper` memulai uji paper 30 hari. Baseline BTC/USDT SMA 9/21 15m dan kandidat dengan penyaring BUY masing-masing mendapat saldo virtual 1.000 USDT dengan batas 8 USDT per BUY serta aturan keluar dan risiko yang sama. Keduanya memakai bid/ask publik yang sama, mensimulasikan fill jika volume di harga terbaik mencukupi, dan memakai estimasi biaya dari laporan training. Model dan pengaturan dibekukan saat uji dimulai dan dilanjutkan dari `forward-paper.db` bila layanan dimulai ulang. Tab **Evaluasi Strategi** menampilkan P&L bersih, drawdown, dan hasil rata-rata per penutupan posisi.
 
+Tab **Evaluasi Strategi** juga menampilkan heartbeat, candle tertutup terakhir, usia bid/ask, dan jumlah BUY tanpa skor. Jalankan `docker compose up -d --no-deps forward-alerts` untuk mengaktifkan notifikasi gangguan dan pemulihan dengan `TELEGRAM_BOT_TOKEN` dan `TELEGRAM_CHAT_ID` yang sama seperti layanan `monitor`. Insiden dan antrean tersimpan di `forward-alerts.db`.
+
 ## CI/CD GitHub Actions
 
 Workflow **CI** memeriksa logika bot dan konfigurasi Compose pada push dan pull request. Workflow **Deploy to VPS** dijalankan manual dari branch default dan menjalankan CI lagi sebelum menerbitkan image ke GHCR. Deploy memeriksa koneksi PostgreSQL dan akun awal sebelum mengganti layanan yang berjalan, lalu memeriksa kesehatan API melalui Nginx.

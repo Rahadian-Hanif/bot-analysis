@@ -43,6 +43,20 @@ class ForwardWorkerTests(unittest.IsolatedAsyncioTestCase):
             _source("SELL"), started_ms=_CONFIG.started_ms, last_signal_ms=None, now_ms=_SIGNAL_CLOSE + 1,
         ), (_SIGNAL_CLOSE, "SELL"))
 
+    async def test_idle_hold_updates_heartbeat_and_latest_candle_without_fetching_quote(self):
+        now = _SIGNAL_CLOSE + 1_000
+        store = Mock()
+        store.last_signal_ms.return_value = None
+        store.has_position.return_value = False
+        with (
+            patch("bot.forward_worker._now_ms", return_value=now),
+            patch("bot.forward_worker.read_status", return_value=_source("HOLD")),
+            patch("bot.forward_worker.read_public_market", AsyncMock()) as quote,
+        ):
+            self.assertFalse(await observe_once(Mock(), Mock(spec=Settings), store, _CONFIG, paper_path="fixture.db"))
+        store.record_heartbeat.assert_called_once_with(now, last_candle_ms=_SIGNAL_CLOSE, retry_until_ms=None)
+        quote.assert_not_awaited()
+
     async def test_feature_failure_retains_shared_buy_opportunity_with_missing_candidate_score(self):
         now = _SIGNAL_CLOSE + 1_000
         store = Mock()

@@ -64,6 +64,20 @@ class ForwardPaperTest(unittest.TestCase):
         self.assertEqual(legacy.report()["quote_samples"], 8)
         self.assertEqual(len(legacy.report()["recent_buy_decisions"]), 2)
 
+    def test_heartbeat_preserves_last_candle_and_is_shared_with_dashboard(self):
+        self.store.apply_market(QUOTE, START + 5_000)
+        self.store.record_heartbeat(START + 6_000, last_candle_ms=START - 2_000)
+        self.store.record_heartbeat(START + 8_000, last_candle_ms=START - 4_000)
+        self.store.record_heartbeat(START + 9_000)
+        self.store.record_heartbeat(START + 7_000)
+        with patch("bot.forward_paper.time.time_ns", return_value=(START + 10_000) * 1_000_000):
+            health = self.store.health()
+            self.assertEqual(self.store.report()["health"], health)
+        self.assertEqual(health["status"], "healthy")
+        self.assertEqual(health["last_candle_ms"], START - 2_000)
+        self.assertEqual(health["heartbeat_ms"], START + 9_000)
+        self.assertEqual(health["quote_ms"], START + 5_000)
+
     def test_rejected_buy_is_not_retried_and_stop_can_run_without_a_signal(self):
         self.store.apply_market(QUOTE, START + 5_000, BUY_SIGNAL, "BUY", score=0.2)
         original = ForwardStore(self.store.path)

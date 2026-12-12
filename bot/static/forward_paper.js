@@ -10,14 +10,24 @@
   const signed = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 4, signDisplay: "exceptZero" });
   const feeAmount = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 8 });
   const probability = new Intl.NumberFormat("id-ID", { style: "percent", maximumFractionDigits: 2 });
-  const time = new Intl.DateTimeFormat("id-ID", {
+  const timeOptions = {
     timeZone: "Asia/Jakarta", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
-  });
+  };
+  const time = new Intl.DateTimeFormat("id-ID", timeOptions);
+  const detailedTime = new Intl.DateTimeFormat("id-ID", { ...timeOptions, second: "2-digit" });
+  const relativeTime = new Intl.RelativeTimeFormat("id-ID");
   const stateLabels = {
     waiting: "Menunggu kutipan pertama untuk uji paper.",
     running: "Uji paper sedang berjalan.",
     ended: "Periode uji paper selesai.",
   };
+  const healthLabels = {
+    waiting: ["Menunggu data", "waiting"],
+    healthy: ["Normal", "ready"],
+    stale: ["Data terlambat", "offline"],
+    ended: ["Periode selesai", ""],
+  };
+  const componentLabels = { worker: "heartbeat worker", candles: "candle 15 menit", quotes: "bid/ask" };
   let request;
   let timer;
 
@@ -27,8 +37,38 @@
     return Number.isFinite(parsed) ? `${formatter.format(parsed)}${suffix}` : "—";
   }
 
-  function date(timestamp) {
-    return Number.isFinite(timestamp) ? time.format(timestamp) : "—";
+  function date(timestamp, formatter = time) {
+    return Number.isFinite(timestamp) ? formatter.format(timestamp) : "—";
+  }
+
+  function age(timestamp) {
+    if (!Number.isFinite(timestamp)) return "";
+    const seconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+    if (seconds < 60) return relativeTime.format(-seconds, "second");
+    if (seconds < 3600) return relativeTime.format(-Math.floor(seconds / 60), "minute");
+    if (seconds < 86400) return relativeTime.format(-Math.floor(seconds / 3600), "hour");
+    return relativeTime.format(-Math.floor(seconds / 86400), "day");
+  }
+
+  function health(report) {
+    const data = report.health;
+    const [label, color] = healthLabels[data?.status] ?? ["Menunggu data", "waiting"];
+    const badge = field("health-status");
+    if (badge.textContent !== label) badge.textContent = label;
+    badge.dataset.state = color;
+    const detail = field("health-detail");
+    const stale = (data?.stale_components ?? []).map((component) => componentLabels[component]).filter(Boolean);
+    const description = data?.status === "stale" ? stale.join(", ") : "";
+    if (detail.textContent !== description) detail.textContent = description;
+    detail.hidden = !description;
+    field("heartbeat").textContent = date(data?.heartbeat_ms, detailedTime);
+    field("last-candle").textContent = date(data?.last_candle_ms, detailedTime);
+    const quoteTime = data?.quote_ms ?? report.last_observed_ms;
+    field("latest").textContent = date(quoteTime, detailedTime);
+    const quoteAge = field("quote-age");
+    quoteAge.textContent = age(quoteTime);
+    quoteAge.hidden = !quoteAge.textContent;
+    field("unscored-buys").textContent = number(report.unscored_buys, count);
   }
 
   function status(text, state = "") {
@@ -137,12 +177,10 @@
     status(stateLabels[report.status] ?? "Status uji paper sementara tidak tersedia.");
     field("period").textContent = `${date(report.started_ms)} – ${date(report.ends_ms)}`;
     field("limit").textContent = number(report.order_limit_usdt, amount, " USDT");
-    field("latest").textContent = date(report.last_observed_ms);
+    health(report);
     field("quote").textContent = report.last_bid == null || report.last_ask == null
       ? "—" : `${number(report.last_bid, amount)} / ${number(report.last_ask, amount, " USDT")}`;
-    const samples = [`${number(report.signals, count)} sinyal`, `${number(report.quote_samples, count)} kutipan`];
-    if (report.unscored_buys > 0) samples.push(`${number(report.unscored_buys, count)} sinyal BUY tanpa skor`);
-    field("samples").textContent = samples.join(" · ");
+    field("samples").textContent = `${number(report.signals, count)} sinyal · ${number(report.quote_samples, count)} kutipan`;
     metrics("baseline", report.arms?.baseline);
     metrics("candidate", report.arms?.candidate);
     buyDecisions(report.recent_buy_decisions ?? [], report.filtered_outcomes);

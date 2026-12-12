@@ -11,6 +11,7 @@ from math import isfinite
 from pathlib import Path
 
 from .config import Settings
+from .forward_health import summarize_health
 from .live_entry_cost import LiveEntryCost, estimate_entry_cost
 from .live_exchange import MarketSnapshot
 from .live_store import LiveState
@@ -41,6 +42,13 @@ CREATE TABLE IF NOT EXISTS forward_run (
 CREATE TABLE IF NOT EXISTS forward_portfolios (
     arm TEXT PRIMARY KEY CHECK(arm IN ('baseline','candidate')),
     state_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS forward_health (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    first_heartbeat_ms INTEGER NOT NULL,
+    heartbeat_ms INTEGER NOT NULL,
+    last_candle_ms INTEGER,
+    retry_until_ms INTEGER
 );
 CREATE TABLE IF NOT EXISTS forward_fills (
     id INTEGER PRIMARY KEY,
@@ -319,6 +327,23 @@ def _buy_report(connection: sqlite3.Connection) -> tuple[list[dict], dict[str, i
     return decisions, outcomes
 
 
+def _has_position(connection: sqlite3.Connection) -> bool:
+    rows = connection.execute("SELECT state_json FROM forward_portfolios")
+    return any(Decimal(json.loads(row["state_json"])["btc"]) > 0 for row in rows)
+
+
+def _health_report(
+    connection: sqlite3.Connection, *, now_ms: int, ends_ms: int, quote_ms: int | None, has_position: bool,
+) -> dict:
+    telemetry = None
+    if connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'forward_health'").fetchone():
+        row = connection.execute("SELECT * FROM forward_health WHERE id = 1").fetchone()
+        telemetry = dict(row) if row is not None else None
+    return summarize_health(
+        now_ms=now_ms, ends_ms=ends_ms, quote_ms=quote_ms, telemetry=telemetry, has_position=has_position,
+    )
+
+
 class ForwardStore:
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -353,8 +378,40 @@ class ForwardStore:
 
     def has_position(self) -> bool:
         with closing(self._connect(read_only=True)) as connection:
-            rows = connection.execute("SELECT state_json FROM forward_portfolios")
-            return any(Decimal(json.loads(row["state_json"])["btc"]) > 0 for row in rows)
+            return _has_position(connection)
+
+    def record_heartbeat(
+        self, now_ms: int, *, last_candle_ms: int | None = None, retry_until_ms: int | None = None,
+    ) -> None:
+        """Keep the last valid source candle across failed reads and intentional retries."""
+        with closing(self._connect()) as connection, connection:
+            connection.execute(
+                """
+                INSERT INTO forward_health (id, first_heartbeat_ms, heartbeat_ms, last_candle_ms, retry_until_ms)
+                VALUES (1, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    heartbeat_ms = excluded.heartbeat_ms,
+                    last_candle_ms = NULLIF(MAX(COALESCE(forward_health.last_candle_ms, 0),
+                                              COALESCE(excluded.last_candle_ms, 0)), 0),
+                    retry_until_ms = excluded.retry_until_ms
+                WHERE excluded.heartbeat_ms >= forward_health.heartbeat_ms
+                """,
+                (now_ms, now_ms, last_candle_ms, retry_until_ms),
+            )
+
+    def health(self) -> dict | None:
+        if not self.path.is_file():
+            return None
+        with closing(self._connect(read_only=True)) as connection:
+            connection.execute("BEGIN")
+            run = connection.execute("SELECT config_json, last_observed_ms FROM forward_run WHERE id = 1").fetchone()
+            if run is None:
+                return None
+            config = _read_configuration(run["config_json"])
+            return _health_report(
+                connection, now_ms=time.time_ns() // 1_000_000, ends_ms=config.ends_ms,
+                quote_ms=run["last_observed_ms"], has_position=_has_position(connection),
+            )
 
     def last_signal_ms(self) -> int | None:
         with closing(self._connect(read_only=True)) as connection:
@@ -488,7 +545,12 @@ class ForwardStore:
                 """
             )]
             decisions, filtered_outcomes = _buy_report(connection)
-        status = "ended" if time.time_ns() // 1_000_000 >= config.ends_ms else (
+            now_ms = time.time_ns() // 1_000_000
+            health = _health_report(
+                connection, now_ms=now_ms, ends_ms=config.ends_ms, quote_ms=run["last_observed_ms"],
+                has_position=any(Decimal(arm["btc"]) > 0 for arm in arms.values()),
+            )
+        status = "ended" if now_ms >= config.ends_ms else (
             "running" if run["last_observed_ms"] is not None else "waiting"
         )
         return {
@@ -499,4 +561,5 @@ class ForwardStore:
             "last_bid": run["last_bid"], "last_ask": run["last_ask"], "order_limit_usdt": str(config.order_limit),
             "arms": arms, "recent_fills": fills,
             "recent_buy_decisions": decisions, "filtered_outcomes": filtered_outcomes,
+            "health": health,
         }

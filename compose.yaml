@@ -145,6 +145,17 @@ services:
       - research-data:/app/research
     command: ["python", "-m", "bot.forward_worker"]
 
+  forward-alerts:
+    <<: *python-service
+    profiles: [research]
+    environment:
+      RESEARCH_DIR: /app/research
+      TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
+      TELEGRAM_CHAT_ID: "${TELEGRAM_CHAT_ID:-}"
+    volumes:
+      - research-data:/app/research
+    command: ["python", "-m", "bot.forward_alerts"]
+
   nginx:
     image: nginx:stable-alpine
     restart: unless-stopped

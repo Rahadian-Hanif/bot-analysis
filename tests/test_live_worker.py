@@ -65,6 +65,23 @@ class LiveWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(candidate)
         self.assertIn("jumlah pembelian harian", message)
 
+    def test_sell_uses_net_btc_and_leaves_unsellable_remainder_in_position(self):
+        state = replace(self.store.snapshot(), quantity=Decimal("0.00015935"), entry_cost=Decimal("7.5988864"))
+        market = replace(self.market, bid=Decimal("47489.50"), ask=Decimal("47489.51"), free_base=Decimal("0.00015937"))
+        sale, _ = propose_order(state, "SELL", market, self.settings)
+        self.assertEqual(sale.quantity, Decimal("0.00015"))
+
+        short_balance = replace(market, free_base=Decimal("0.00015934"))
+        blocked, reason = propose_order(state, "SELL", short_balance, self.settings)
+        self.assertIsNone(blocked)
+        self.assertIn("Saldo BTC tersedia lebih kecil", reason)
+
+        dust = state.quantity - sale.quantity
+        remainder = replace(state, quantity=dust, entry_cost=state.entry_cost * dust / state.quantity)
+        next_sale, reason = propose_order(remainder, "SELL", market, self.settings)
+        self.assertIsNone(next_sale)
+        self.assertIn("ukuran minimum", reason)
+
     async def test_restart_reconciles_unknown_order_without_resubmission(self):
         skipped = LiveDecision(self.close, "BUY", "SKIP", "Data pasar belum tersedia.")
         self.store.record_decision(skipped)

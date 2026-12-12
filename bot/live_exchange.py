@@ -380,7 +380,7 @@ async def submit_order(
 
 
 def _fees(report: OrderReport, details: dict, trades: dict) -> OrderReport:
-    """Use confirmed fills and tax. An unresolved fee keeps the order pending."""
+    """Use confirmed fills, tax, and exchange fees before settling the order."""
     rows = trades.get("list")
     if not isinstance(rows, list) or not rows or str(trades.get("rebateStatus", 10)) != "10":
         return report
@@ -414,6 +414,26 @@ def _fees(report: OrderReport, details: dict, trades: dict) -> OrderReport:
                 commissions[asset] += tax
         elif any(_amount(row.get("taxAmount")) for row in rows):
             return report
+        cfx_fee = _amount(details.get("cfxFee", 0))
+        fill_cfx_fees = [
+            (_amount(row["cfxFee"]), row.get("cfxFeeAsset")) for row in rows if "cfxFee" in row
+        ]
+        reported_cfx = sum((fee for fee, _ in fill_cfx_fees), _ZERO)
+        if reported_cfx > cfx_fee or (len(fill_cfx_fees) == len(rows) and reported_cfx != cfx_fee):
+            return report
+        if cfx_fee:
+            asset = details.get("cfxFeeAsset")
+            if "cfxFeeAsset" not in details:
+                # Tokocrypto deducts the exchange fee from proceeds. Its spot detail response
+                # can omit the currency, so confirm the received asset against the tax currency.
+                asset = {"0": "BTC", "1": "USDT"}.get(str(details.get("side")))
+                if asset is None or asset != details.get("taxFeeAsset"):
+                    return report
+            if asset not in ("BTC", "USDT"):
+                return report
+            if any(fee and currency not in (None, asset) for fee, currency in fill_cfx_fees):
+                return report
+            commissions[asset] += cfx_fee
     except VenueError:
         return report
     return replace(report, commission_base=commissions["BTC"], commission_quote=commissions["USDT"], fees_complete=True)

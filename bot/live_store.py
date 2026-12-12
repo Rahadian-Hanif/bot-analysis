@@ -58,6 +58,17 @@ CREATE TABLE IF NOT EXISTS live_order_recovery (
 )
 """
 
+_BUY_FEE_CORRECTION_SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_buy_fee_corrections (
+    client_id TEXT PRIMARY KEY REFERENCES live_orders(client_id),
+    reconciled_ms INTEGER NOT NULL,
+    previous_commission_base TEXT NOT NULL,
+    previous_commission_quote TEXT NOT NULL,
+    commission_base TEXT NOT NULL,
+    commission_quote TEXT NOT NULL
+)
+"""
+
 _SELECT_ORDER = """
 SELECT orders.*, recovery.submission_http_status, recovery.submission_exchange_code,
        recovery.first_missing_ms, recovery.closed_without_record_ms
@@ -263,6 +274,7 @@ class LiveStore:
             connection.execute(_STATE_SCHEMA)
             connection.execute(_ORDER_SCHEMA)
             connection.execute(_RECOVERY_SCHEMA)
+            connection.execute(_BUY_FEE_CORRECTION_SCHEMA)
             connection.execute(_DECISION_SCHEMA)
             connection.execute(_RISK_SCHEMA)
             connection.execute(
@@ -570,6 +582,85 @@ class LiveStore:
                 "UPDATE live_state SET quantity = ?, entry_cost = ?, realized_pnl = ? WHERE id = 1",
                 (str(quantity), str(entry_cost), str(pnl)),
             )
+
+    def reconcile_filled_buy_fees(
+        self,
+        client_id: str,
+        *,
+        order_id: str,
+        executed_qty: Decimal,
+        executed_quote: Decimal,
+        previous_commission_base: Decimal,
+        previous_commission_quote: Decimal,
+        commission_base: Decimal,
+        commission_quote: Decimal,
+        expected_position: tuple[Decimal, Decimal, Decimal],
+        reconciled_ms: int,
+    ) -> bool:
+        """Apply confirmed additional fees on the latest filled buy once, preserving the original amounts."""
+        previous = (previous_commission_base, previous_commission_quote)
+        corrected = (commission_base, commission_quote)
+        if (
+            any(not amount.is_finite() or amount < _ZERO for amount in (*previous, *corrected))
+            or not executed_qty.is_finite() or not executed_quote.is_finite()
+            or commission_base >= executed_qty or executed_quote <= _ZERO
+            or commission_base < previous_commission_base or commission_quote < previous_commission_quote
+            or corrected == previous or not order_id
+        ):
+            raise ValueError("Fee reconciliation requires a positive fill and confirmed additional fees")
+
+        with self._write() as connection:
+            order = _get_order(connection, client_id)
+            if (order.side, order.status, order.order_id, order.executed_qty, order.executed_quote) != (
+                "BUY", "filled", order_id, executed_qty, executed_quote,
+            ) or type(reconciled_ms) is not int or reconciled_ms < order.created_ms:
+                raise ValueError("The confirmed fill does not match the settled BUY order")
+
+            recorded_fees = (order.commission_base, order.commission_quote)
+            audit = connection.execute(
+                """
+                SELECT previous_commission_base, previous_commission_quote, commission_base, commission_quote
+                FROM live_buy_fee_corrections WHERE client_id = ?
+                """,
+                (client_id,),
+            ).fetchone()
+            if audit is not None:
+                if tuple(map(Decimal, audit)) == (*previous, *corrected) and recorded_fees == corrected:
+                    return False
+                raise ValueError("The requested fees conflict with the reconciled BUY order")
+            if recorded_fees != previous or connection.execute(
+                "SELECT 1 FROM live_orders WHERE status = 'pending' OR candle_close > ? LIMIT 1",
+                (order.candle_close,),
+            ).fetchone():
+                raise ValueError("The recorded fees or latest order changed before reconciliation")
+
+            state = _read_state(connection)
+            if (
+                (state.quantity, state.entry_cost, state.realized_pnl) != expected_position
+                or state.quantity < executed_qty - previous_commission_base
+                or state.entry_cost < executed_quote + previous_commission_quote
+            ):
+                raise ValueError("The managed position changed before fee reconciliation")
+
+            quantity = state.quantity - (commission_base - previous_commission_base)
+            entry_cost = state.entry_cost + (commission_quote - previous_commission_quote)
+            connection.execute(
+                "UPDATE live_orders SET commission_base = ?, commission_quote = ? WHERE client_id = ?",
+                (str(commission_base), str(commission_quote), client_id),
+            )
+            connection.execute(
+                "UPDATE live_state SET quantity = ?, entry_cost = ? WHERE id = 1",
+                (str(quantity), str(entry_cost)),
+            )
+            connection.execute(
+                """
+                INSERT INTO live_buy_fee_corrections (client_id, reconciled_ms, previous_commission_base,
+                                                     previous_commission_quote, commission_base, commission_quote)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (client_id, reconciled_ms, *(str(amount) for amount in (*previous, *corrected))),
+            )
+            return True
 
     def orders_after(
         self, candle_close: int | None, *, initial_created_since: int, limit: int = 100

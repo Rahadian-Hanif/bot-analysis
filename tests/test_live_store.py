@@ -198,6 +198,69 @@ class LiveStoreTests(unittest.TestCase):
         self.assertIsNone(self.store.pending_order())
         self.assertEqual([order.status for order in self.store.recent_orders()], ["expired", "filled"])
 
+    def test_reconciled_buy_fees_update_position_once_and_preserve_the_old_fees(self):
+        self.store.set_settings(True, Decimal("8"), 100)
+        buy = self.claim(quantity="0.00016", price="47493.04")
+        self.settle(buy.client_id, order_id="935074420", qty="0.00016", quote="7.5988864", base="0.00000058")
+        amounts = {
+            "order_id": "935074420",
+            "executed_qty": Decimal("0.00016"),
+            "executed_quote": Decimal("7.5988864"),
+            "previous_commission_base": Decimal("0.00000058"),
+            "previous_commission_quote": Decimal("0"),
+            "commission_base": Decimal("0.00000065"),
+            "commission_quote": Decimal("0"),
+            "expected_position": (Decimal("0.00015942"), Decimal("7.5988864"), Decimal("0")),
+        }
+        self.assertTrue(self.store.reconcile_filled_buy_fees(buy.client_id, **amounts, reconciled_ms=250))
+        self.store = LiveStore(self.path)
+        self.store.initialize()
+        self.assertFalse(self.store.reconcile_filled_buy_fees(buy.client_id, **amounts, reconciled_ms=350))
+        state = self.store.snapshot()
+        self.assertEqual((state.quantity, state.entry_cost, state.realized_pnl), (
+            Decimal("0.00015935"), Decimal("7.5988864"), Decimal("0"),
+        ))
+        reconciled = self.store.recent_orders()[0]
+        self.assertEqual((reconciled.order_id, reconciled.status, reconciled.commission_base), (
+            "935074420", "filled", Decimal("0.00000065"),
+        ))
+        with closing(sqlite3.connect(self.path)) as connection:
+            correction = connection.execute(
+                "SELECT reconciled_ms, previous_commission_base, commission_base FROM live_buy_fee_corrections"
+            ).fetchone()
+        self.assertEqual((correction[0], Decimal(correction[1]), Decimal(correction[2])), (
+            250, Decimal("0.00000058"), Decimal("0.00000065"),
+        ))
+
+    def test_fee_reconciliation_rejects_inconsistent_receipts_and_new_reservations(self):
+        self.store.set_settings(True, Decimal("8"), 100)
+        buy = self.claim()
+        self.settle(buy.client_id, base="0.01", fee="0.04")
+        amounts = {
+            "order_id": "1",
+            "executed_qty": Decimal("0.25"),
+            "executed_quote": Decimal("5"),
+            "previous_commission_base": Decimal("0.01"),
+            "previous_commission_quote": Decimal("0.04"),
+            "commission_base": Decimal("0.02"),
+            "commission_quote": Decimal("0.05"),
+            "expected_position": (Decimal("0.24"), Decimal("5.04"), Decimal("0")),
+            "reconciled_ms": 250,
+        }
+        with self.assertRaisesRegex(ValueError, "confirmed fill"):
+            self.store.reconcile_filled_buy_fees(buy.client_id, **{**amounts, "order_id": "2"})
+        with self.assertRaisesRegex(ValueError, "position changed"):
+            self.store.reconcile_filled_buy_fees(buy.client_id, **{
+                **amounts, "expected_position": (Decimal("0.25"), Decimal("5.04"), Decimal("0")),
+            })
+        sell = self.claim(102, side="SELL", quantity="0.10", price="50")
+        with self.assertRaisesRegex(ValueError, "latest order changed"):
+            self.store.reconcile_filled_buy_fees(buy.client_id, **amounts)
+        self.assertEqual(self.store.pending_order(), sell)
+        state = self.store.snapshot()
+        self.assertEqual((state.quantity, state.entry_cost, state.realized_pnl), amounts["expected_position"])
+        self.assertEqual(self.store.recent_orders()[1].commission_base, Decimal("0.01"))
+
     def test_oversell_and_wrong_exchange_id_keep_reservation_unresolved(self):
         self.store.set_settings(True, Decimal("8"), 100)
         buy = self.claim()

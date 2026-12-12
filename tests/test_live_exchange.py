@@ -87,6 +87,53 @@ class LiveExchangeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.commission_base, Decimal("0.00000018"))
         self.assertEqual(result.commission_quote, Decimal("0.015"))
 
+    async def test_order_lookup_counts_exchange_fee_in_received_asset(self):
+        for side, asset, commission, tax, cfx_fee, expected_fee in (
+            (0, "BTC", "0.00000024", "0.00000034", "0.00000007", "0.00000065"),
+            ("1", "USDT", "0.0114", "0.01596", "0.0033744", "0.0307344"),
+        ):
+            with self.subTest(side=side):
+                def handle(request):
+                    self.assertEqual(request.method, "GET")
+                    if request.url.path.endswith("/time"):
+                        return _time_response()
+                    if request.url.path.endswith("/detail"):
+                        return _response(_order(side=side, taxFee=tax, taxFeeAsset=asset, cfxFee=cfx_fee))
+                    self.assertTrue(request.url.path.endswith("/trades"))
+                    return _response({"list": [_trade(
+                        commission=commission, commissionAsset=asset, taxAmount=tax, cfxFee=cfx_fee, cfxFeeAsset=None,
+                    )]})
+
+                async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+                    result = await find_order(client, CREDENTIALS, client_id=CLIENT_ID, created_ms=TIMESTAMP, order_id="55")
+                self.assertTrue(result.fees_complete)
+                self.assertEqual(result.commission_base, Decimal(expected_fee) if asset == "BTC" else 0)
+                self.assertEqual(result.commission_quote, Decimal(expected_fee) if asset == "USDT" else 0)
+
+    async def test_order_lookup_requires_a_verified_exchange_fee_currency(self):
+        for details, fill_fee, resolved in (
+            ({"cfxFeeAsset": "USDT"}, {}, True),
+            ({"side": 0, "taxFeeAsset": "USDT"}, {}, False),
+            ({"taxFeeAsset": "BTC"}, {}, False),
+            ({"side": 0, "taxFeeAsset": "BTC", "cfxFeeAsset": "BNB"}, {}, False),
+            ({"side": 0, "taxFeeAsset": "BTC", "cfxFeeAsset": None}, {}, False),
+            ({"side": 0, "taxFeeAsset": "BTC", "cfxFee": "NaN"}, {}, False),
+            ({"cfxFeeAsset": "USDT"}, {"cfxFee": "0.0009"}, False),
+            ({"cfxFeeAsset": "USDT"}, {"cfxFee": "0.001", "cfxFeeAsset": "BTC"}, False),
+        ):
+            with self.subTest(details=details, fill_fee=fill_fee):
+                def handle(request):
+                    if request.url.path.endswith("/time"):
+                        return _time_response()
+                    if request.url.path.endswith("/detail"):
+                        return _response(_order(**({"taxFee": "0", "cfxFee": "0.001"} | details)))
+                    return _response({"list": [_trade(**fill_fee)]})
+
+                async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+                    result = await find_order(client, CREDENTIALS, client_id=CLIENT_ID, created_ms=TIMESTAMP, order_id="55")
+                self.assertEqual(result.fees_complete, resolved)
+                self.assertEqual(result.commission_quote, Decimal("0.001") if resolved else 0)
+
     async def test_unknown_post_outcome_does_not_retry_or_follow_redirect(self):
         for status in (307, 504):
             with self.subTest(status=status):

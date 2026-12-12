@@ -14,7 +14,7 @@
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
   <script src="/static/live.js?v=5" defer></script>
-  <script src="/static/live_report.js?v=1" defer></script>
+  <script src="/static/live_report.js?v=2" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Ke konten utama</a>
@@ -438,6 +438,7 @@
           <button class="button" id="live-report-refresh" type="button" aria-controls="live-report-decisions live-report-evaluation">Segarkan laporan</button>
         </div>
         <p id="live-report-decisions-status" class="subtle live-report-note" role="status" hidden></p>
+        <p id="live-report-cost-policy" class="subtle live-report-note" hidden></p>
         <div class="table-scroll" tabindex="0" role="region" aria-label="Riwayat keputusan live">
           <table>
             <thead><tr><th scope="col">Candle (WIB)</th><th scope="col">Sinyal</th><th scope="col">Keputusan</th><th scope="col">Alasan</th></tr></thead>

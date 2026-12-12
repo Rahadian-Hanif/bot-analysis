@@ -59,6 +59,8 @@ class Settings:
     fast_ma: int
     slow_ma: int
     intrabar_stop_mode: str = "shadow"
+    live_fee_rate: Decimal = Decimal("0.004044")
+    live_max_entry_rise_bps: Decimal = Decimal("120")
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -82,6 +84,9 @@ class Settings:
         intrabar_stop_mode = os.getenv("LIVE_INTRABAR_STOP_MODE", "shadow").strip()
         if intrabar_stop_mode not in {"shadow", "active"}:
             raise ValueError("LIVE_INTRABAR_STOP_MODE must be shadow or active")
+        live_fee_rate = decimal_setting("LIVE_FEE_BPS", "40.44", allow_zero=True) / 10_000
+        if live_fee_rate >= 1:
+            raise ValueError("LIVE_FEE_BPS must be below 10000")
 
         return cls(
             symbol=symbol,
@@ -97,4 +102,6 @@ class Settings:
             fast_ma=fast_ma,
             slow_ma=slow_ma,
             intrabar_stop_mode=intrabar_stop_mode,
+            live_fee_rate=live_fee_rate,
+            live_max_entry_rise_bps=decimal_setting("LIVE_MAX_ENTRY_RISE_BPS", "120"),
         )

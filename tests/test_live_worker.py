@@ -11,7 +11,7 @@ import httpx
 from bot.config import Settings
 from bot.live_exchange import Credentials, MarketSnapshot, OrderReport, VenueError
 from bot.live_store import LiveDecision, LiveStore
-from bot.live_worker import LiveWorker, now_ms, propose_order
+from bot.live_worker import ENTRY_COST_LIMIT, LiveWorker, now_ms, propose_order
 
 
 ZERO = Decimal(0)
@@ -52,6 +52,45 @@ class LiveWorkerTests(unittest.IsolatedAsyncioTestCase):
         candidate, message = propose_order(self.store.snapshot(), "BUY", wider_spread, self.settings)
         self.assertIsNone(candidate)
         self.assertIn("stop loss", message)
+
+    async def test_wide_execution_cost_skips_an_otherwise_valid_buy(self):
+        market = replace(self.market, bid=Decimal("49750"))
+        candidate, _ = propose_order(self.store.snapshot(), "BUY", market, self.settings)
+        self.assertIsNotNone(candidate)
+        with (
+            patch("bot.live_worker.Credentials.from_env", return_value=Credentials("fake", "fake")),
+            patch("bot.live_worker.read_status", return_value=self.source),
+            patch("bot.live_worker.read_market", return_value=market),
+            patch("bot.live_worker.submit_order") as send,
+        ):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: self.fail("Unexpected HTTP"))) as client:
+                await LiveWorker(self.store, self.settings).tick(client)
+
+        send.assert_not_awaited()
+        self.assertEqual(self.store.recent_orders(), [])
+        decision = self.store.recent_decisions()[0]
+        self.assertEqual((decision.signal, decision.action, decision.reason), ("BUY", "SKIP", ENTRY_COST_LIMIT))
+        self.assertGreater(decision.entry_cost.required_rise_bps, Decimal("120"))
+        self.assertEqual(decision.entry_cost.fee_bps, Decimal("40.44"))
+        self.assertGreater(decision.entry_cost.break_even_bid, market.ask)
+
+    async def test_cost_limit_does_not_block_default_sell_path(self):
+        market = self._managed_position()
+        decision = {"candle_close": self.close + 1, "signal": "SELL"}
+        settings = replace(self.settings, live_max_entry_rise_bps=Decimal("1"))
+        receipt = OrderReport("99", "filled", Decimal("0.00029"), Decimal("6.96"), fees_complete=True)
+        with (
+            patch("bot.live_worker.Credentials.from_env", return_value=Credentials("fake", "fake")),
+            patch("bot.live_worker.read_status", return_value={**self.source, "latest_decision": decision}),
+            patch("bot.live_worker.read_market", return_value=market),
+            patch("bot.live_worker.submit_order", return_value=receipt) as send,
+        ):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: self.fail("Unexpected HTTP"))) as client:
+                await LiveWorker(self.store, settings).tick(client)
+
+        send.assert_awaited_once()
+        self.assertEqual(send.await_args.kwargs["side"], "SELL")
+        self.assertIsNone(self.store.recent_decisions()[0].entry_cost)
 
     def test_projected_entry_uses_configured_daily_loss(self):
         self.store.set_settings(True, Decimal("8"), now_ms(), max_daily_loss=Decimal("0.1"))
@@ -206,6 +245,7 @@ class LiveWorkerTests(unittest.IsolatedAsyncioTestCase):
                 decision = self.store.recent_decisions()[0]
                 self.assertEqual(decision.action, "BUY")
                 self.assertIn("lolos", decision.reason)
+                self.assertTrue(decision.entry_cost.within_limit)
                 await LiveWorker(self.store, self.settings).tick(client)
                 self.assertEqual(self.store.pending_order().client_id, order.client_id)
                 self.store.set_settings(False, Decimal("8"), now_ms())

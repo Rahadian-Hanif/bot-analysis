@@ -16,6 +16,8 @@ x-python-service: &python-service
     STOP_LOSS_PCT: "${STOP_LOSS_PCT:-3}"
     FEE_BPS: "${FEE_BPS:-20}"
     SLIPPAGE_BPS: "${SLIPPAGE_BPS:-10}"
+    LIVE_FEE_BPS: "${LIVE_FEE_BPS:-40.44}"
+    LIVE_MAX_ENTRY_RISE_BPS: "${LIVE_MAX_ENTRY_RISE_BPS:-120}"
   volumes:
     - bot-data:/app/data
   logging: &local-logging

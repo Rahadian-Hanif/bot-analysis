@@ -321,8 +321,22 @@ def live_trading_status() -> dict:
 def live_trading_decisions(limit: int = Query(default=20, ge=1, le=100)) -> dict:
     try:
         store = LiveStore(live_database_path())
-        return {"decisions": [asdict(decision) for decision in store.recent_decisions(limit)]}
-    except sqlite3.Error:
+        settings = Settings.from_env()
+        decisions = []
+        for decision in store.recent_decisions(limit):
+            values = asdict(decision)
+            if values["entry_cost"] is not None:
+                values["entry_cost"] = {key: format(value, "f") for key, value in values["entry_cost"].items()}
+            decisions.append(values)
+        return {
+            "decisions": decisions,
+            "cost_policy": {
+                "fee_bps": format(settings.live_fee_rate * 10_000, "f"),
+                "slippage_bps": format(settings.slippage * 10_000, "f"),
+                "max_rise_bps": format(settings.live_max_entry_rise_bps, "f"),
+            },
+        }
+    except (sqlite3.Error, ValueError, ArithmeticError):
         raise HTTPException(503, "Catatan keputusan live sementara tidak tersedia.") from None
 
 

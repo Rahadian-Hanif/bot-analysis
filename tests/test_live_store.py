@@ -8,7 +8,10 @@ from decimal import Decimal
 from pathlib import Path
 from threading import Barrier
 
-from bot.live_store import _ORDER_SCHEMA, _STATE_SCHEMA, LiveSettingsConflict, LiveStopState, LiveStore
+from bot.live_entry_cost import estimate_entry_cost
+from bot.live_store import (
+    _DECISION_SCHEMA, _ORDER_SCHEMA, _STATE_SCHEMA, LiveDecision, LiveSettingsConflict, LiveStopState, LiveStore,
+)
 
 
 class LiveStoreTests(unittest.TestCase):
@@ -100,6 +103,47 @@ class LiveStoreTests(unittest.TestCase):
         self.assertIsNone(state.max_daily_buy_orders)
         self.assertEqual(store.daily_buy_orders(200), 1)
         self.assertEqual(store.recent_orders()[0].client_id, "aris-live-btc-100")
+
+    def test_entry_cost_migration_keeps_an_existing_decision(self):
+        path = self.path.parent / "before-entry-cost.db"
+        with closing(sqlite3.connect(path)) as connection, connection:
+            connection.execute(_DECISION_SCHEMA)
+            connection.execute("INSERT INTO live_decisions VALUES (101, 'BUY', 'SKIP', 'saldo')")
+        store = LiveStore(path)
+        store.initialize()
+        self.assertEqual(store.recent_decisions(), [LiveDecision(101, "BUY", "SKIP", "saldo")])
+
+    def test_entry_cost_follows_the_mutable_buy_decision_and_locks_with_its_order(self):
+        first = self.entry_cost("19.80")
+        second = self.entry_cost("19.99")
+        self.store.record_decision(LiveDecision(101, "BUY", "SKIP", "biaya", first))
+        self.store.record_decision(LiveDecision(101, "BUY", "SKIP", "biaya", second))
+        self.store = LiveStore(self.path)
+        self.store.initialize()
+        self.store.record_decision(LiveDecision(101, "BUY", "SKIP", "harga tertunda"))
+        self.assertEqual(self.store.recent_decisions(), [LiveDecision(101, "BUY", "SKIP", "harga tertunda", second)])
+
+        state = self.store.set_settings(True, Decimal("8"), 100)
+        decision = LiveDecision(101, "BUY", "BUY", "lolos", second)
+        order = self.store.claim_order(
+            side="BUY", candle_close=101, price=second.ask, quantity=Decimal("0.25"),
+            expected_revision=state.revision, created_ms=200, decision=decision,
+        )
+        self.assertIsNotNone(order)
+        self.store.record_decision(LiveDecision(101, "BUY", "SKIP", "biaya", first))
+        self.assertEqual(self.store.recent_decisions(), [decision])
+
+    def test_entry_cost_is_not_carried_to_a_different_signal(self):
+        self.store.record_decision(LiveDecision(101, "BUY", "SKIP", "biaya", self.entry_cost("19.80")))
+        decision = LiveDecision(101, "SELL", "SKIP", "posisi belum memenuhi minimum")
+        self.store.record_decision(decision)
+        self.assertEqual(self.store.recent_decisions(), [decision])
+
+    def entry_cost(self, bid):
+        return estimate_entry_cost(
+            bid=Decimal(bid), ask=Decimal("20"), fee_rate=Decimal("0.004044"), slippage=Decimal("0.001"),
+            max_rise_bps=Decimal("120"),
+        )
 
     def test_concurrent_claim_has_one_winner_and_unknown_order_survives_restart(self):
         self.store.set_settings(True, Decimal("8"), 100)

@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from .config import Settings, database_path, is_recent
+from .live_entry_cost import estimate_entry_cost
 from .live_exchange import (
     Credentials, MarketSnapshot, OrderNotSent, OrderRejected, OrderReport, VenueError,
     find_order, probe_unknown_submission, read_market, submit_order,
@@ -31,6 +32,7 @@ ORDER_SUBMISSION_WINDOW_MS = 60 * 1000
 STALE_QUOTE = "Harga Tokocrypto sudah kedaluwarsa. Menunggu data baru."
 BALANCE_MISMATCH = "Saldo BTC tersedia lebih kecil dari posisi bot. Periksa transaksi atau order lain di akun."
 SPOT_UNAVAILABLE = "Akun Tokocrypto sedang tidak mengizinkan perdagangan spot."
+ENTRY_COST_LIMIT = "Perkiraan kenaikan bid untuk impas melampaui batas biaya BUY."
 
 
 def now_ms() -> int:
@@ -365,11 +367,25 @@ class LiveWorker:
             current = self.store.snapshot()
         if current.revision != state.revision or not is_recent(close, self.settings.interval):
             return
+        if not _valid_quote(market):
+            self.store.record_decision(LiveDecision(close, signal, "SKIP", STALE_QUOTE))
+            self.activity("error", STALE_QUOTE)
+            return
 
         buy_orders = self.store.daily_buy_orders(checked_at) if current.max_daily_buy_orders is not None else 0
         candidate, reason = propose_order(current, signal, market, self.settings, daily_buy_orders=buy_orders)
+        entry_cost = None
+        if signal == "BUY" and (candidate is None or candidate.side == "BUY"):
+            entry_cost = estimate_entry_cost(
+                bid=market.bid, ask=market.ask, fee_rate=self.settings.live_fee_rate,
+                slippage=self.settings.slippage, max_rise_bps=self.settings.live_max_entry_rise_bps,
+            )
+            if candidate is not None and not entry_cost.within_limit:
+                candidate, reason = None, ENTRY_COST_LIMIT
         if candidate is None:
-            self.store.record_decision(LiveDecision(close, signal, "HOLD" if signal == "HOLD" else "SKIP", reason))
+            self.store.record_decision(LiveDecision(
+                close, signal, "HOLD" if signal == "HOLD" else "SKIP", reason, entry_cost=entry_cost,
+            ))
             self.last_checked = (close, current.revision)
             self.activity("waiting", reason)
             return
@@ -379,7 +395,7 @@ class LiveWorker:
         order = self.store.claim_order(
             side=candidate.side, candle_close=close, price=candidate.price, quantity=candidate.quantity,
             expected_revision=current.revision, created_ms=created_at, expected_position=position,
-            decision=LiveDecision(close, signal, candidate.side, reason),
+            decision=LiveDecision(close, signal, candidate.side, reason, entry_cost=entry_cost),
         )
         self.last_checked = (close, current.revision)
         if order is not None:

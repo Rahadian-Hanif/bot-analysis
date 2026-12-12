@@ -88,6 +88,8 @@ Ubah **Batas rugi harian** dan **Maksimum pembelian harian** dari tab yang sama.
 
 Stop-loss intrakandle mengecek harga bid pada setiap siklus worker live selama ada posisi BTC. `LIVE_INTRABAR_STOP_MODE=shadow` mencatat pemicu di dashboard dan Telegram. `active` mengizinkan SELL limit IOC dari pemicu itu. Bot memeriksa umur respons harga, saldo spot, ukuran minimum, dan order tertunda sebelum mengirim. Setelah percobaan SELL intrakandle, bot menunggu minimal 60 detik dan merekonsiliasi hasilnya sebelum menghitung ulang kuantitas. [Aturan order Tokocrypto](https://www.tokocrypto.com/apidocs/#new-order-signed)
 
+Sebelum BUY otomatis, bot menghitung bid yang diperlukan untuk impas dari bid dan ask terbaru, komisi, pajak, ICEx, serta cadangan `SLIPPAGE_BPS` di setiap sisi. Default `LIVE_FEE_BPS=40.44` per sisi mengikuti tarif BTC/USDT dan `LIVE_MAX_ENTRY_RISE_BPS=120` membatasi jarak dari bid saat ini ke titik impas menjadi 1,20%. BUY dilewati saat jaraknya lebih besar. Riwayat keputusan live menampilkan alasan, angka perkiraan, dan batas yang berlaku pada candle tersebut. [Biaya transaksi Tokocrypto](https://support.tokocrypto.com/hc/id/articles/360004044591-Informasi-Biaya-Transaksi-di-Tokocrypto)
+
 Tab **Evaluasi Strategi** mengukur perubahan harga sesuai arah sinyal BUY atau SELL setelah 1, 3, dan 6 candle berturut-turut, termasuk sinyal yang dilewati bot. Angka tersebut menunjukkan pergerakan harga sebelum biaya. Unduh hingga 50 baris sinyal terbaru melalui **Unduh CSV** untuk ditinjau terpisah.
 
 ### Backtest historis

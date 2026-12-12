@@ -7,6 +7,8 @@ from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from .live_entry_cost import LiveEntryCost
+
 
 _STATE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS live_state (
@@ -116,6 +118,20 @@ CREATE TABLE IF NOT EXISTS live_decisions (
 )
 """
 
+_ENTRY_COST_SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_decision_entry_cost (
+    candle_close INTEGER PRIMARY KEY REFERENCES live_decisions(candle_close),
+    bid TEXT NOT NULL,
+    ask TEXT NOT NULL,
+    fee_bps TEXT NOT NULL,
+    slippage_bps TEXT NOT NULL,
+    spread_bps TEXT NOT NULL,
+    break_even_bid TEXT NOT NULL,
+    required_rise_bps TEXT NOT NULL,
+    max_rise_bps TEXT NOT NULL
+)
+"""
+
 _RISK_SCHEMA = """
 CREATE TABLE IF NOT EXISTS live_risk_settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -126,6 +142,9 @@ CREATE TABLE IF NOT EXISTS live_risk_settings (
 
 _STATE_AMOUNT_FIELDS = ("order_limit", "quantity", "entry_cost", "realized_pnl", "day_start_equity", "max_daily_loss")
 _FILL_AMOUNT_FIELDS = ("executed_qty", "executed_quote", "commission_base", "commission_quote")
+_ENTRY_COST_FIELDS = (
+    "bid", "ask", "fee_bps", "slippage_bps", "spread_bps", "break_even_bid", "required_rise_bps", "max_rise_bps",
+)
 _TERMINAL = {"filled", "canceled", "rejected", "expired"}
 _STOP_ORDER_COOLDOWN_MS = 60_000
 _ZERO = Decimal("0")
@@ -207,6 +226,7 @@ class LiveDecision:
     signal: str
     action: str
     reason: str
+    entry_cost: LiveEntryCost | None = None
 
 
 def live_database_path() -> str:
@@ -274,17 +294,45 @@ def _get_order(connection: sqlite3.Connection, client_id: str) -> LiveOrder:
 
 
 def _save_decision(connection: sqlite3.Connection, decision: LiveDecision) -> None:
-    connection.execute(
+    cost = decision.entry_cost
+    if cost is not None and (decision.signal != "BUY" or decision.action not in {"BUY", "SKIP"}):
+        raise ValueError("An entry cost estimate requires a BUY signal and a BUY or SKIP decision")
+    written = connection.execute(
         """
         INSERT INTO live_decisions (candle_close, signal, action, reason) VALUES (?, ?, ?, ?)
         ON CONFLICT(candle_close) DO UPDATE SET signal = excluded.signal, action = excluded.action,
                                                reason = excluded.reason
         WHERE live_decisions.action IN ('HOLD', 'SKIP')
-          AND (live_decisions.signal, live_decisions.action, live_decisions.reason)
-              != (excluded.signal, excluded.action, excluded.reason)
+          AND (? OR (live_decisions.signal, live_decisions.action, live_decisions.reason)
+              != (excluded.signal, excluded.action, excluded.reason))
         """,
-        (decision.candle_close, decision.signal, decision.action, decision.reason),
+        (decision.candle_close, decision.signal, decision.action, decision.reason, cost is not None),
     )
+    if not written.rowcount:
+        return
+    if cost is not None:
+        connection.execute(
+            """
+            INSERT INTO live_decision_entry_cost (
+                candle_close, bid, ask, fee_bps, slippage_bps, spread_bps, break_even_bid, required_rise_bps, max_rise_bps
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(candle_close) DO UPDATE SET bid = excluded.bid, ask = excluded.ask,
+                fee_bps = excluded.fee_bps, slippage_bps = excluded.slippage_bps, spread_bps = excluded.spread_bps,
+                break_even_bid = excluded.break_even_bid, required_rise_bps = excluded.required_rise_bps,
+                max_rise_bps = excluded.max_rise_bps
+            """,
+            (decision.candle_close, *(str(getattr(cost, field)) for field in _ENTRY_COST_FIELDS)),
+        )
+    elif (decision.signal, decision.action) != ("BUY", "SKIP"):
+        connection.execute("DELETE FROM live_decision_entry_cost WHERE candle_close = ?", (decision.candle_close,))
+
+
+def _read_decision(row: sqlite3.Row) -> LiveDecision:
+    values = dict(row)
+    costs = {field: values.pop(field) for field in _ENTRY_COST_FIELDS}
+    if costs["bid"] is not None:
+        values["entry_cost"] = LiveEntryCost(**{field: Decimal(value) for field, value in costs.items()})
+    return LiveDecision(**values)
 
 
 def _apply_fill(
@@ -338,6 +386,7 @@ class LiveStore:
             connection.execute(_STOP_EVENT_SCHEMA)
             connection.execute(_STOP_ORDER_SCHEMA)
             connection.execute(_DECISION_SCHEMA)
+            connection.execute(_ENTRY_COST_SCHEMA)
             connection.execute(_RISK_SCHEMA)
             connection.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS one_pending_order ON live_orders(status) WHERE status = 'pending'"
@@ -505,10 +554,15 @@ class LiveStore:
     def recent_decisions(self, limit: int = 20) -> list[LiveDecision]:
         with closing(self._connect(read_only=True)) as connection:
             rows = connection.execute(
-                "SELECT candle_close, signal, action, reason FROM live_decisions ORDER BY candle_close DESC LIMIT ?",
+                """
+                SELECT decisions.*, costs.bid, costs.ask, costs.fee_bps, costs.slippage_bps, costs.spread_bps,
+                       costs.break_even_bid, costs.required_rise_bps, costs.max_rise_bps
+                FROM live_decisions AS decisions LEFT JOIN live_decision_entry_cost AS costs USING(candle_close)
+                ORDER BY decisions.candle_close DESC LIMIT ?
+                """,
                 (limit,),
             )
-            return [LiveDecision(**dict(row)) for row in rows]
+            return [_read_decision(row) for row in rows]
 
     def claim_order(
         self,

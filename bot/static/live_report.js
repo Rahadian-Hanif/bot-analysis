@@ -16,6 +16,8 @@
     minute: "2-digit",
   });
   const count = new Intl.NumberFormat("id-ID");
+  const price = new Intl.NumberFormat("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const percent = new Intl.NumberFormat("id-ID", { style: "percent", maximumFractionDigits: 4 });
   const actions = { BUY: "Beli", SELL: "Jual", HOLD: "Tahan", SKIP: "Lewati" };
   let request;
   let timer;
@@ -37,6 +39,10 @@
   function pnl(value) {
     const amount = decimal(value, true);
     return amount === "—" ? amount : `${amount} USDT`;
+  }
+
+  function rate(bps) {
+    return typeof bps === "string" && Number.isFinite(Number(bps)) ? percent.format(Number(bps) / 10_000) : "—";
   }
 
   function addCell(row, value, className = "") {
@@ -68,7 +74,13 @@
     status.hidden = !message;
   }
 
-  function renderDecisions({ decisions }) {
+  function renderDecisions({ decisions, cost_policy: policy }) {
+    const policyNote = node("cost-policy");
+    policyNote.hidden = !policy;
+    if (policy) {
+      policyNote.textContent = `BUY dilewati jika bid perlu naik lebih dari ${rate(policy.max_rise_bps)} untuk impas. `
+        + `Perkiraan memakai biaya ${rate(policy.fee_bps)} dan cadangan slippage ${rate(policy.slippage_bps)} per sisi, serta spread saat keputusan diambil.`;
+    }
     if (!decisions.length) {
       emptyTable("decisions", 4, "Belum ada keputusan live tercatat.");
       return;
@@ -79,7 +91,18 @@
       addCell(row, date(decision.candle_close));
       actionCell(row, decision.signal);
       actionCell(row, decision.action);
-      addCell(row, decision.reason, "reason-cell");
+      const reason = addCell(row, decision.reason, "reason-cell");
+      if (decision.entry_cost) {
+        const cost = decision.entry_cost;
+        const estimate = document.createElement("small");
+        estimate.className = "execution";
+        estimate.textContent = `Perkiraan bid impas ${price.format(Number(cost.break_even_bid))} USDT/BTC. `
+          + `Perlu naik ${rate(cost.required_rise_bps)} dari bid saat itu, batas ${rate(cost.max_rise_bps)}.`;
+        const breakdown = document.createElement("small");
+        breakdown.className = "execution";
+        breakdown.textContent = `Spread ${rate(cost.spread_bps)} · Biaya ${rate(cost.fee_bps)} per sisi · Slippage ${rate(cost.slippage_bps)} per sisi`;
+        reason.append(estimate, breakdown);
+      }
       rows.append(row);
     }
     node("decisions-body").replaceChildren(rows);

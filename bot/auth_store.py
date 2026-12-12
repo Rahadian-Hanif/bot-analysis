@@ -21,6 +21,13 @@ _TOKEN_FORMAT = re.compile(r"[A-Za-z0-9_-]{43}")
 _SCHEMA_LOCK = int.from_bytes(
     hashlib.sha256(b"bot_analysis_auth:init").digest()[:8], "big", signed=True
 )
+_SCHEMA_READY = """
+    SELECT pg_catalog.to_regclass('bot_analysis_auth.users') IS NOT NULL
+       AND pg_catalog.to_regclass('bot_analysis_auth.sessions') IS NOT NULL
+       AND pg_catalog.to_regclass('bot_analysis_auth.login_limits') IS NOT NULL
+       AND pg_catalog.to_regclass('bot_analysis_auth.sessions_expires_idx') IS NOT NULL
+       AND pg_catalog.to_regclass('bot_analysis_auth.login_limits_expires_idx') IS NOT NULL
+"""
 _SCHEMA = (
     "CREATE SCHEMA IF NOT EXISTS bot_analysis_auth",
     """
@@ -83,8 +90,10 @@ class AuthStore:
         username = admin_username.strip().casefold()
         with self._connect() as connection:
             connection.execute("SELECT pg_catalog.pg_advisory_xact_lock(%s::bigint)", (_SCHEMA_LOCK,))
-            for statement in _SCHEMA:
-                connection.execute(statement)
+            # Run DDL only for bootstrap or repair, so a provisioned runtime role needs no CREATE grants.
+            if not connection.execute(_SCHEMA_READY).fetchone()[0]:
+                for statement in _SCHEMA:
+                    connection.execute(statement)
             existing = connection.execute(
                 "SELECT 1 FROM bot_analysis_auth.users WHERE username = %s", (username,)
             ).fetchone()

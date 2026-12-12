@@ -32,6 +32,7 @@ Panel harga live mengikuti mini ticker Tokocrypto melalui WebSocket publik dari 
 ## Login dashboard
 
 - Akun, sesi, dan batas percobaan disimpan di PostgreSQL pada schema `bot_analysis_auth`. Aplikasi membuat schema dan tabel yang diperlukan saat API pertama kali aktif. Worker dan riwayat trading tetap memakai SQLite.
+- Setelah skema dan akun awal tersedia, gunakan role PostgreSQL khusus aplikasi dengan `CONNECT`, `USAGE` pada `bot_analysis_auth`, serta akses tabel untuk membaca pengguna dan mengelola sesi serta batas login. Jalankan inisialisasi awal atau perbaikan skema dengan role pemilik.
 - Akun awal bernama `admin`. Isi `AUTH_ADMIN_PASSWORD` dengan kata sandi unik minimal 15 karakter untuk pembuatan akun pertama. Aplikasi menyimpannya sebagai hash Argon2id. Setelah akun pernah dibuat, nilai bootstrap dapat dikosongkan. Mengubah nilai env ini tidak mengganti kata sandi yang sudah tercatat.
 - Lima percobaan salah dari satu sumber dalam satu menit memblokir login sumber tersebut selama 60 detik. Sesi berakhir setelah delapan jam atau saat logout.
 - Untuk PostgreSQL di host Docker, gunakan `DB_HOST=host.docker.internal`. Saat API dijalankan langsung di host database, gunakan `DB_HOST=localhost`. Untuk kata sandi yang memuat `$` atau `#`, pakai tanda kutip tunggal pada nilai di `.env`.
@@ -66,7 +67,7 @@ Monitor tetap mencatat kejadian saat konfigurasi Telegram kosong. Periksa aktivi
 
 ## Koneksi akun Tokocrypto
 
-Isi `TOKOCRYPTO_API_KEY` dan `TOKOCRYPTO_API_SECRET` di `.env` privat VPS dengan kredensial yang diberi izin membaca akun. Setelah API memuat konfigurasi baru, buka **Koneksi Akun** di dashboard dan pilih **Segarkan** untuk memeriksa koneksi serta melihat saldo spot tersedia dan terkunci. [API akun spot Tokocrypto](https://www.tokocrypto.com/apidocs/#account-information-signed)
+Isi `TOKOCRYPTO_READ_API_KEY` dan `TOKOCRYPTO_READ_API_SECRET` di `.env` privat VPS dengan key Tokocrypto khusus baca. Setelah API memuat konfigurasi baru, buka **Koneksi Akun** di dashboard dan pilih **Segarkan** untuk memeriksa koneksi serta melihat saldo spot tersedia dan terkunci. [API akun spot Tokocrypto](https://www.tokocrypto.com/apidocs/#account-information-signed)
 
 Saldo tersebut dibaca langsung dari Tokocrypto saat tab dibuka atau disegarkan. Riwayat dan saldo simulasi paper trading tetap memakai database SQLite.
 
@@ -76,7 +77,7 @@ Di tab yang sama, pilih **Simulasikan order** untuk memeriksa keputusan paper te
 
 Tab **Trading Live** menyimpan batas per pembelian dengan nilai awal **8 USDT**. Dana berasal dari saldo USDT spot yang tersedia. Worker menyisihkan cadangan biaya 1% di dalam batas tersebut dan memakai order limit IOC untuk membatasi harga. Bot menjual posisi BTC yang tercatat dari transaksi worker, memakai `STOP_LOSS_PCT` dan `MAX_DAILY_LOSS_QUOTE`, dan menghitung batas harian pada hari kalender WIB. [Biaya Tokocrypto](https://support.tokocrypto.com/hc/id/articles/360004044591-Informasi-Biaya-Transaksi-di-Tokocrypto) [Aturan order](https://www.tokocrypto.com/apidocs/#new-order-signed)
 
-Isi `TOKOCRYPTO_TRADE_API_KEY` dan `TOKOCRYPTO_TRADE_API_SECRET` berizin Spot Trading di `.env` privat VPS. Jika keduanya kosong, worker memakai kredensial `TOKOCRYPTO_API_KEY` dan `TOKOCRYPTO_API_SECRET`. Layanan `live` membaca sinyal candle dari worker paper dan menyimpan riwayat transaksi riil secara terpisah di volume `live-data`.
+Isi `TOKOCRYPTO_TRADE_API_KEY` dan `TOKOCRYPTO_TRADE_API_SECRET` berizin Spot Trading di `.env` privat VPS. Saat upgrade dari konfigurasi lama, pindahkan key trading lama ke variabel khusus ini sebelum menjalankan worker. Layanan `live` membaca sinyal candle dari worker paper dan menyimpan riwayat transaksi riil secara terpisah di volume `live-data`.
 
 Pilih **Aktifkan Live** untuk mulai menerima sinyal dari candle baru. **Jeda** menghentikan pengiriman order baru dan tetap memeriksa status order yang sudah tercatat. Worker mencadangkan satu order per candle di SQLite dengan ID desimal. Jika Tokocrypto menolak format ID secara eksplisit, dashboard menampilkan penolakan beserta kode respons. Jika respons belum pasti, worker memeriksa status dan biaya order tanpa mengirimkannya ulang. Posisi dan hasil bersih memperhitungkan komisi, pajak, serta ICEx dari order yang terkonfirmasi. [Status order dan transaksi](https://www.tokocrypto.com/apidocs/#query-order-signed) [Biaya transaksi Tokocrypto](https://support.tokocrypto.com/hc/id/articles/360004044591-Informasi-Biaya-Transaksi-di-Tokocrypto)
 
@@ -87,6 +88,8 @@ Tab **Trading Live** juga memuat catatan keputusan per candle dan evaluasi live 
 Ubah **Batas rugi harian** dan **Maksimum pembelian harian** dari tab yang sama. Jumlah beli menghitung order dengan eksekusi penuh atau sebagian sejak 00.00 WIB. Kosongkan batas jumlah untuk menggunakan perilaku awal, atau isi nol untuk menjeda pembelian sambil tetap mengizinkan penjualan posisi yang dikelola bot. Monitor juga mengabarkan gangguan worker live yang berlanjut dan pemulihannya.
 
 Stop-loss intrakandle mengecek harga bid pada setiap siklus worker live selama ada posisi BTC. `LIVE_INTRABAR_STOP_MODE=shadow` mencatat pemicu di dashboard dan Telegram. `active` mengizinkan SELL limit IOC dari pemicu itu. Bot memeriksa umur respons harga, saldo spot, ukuran minimum, dan order tertunda sebelum mengirim. Setelah percobaan SELL intrakandle, bot menunggu minimal 60 detik dan merekonsiliasi hasilnya sebelum menghitung ulang kuantitas. [Aturan order Tokocrypto](https://www.tokocrypto.com/apidocs/#new-order-signed)
+
+Jika detail order resmi sudah mengonfirmasi fill akhir BUY dan biaya belum tersedia, bot menahan BUY baru. Stop-loss dapat memakai posisi konservatif dengan cadangan biaya serta saldo spot terkini. Dashboard menandai biaya yang masih direkonsiliasi. Setelah biaya terkonfirmasi, posisi dan P&L dihitung dari BUY lalu SELL terkait dalam satu transaksi SQLite. [Detail order Tokocrypto](https://www.tokocrypto.com/apidocs/#query-order-signed)
 
 Sebelum BUY otomatis, bot menghitung bid yang diperlukan untuk impas dari bid dan ask terbaru, komisi, pajak, ICEx, serta cadangan `SLIPPAGE_BPS` di setiap sisi. Default `LIVE_FEE_BPS=40.44` per sisi mengikuti tarif BTC/USDT dan `LIVE_MAX_ENTRY_RISE_BPS=120` membatasi jarak dari bid saat ini ke titik impas menjadi 1,20%. BUY dilewati saat jaraknya lebih besar. Riwayat keputusan live menampilkan alasan, angka perkiraan, dan batas yang berlaku pada candle tersebut. [Biaya transaksi Tokocrypto](https://support.tokocrypto.com/hc/id/articles/360004044591-Informasi-Biaya-Transaksi-di-Tokocrypto)
 

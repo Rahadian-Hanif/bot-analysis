@@ -151,7 +151,7 @@
       addCell(row, amount(order.price, "USDT"), true);
       addCell(row, amount(order.executed_qty, "BTC"), true);
       addCell(row, amount(order.executed_quote, "USDT"), true);
-      addCell(row, fees.join(" + ") || "—", true);
+      addCell(row, order.fee_accounting_pending ? "Rekonsiliasi" : fees.join(" + ") || "—", true);
       rows.append(row);
     }
     body.replaceChildren(rows);

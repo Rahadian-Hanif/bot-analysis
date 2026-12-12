@@ -80,6 +80,7 @@ class LiveExchangeTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(result.status, "new")
             self.assertFalse(result.fees_complete)
+            self.assertFalse(result.details_confirmed)
             result = await find_order(client, CREDENTIALS, client_id=CLIENT_ID, created_ms=TIMESTAMP, order_id=result.order_id)
         self.assertEqual(len(posted), 1)
         self.assertEqual(result.status, "expired")
@@ -292,6 +293,67 @@ class LiveExchangeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.order_id, "55")
                 self.assertEqual(result.fees_complete, fee_asset == "BTC")
 
+    async def test_verified_fill_survives_fee_lookup_outage(self):
+        for unavailable in (httpx.Response(503), httpx.Response(429, headers={"Retry-After": "37"})):
+            with self.subTest(status=unavailable.status_code):
+                def handle(request):
+                    self.assertEqual(request.method, "GET")
+                    if request.url.path.endswith("/time"):
+                        return _time_response()
+                    self.assertEqual(request.headers["X-MBX-APIKEY"], CREDENTIALS.api_key)
+                    self.assertEqual(request.url.params["orderId"], "55")
+                    if request.url.path.endswith("/detail"):
+                        self.assertEqual(request.url.params["clientId"], CLIENT_ID)
+                        return _response(_order(side=0, price="50000", origQty="0.00015"))
+                    self.assertTrue(request.url.path.endswith("/trades"))
+                    return unavailable
+
+                async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+                    report = await find_order(
+                        client, CREDENTIALS, client_id=CLIENT_ID, created_ms=TIMESTAMP, order_id="55",
+                        expected_side="BUY", expected_quantity=Decimal("0.00015"), expected_limit=Decimal("50000"),
+                    )
+                self.assertTrue(report.details_confirmed)
+                self.assertEqual(report.executed_qty, Decimal("0.00012"))
+                self.assertEqual(report.executed_quote, Decimal("6"))
+                self.assertFalse(report.fees_complete)
+                self.assertEqual(report.fees_retry_after, 37 if unavailable.status_code == 429 else None)
+
+    async def test_conflicting_signed_detail_cannot_confirm_exposure(self):
+        cases = (
+            {"side": 1}, {"side": None}, {"price": "49999"}, {"origQty": "0.00016"},
+            {"executedQty": "0.00016"}, {"executedQuoteQty": "6.00000001"}, {"status": 2}, {"status": 5},
+            {"orderId": "56"}, {"symbol": "ETH_USDT"}, {"clientId": "other"},
+        )
+        for conflicting in cases:
+            with self.subTest(conflicting=conflicting):
+                def handle(request):
+                    if request.url.path.endswith("/time"):
+                        return _time_response()
+                    self.assertTrue(request.url.path.endswith("/detail"), "Must verify order before reading fees")
+                    return _response(_order(**({"side": 0, "price": "50000", "origQty": "0.00015"} | conflicting)))
+
+                async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+                    with self.assertRaises(VenueError):
+                        await find_order(
+                            client, CREDENTIALS, client_id=CLIENT_ID, created_ms=TIMESTAMP, order_id="55",
+                            expected_side="BUY", expected_quantity=Decimal("0.00015"), expected_limit=Decimal("50000"),
+                        )
+
+    async def test_signed_sell_cannot_fill_for_less_than_its_limit(self):
+        def handle(request):
+            if request.url.path.endswith("/time"):
+                return _time_response()
+            self.assertTrue(request.url.path.endswith("/detail"))
+            return _response(_order(side=1, price="50000", origQty="0.00015", executedQuoteQty="5.99999999"))
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            with self.assertRaises(VenueError):
+                await find_order(
+                    client, CREDENTIALS, client_id=CLIENT_ID, created_ms=TIMESTAMP, order_id="55",
+                    expected_side="SELL", expected_quantity=Decimal("0.00015"), expected_limit=Decimal("50000"),
+                )
+
     async def test_order_lookup_checks_recent_history_for_legacy_ids_when_the_time_filter_misses(self):
         def handle(request):
             self.assertEqual(request.method, "GET")
@@ -439,13 +501,18 @@ class LiveExchangeTests(unittest.IsolatedAsyncioTestCase):
                                quantity=Decimal("0.00015"), client_id=CLIENT_ID,
                                latest_submission_ms=TIMESTAMP + 1250)
 
-    def test_partial_explicit_credentials_are_not_replaced_with_a_mixed_pair(self):
+    def test_trading_requires_a_complete_dedicated_pair(self):
         values = {"TOKOCRYPTO_TRADE_API_KEY": "only-one", "TOKOCRYPTO_API_KEY": "fallback", "TOKOCRYPTO_API_SECRET": "fallback"}
         with patch.dict(os.environ, values, clear=True):
             with self.assertRaises(VenueError):
                 Credentials.from_env()
         del values["TOKOCRYPTO_TRADE_API_KEY"]
         with patch.dict(os.environ, values, clear=True):
+            with self.assertRaises(VenueError):
+                Credentials.from_env()
+        values.update(TOKOCRYPTO_TRADE_API_KEY="trade-key", TOKOCRYPTO_TRADE_API_SECRET="trade-secret")
+        with patch.dict(os.environ, values, clear=True):
             credentials = Credentials.from_env()
-            self.assertEqual(credentials.api_key, "fallback")
-            self.assertNotIn("fallback", repr(credentials))
+            self.assertEqual(credentials.api_key, "trade-key")
+            self.assertNotIn("trade-key", repr(credentials))
+            self.assertNotIn("trade-secret", repr(credentials))

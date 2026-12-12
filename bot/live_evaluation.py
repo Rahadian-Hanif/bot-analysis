@@ -137,7 +137,8 @@ def live_evaluation(store: LiveStore, paper_path: str) -> dict:
     truncated = len(recent) > _MAX_ORDERS
     fills = [
         order for order in recent[:_MAX_ORDERS]
-        if order.status != "pending" and order.executed_qty > 0 and order.executed_quote > 0
+        if order.status != "pending" and not order.fee_accounting_pending
+        and order.executed_qty > 0 and order.executed_quote > 0
     ]
     paper = _paper_fills(paper_path, {order.candle_close for order in fills if order.stop_trigger_price is None})
     matches = paper or {}

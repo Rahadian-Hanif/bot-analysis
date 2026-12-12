@@ -33,6 +33,7 @@ STALE_QUOTE = "Harga Tokocrypto sudah kedaluwarsa. Menunggu data baru."
 BALANCE_MISMATCH = "Saldo BTC tersedia lebih kecil dari posisi bot. Periksa transaksi atau order lain di akun."
 SPOT_UNAVAILABLE = "Akun Tokocrypto sedang tidak mengizinkan perdagangan spot."
 ENTRY_COST_LIMIT = "Perkiraan kenaikan bid untuk impas melampaui batas biaya BUY."
+FEES_DEFERRED = "BUY terkonfirmasi. BUY baru dijeda, proteksi posisi memakai cadangan biaya sampai rekonsiliasi selesai."
 
 
 def now_ms() -> int:
@@ -135,8 +136,20 @@ class LiveWorker:
 
     def apply_report(self, order: LiveOrder, report: OrderReport) -> None:
         self.store.remember_order_id(order.client_id, report.order_id)
+        if (order.side == "BUY" and report.details_confirmed and not report.fees_complete
+                and report.status in {"filled", "canceled", "expired"} and report.executed_qty > ZERO):
+            self.store.defer_buy_fees(
+                order.client_id, order_id=report.order_id, status=report.status,
+                executed_qty=report.executed_qty, executed_quote=report.executed_quote,
+            )
+            self.activity("watching", FEES_DEFERRED)
+            if report.fees_retry_after:
+                raise VenueError(FEES_DEFERRED, retry_after=report.fees_retry_after)
+            return
         if report.status not in TERMINAL or not report.fees_complete:
             self.activity("pending", "Menunggu hasil dan biaya aktual dari Tokocrypto.")
+            if report.fees_retry_after:
+                raise VenueError("Tokocrypto menunda pembacaan biaya order.", retry_after=report.fees_retry_after)
             return
         self.store.settle_order(
             order.client_id, order_id=report.order_id, status=report.status,
@@ -145,11 +158,17 @@ class LiveWorker:
         )
         self.activity("watching", "Status order sudah dikonfirmasi melalui Tokocrypto.")
 
+    async def read_order(
+        self, client: httpx.AsyncClient, credentials: Credentials, order: LiveOrder,
+    ) -> OrderReport | None:
+        return await find_order(
+            client, credentials, client_id=order.client_id, created_ms=order.created_ms, order_id=order.order_id,
+            expected_side=order.side, expected_quantity=order.quantity, expected_limit=order.price,
+        )
+
     async def reconcile(self, client: httpx.AsyncClient, credentials: Credentials, order: LiveOrder) -> None:
         try:
-            report = await find_order(
-                client, credentials, client_id=order.client_id, created_ms=order.created_ms, order_id=order.order_id,
-            )
+            report = await self.read_order(client, credentials, order)
         except VenueError:
             if order.first_missing_ms is not None:
                 self.store.clear_missing_order_observation(order.client_id)
@@ -230,6 +249,7 @@ class LiveWorker:
 
     async def check_stop(
         self, client: httpx.AsyncClient, credentials: Credentials, state: LiveState, market: MarketSnapshot,
+        *, deferred_buy_id: str | None = None,
     ) -> bool:
         """Observe every quoted cycle. Return whether the strategy must wait this cycle."""
         threshold = state.entry_cost * (1 - self.settings.stop_loss) / (state.quantity * (1 - FEE_RESERVE))
@@ -265,6 +285,7 @@ class LiveWorker:
             side="SELL", candle_close=created_at, price=market.bid, quantity=quantity,
             expected_revision=state.revision, created_ms=created_at, expected_position=_position(state),
             stop_trigger_price=threshold,
+            deferred_buy_id=deferred_buy_id, fee_reserve=FEE_RESERVE if deferred_buy_id else None,
         )
         if order is None:
             reason = "Menunggu jeda antarpercobaan stop-loss atau pemeriksaan status posisi."
@@ -275,10 +296,52 @@ class LiveWorker:
         await self.send(client, credentials, order, quote_expires_ms=market.quote_expires_ms)
         return True
 
+    async def reconcile_deferred_buy(
+        self, client: httpx.AsyncClient, credentials: Credentials, order: LiveOrder,
+    ) -> None:
+        try:
+            report = await self.read_order(client, credentials, order)
+        except VenueError as error:
+            self.stop_activity("blocked", str(error))
+            raise
+        if report is None or not report.details_confirmed or (
+            report.order_id, report.status, report.executed_qty, report.executed_quote,
+        ) != (order.order_id, order.status, order.executed_qty, order.executed_quote):
+            reason = "Detail BUY belum cocok dengan fill terkonfirmasi. Periksa akun dan riwayat Tokocrypto."
+            self.stop_activity("blocked", reason)
+            self.activity("error", reason)
+            return
+        if report.fees_retry_after:
+            raise VenueError(FEES_DEFERRED, retry_after=report.fees_retry_after)
+        if report.fees_complete:
+            self.store.finalize_deferred_buy_fees(
+                order.client_id, order_id=report.order_id, status=report.status,
+                executed_qty=report.executed_qty, executed_quote=report.executed_quote,
+                commission_base=report.commission_base, commission_quote=report.commission_quote,
+            )
+            self.activity("watching", "Biaya BUY terkonfirmasi dan posisi bersih sudah direkonsiliasi.")
+            return
+        state = self.store.protective_state(FEE_RESERVE)
+        if not state.enabled:
+            self.stop_activity("paused", "Trading live dijeda. Rekonsiliasi biaya BUY berlanjut.")
+            self.activity("paused", "Trading live dijeda sambil menunggu biaya BUY.")
+            return
+        self.activity("watching", FEES_DEFERRED)
+        if state.quantity <= ZERO:
+            self.stop_activity("dust", "Jumlah BTC yang bisa diproteksi menunggu konfirmasi biaya.")
+            return
+        try:
+            market = await read_market(client, credentials)
+        except VenueError as error:
+            self.stop_activity("blocked", str(error))
+            raise
+        await self.check_stop(client, credentials, state, market, deferred_buy_id=order.client_id)
+
     async def tick(self, client: httpx.AsyncClient) -> None:
         state = self.store.snapshot()
         pending = self.store.pending_order()
-        if not state.enabled and pending is None:
+        deferred = self.store.deferred_buy()
+        if not state.enabled and pending is None and deferred is None:
             self.stop_activity("paused", "Trading live dijeda.")
             if state.activity_state == "error":
                 self.activity("error", state.activity_message)
@@ -293,6 +356,9 @@ class LiveWorker:
                 bid=pending.price if trigger is not None else None, trigger_price=trigger,
             )
             await self.reconcile(client, credentials, pending)
+            return
+        if deferred is not None:
+            await self.reconcile_deferred_buy(client, credentials, deferred)
             return
         if self.settings.symbol != "BTC/USDT":
             reason = "Trading live tersedia untuk pasangan BTC/USDT."

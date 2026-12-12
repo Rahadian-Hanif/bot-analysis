@@ -1,7 +1,7 @@
 import os
 import sqlite3
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -71,6 +71,43 @@ CREATE TABLE IF NOT EXISTS live_buy_fee_corrections (
 )
 """
 
+_BUY_FEE_DEFERRAL_SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_buy_fee_deferrals (
+    client_id TEXT PRIMARY KEY REFERENCES live_orders(client_id),
+    finalized INTEGER NOT NULL DEFAULT 0 CHECK (finalized IN (0, 1))
+)
+"""
+
+_DEFERRED_SELL_SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_deferred_sell_orders (
+    client_id TEXT PRIMARY KEY REFERENCES live_orders(client_id) DEFERRABLE INITIALLY DEFERRED,
+    buy_client_id TEXT NOT NULL REFERENCES live_buy_fee_deferrals(client_id)
+)
+"""
+
+_DEFERRED_ORDER_FENCE = """
+CREATE TRIGGER IF NOT EXISTS protect_orders_during_buy_fee_deferral
+BEFORE INSERT ON live_orders
+WHEN EXISTS (SELECT 1 FROM live_buy_fee_deferrals WHERE finalized = 0)
+    AND (NEW.side != 'SELL' OR NEW.candle_close != NEW.created_ms OR NOT EXISTS (
+        SELECT 1 FROM live_deferred_sell_orders AS protective
+        JOIN live_buy_fee_deferrals AS deferral ON deferral.client_id = protective.buy_client_id
+        WHERE protective.client_id = NEW.client_id AND deferral.finalized = 0
+    ))
+BEGIN
+    SELECT RAISE(ABORT, 'Only linked protective orders are allowed during BUY fee reconciliation');
+END
+"""
+
+_DEFERRED_STATE_FENCE = """
+CREATE TRIGGER IF NOT EXISTS protect_position_during_buy_fee_deferral
+BEFORE UPDATE OF quantity, entry_cost, realized_pnl ON live_state
+WHEN EXISTS (SELECT 1 FROM live_buy_fee_deferrals WHERE finalized = 0)
+BEGIN
+    SELECT RAISE(ABORT, 'Position accounting is deferred until BUY fees are reconciled');
+END
+"""
+
 _STOP_STATE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS live_stop_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -104,9 +141,12 @@ CREATE TABLE IF NOT EXISTS live_stop_orders (
 
 _SELECT_ORDER = """
 SELECT orders.*, recovery.submission_http_status, recovery.submission_exchange_code,
-       recovery.first_missing_ms, recovery.closed_without_record_ms, stop.stop_trigger_price
+       recovery.first_missing_ms, recovery.closed_without_record_ms, stop.stop_trigger_price,
+       COALESCE(deferral.finalized = 0, 0) AS fee_accounting_pending
 FROM live_orders AS orders LEFT JOIN live_order_recovery AS recovery USING (client_id)
 LEFT JOIN live_stop_orders AS stop USING (client_id)
+LEFT JOIN live_deferred_sell_orders AS protective USING (client_id)
+LEFT JOIN live_buy_fee_deferrals AS deferral ON deferral.client_id = COALESCE(protective.buy_client_id, orders.client_id)
 """
 
 _DECISION_SCHEMA = """
@@ -203,6 +243,7 @@ class LiveOrder:
     first_missing_ms: int | None = None
     closed_without_record_ms: int | None = None
     stop_trigger_price: Decimal | None = None
+    fee_accounting_pending: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,6 +316,7 @@ def _read_order(row: sqlite3.Row) -> LiveOrder:
         values["stop_trigger_price"] = Decimal(values["stop_trigger_price"])
     if values["closed_without_record_ms"] is not None:
         values["status"] = "closed_without_record"
+    values["fee_accounting_pending"] = bool(values["fee_accounting_pending"])
     return LiveOrder(**values)
 
 
@@ -291,6 +333,13 @@ def _get_order(connection: sqlite3.Connection, client_id: str) -> LiveOrder:
     if row is None:
         raise ValueError("The client ID does not match a reserved order")
     return _read_order(row)
+
+
+def _deferred_buy(connection: sqlite3.Connection) -> LiveOrder | None:
+    row = connection.execute(
+        _SELECT_ORDER + " WHERE orders.client_id = (SELECT client_id FROM live_buy_fee_deferrals WHERE finalized = 0)"
+    ).fetchone()
+    return _read_order(row) if row is not None else None
 
 
 def _save_decision(connection: sqlite3.Connection, decision: LiveDecision) -> None:
@@ -359,6 +408,44 @@ def _apply_fill(
     return state.quantity - debit, state.entry_cost - cost, state.realized_pnl + executed_quote - commission_quote - cost
 
 
+def _with_fill(
+    state: LiveState, side: str, qty: Decimal, quote: Decimal, base_fee: Decimal, quote_fee: Decimal,
+) -> LiveState:
+    quantity, entry_cost, pnl = _apply_fill(state, side, qty, quote, base_fee, quote_fee)
+    return replace(state, quantity=quantity, entry_cost=entry_cost, realized_pnl=pnl)
+
+
+def _replay_deferred_sells(connection: sqlite3.Connection, state: LiveState, buy_client_id: str) -> LiveState:
+    rows = connection.execute(
+        """
+        SELECT orders.executed_qty, orders.executed_quote, orders.commission_base, orders.commission_quote
+        FROM live_deferred_sell_orders AS protective JOIN live_orders AS orders USING (client_id)
+        WHERE protective.buy_client_id = ? AND orders.status != 'pending'
+        ORDER BY orders.candle_close
+        """,
+        (buy_client_id,),
+    )
+    for row in rows:
+        state = _with_fill(state, "SELL", *(Decimal(value) for value in row))
+    return state
+
+
+def _protective_state(
+    connection: sqlite3.Connection, state: LiveState, buy: LiveOrder, fee_reserve: Decimal,
+) -> LiveState:
+    # Hold reserves in both assets for sizing and risk checks. Use exact fees only for final accounting.
+    provisional = _with_fill(
+        state, "BUY", buy.executed_qty, buy.executed_quote,
+        buy.executed_qty * fee_reserve, buy.executed_quote * fee_reserve,
+    )
+    return _replay_deferred_sells(connection, provisional, buy.client_id)
+
+
+def _validate_fee_reserve(fee_reserve: Decimal) -> None:
+    if not fee_reserve.is_finite() or not _ZERO < fee_reserve < 1:
+        raise ValueError("Deferred protection requires a positive fee reserve below one")
+
+
 class LiveStore:
     def __init__(self, path: str | Path):
         self.path = Path(path)
@@ -382,6 +469,10 @@ class LiveStore:
             connection.execute(_ORDER_SCHEMA)
             connection.execute(_RECOVERY_SCHEMA)
             connection.execute(_BUY_FEE_CORRECTION_SCHEMA)
+            connection.execute(_BUY_FEE_DEFERRAL_SCHEMA)
+            connection.execute(_DEFERRED_SELL_SCHEMA)
+            connection.execute(_DEFERRED_ORDER_FENCE)
+            connection.execute(_DEFERRED_STATE_FENCE)
             connection.execute(_STOP_STATE_SCHEMA)
             connection.execute(_STOP_EVENT_SCHEMA)
             connection.execute(_STOP_ORDER_SCHEMA)
@@ -392,6 +483,12 @@ class LiveStore:
                 "CREATE UNIQUE INDEX IF NOT EXISTS one_pending_order ON live_orders(status) WHERE status = 'pending'"
             )
             connection.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS one_deferred_buy ON live_buy_fee_deferrals(finalized)
+                WHERE finalized = 0
+                """
+            )
+            connection.execute(
                 "CREATE INDEX IF NOT EXISTS live_buy_orders_by_time ON live_orders(created_ms) WHERE side = 'BUY'"
             )
             connection.execute("INSERT INTO live_state (id) VALUES (1) ON CONFLICT (id) DO NOTHING")
@@ -399,6 +496,18 @@ class LiveStore:
     def snapshot(self) -> LiveState:
         with closing(self._connect(read_only=True)) as connection:
             return _read_state(connection)
+
+    def deferred_buy(self) -> LiveOrder | None:
+        with closing(self._connect(read_only=True)) as connection:
+            return _deferred_buy(connection)
+
+    def protective_state(self, fee_reserve: Decimal) -> LiveState:
+        _validate_fee_reserve(fee_reserve)
+        with closing(self._connect(read_only=True)) as connection:
+            connection.execute("BEGIN")
+            state = _read_state(connection)
+            buy = _deferred_buy(connection)
+            return _protective_state(connection, state, buy, fee_reserve) if buy is not None else state
 
     def stop_status(self) -> LiveStopState | None:
         with closing(self._connect(read_only=True)) as connection:
@@ -576,6 +685,8 @@ class LiveStore:
         expected_position: tuple[Decimal, Decimal, Decimal] | None = None,
         decision: LiveDecision | None = None,
         stop_trigger_price: Decimal | None = None,
+        deferred_buy_id: str | None = None,
+        fee_reserve: Decimal | None = None,
     ) -> LiveOrder | None:
         if side not in {"BUY", "SELL"} or not 0 < candle_close <= created_ms:
             raise ValueError("An order requires a supported side and a closed candle")
@@ -588,6 +699,12 @@ class LiveStore:
             or not stop_trigger_price.is_finite() or stop_trigger_price <= _ZERO
         ):
             raise ValueError("A protective order requires a SELL, trigger price, its own time, and a confirmed position")
+        if deferred_buy_id is not None:
+            if not deferred_buy_id or stop_trigger_price is None or fee_reserve is None:
+                raise ValueError("A deferred BUY only permits a protective SELL with a fee reserve")
+            _validate_fee_reserve(fee_reserve)
+        elif fee_reserve is not None:
+            raise ValueError("A deferred fee reserve requires a deferred BUY")
         if candle_close >= 10**15:
             raise ValueError("The candle timestamp exceeds 15 digits")
         # Encode the strategy candle close or protective order timestamp as the Tokocrypto client ID.
@@ -596,6 +713,15 @@ class LiveStore:
         with self._write() as connection:
             state = _read_state(connection)
             if not state.enabled or state.revision != expected_revision or candle_close <= state.enabled_since_ms:
+                return None
+            deferred = _deferred_buy(connection)
+            if deferred is not None:
+                if deferred.client_id != deferred_buy_id or fee_reserve is None:
+                    return None
+                state = _protective_state(connection, state, deferred, fee_reserve)
+                if quantity * (1 + fee_reserve) > state.quantity:
+                    return None
+            elif deferred_buy_id is not None:
                 return None
             if expected_position is not None and expected_position != (state.quantity, state.entry_cost, state.realized_pnl):
                 return None
@@ -621,6 +747,12 @@ class LiveStore:
                 (created_ms - _STOP_ORDER_COOLDOWN_MS,),
             ).fetchone():
                 return None
+            if deferred_buy_id is not None:
+                # The deferred foreign key lets the database verify this link before inserting the order.
+                connection.execute(
+                    "INSERT INTO live_deferred_sell_orders (client_id, buy_client_id) VALUES (?, ?)",
+                    (client_id, deferred_buy_id),
+                )
             connection.execute(
                 """
                 INSERT INTO live_orders (client_id, candle_close, created_ms, side, price, quantity)
@@ -730,6 +862,101 @@ class LiveStore:
             connection.execute("UPDATE live_orders SET order_id = ? WHERE client_id = ?", (order_id, client_id))
             connection.execute("UPDATE live_order_recovery SET first_missing_ms = NULL WHERE client_id = ?", (client_id,))
 
+    def defer_buy_fees(
+        self,
+        client_id: str,
+        *,
+        order_id: str,
+        status: str,
+        executed_qty: Decimal,
+        executed_quote: Decimal,
+    ) -> None:
+        """Release the venue reservation for an authenticated terminal BUY with unresolved fees."""
+        if status not in {"filled", "canceled", "expired"} or not order_id or any(
+            not value.is_finite() or value <= _ZERO for value in (executed_qty, executed_quote)
+        ):
+            raise ValueError("Deferred fees require a confirmed terminal BUY fill")
+
+        with self._write() as connection:
+            order = _get_order(connection, client_id)
+            if (
+                order.side != "BUY" or order.order_id not in (None, order_id)
+                or executed_qty > order.quantity or (status == "filled" and executed_qty != order.quantity)
+            ):
+                raise ValueError("The confirmed fill contradicts the reserved BUY")
+            if order.status != "pending":
+                existing = connection.execute(
+                    "SELECT 1 FROM live_buy_fee_deferrals WHERE client_id = ?", (client_id,),
+                ).fetchone()
+                if existing and (order.order_id, order.status, order.executed_qty, order.executed_quote) == (
+                    order_id, status, executed_qty, executed_quote,
+                ):
+                    return
+                raise ValueError("The confirmed fill contradicts the settled BUY")
+            if _deferred_buy(connection) is not None:
+                raise ValueError("An unresolved BUY already exists")
+
+            connection.execute(
+                """
+                UPDATE live_orders SET order_id = ?, status = ?, executed_qty = ?, executed_quote = ? WHERE client_id = ?
+                """,
+                (order_id, status, str(executed_qty), str(executed_quote), client_id),
+            )
+            connection.execute("UPDATE live_order_recovery SET first_missing_ms = NULL WHERE client_id = ?", (client_id,))
+            connection.execute("INSERT INTO live_buy_fee_deferrals (client_id) VALUES (?)", (client_id,))
+
+    def finalize_deferred_buy_fees(
+        self,
+        client_id: str,
+        *,
+        order_id: str,
+        status: str,
+        executed_qty: Decimal,
+        executed_quote: Decimal,
+        commission_base: Decimal,
+        commission_quote: Decimal,
+    ) -> None:
+        """Book the confirmed BUY and its protective SELL fills in execution order exactly once."""
+        fees = (commission_base, commission_quote)
+        if any(not fee.is_finite() or fee < _ZERO for fee in fees):
+            raise ValueError("Final BUY fees must be finite and nonnegative")
+
+        with self._write() as connection:
+            order = _get_order(connection, client_id)
+            deferral = connection.execute(
+                "SELECT finalized FROM live_buy_fee_deferrals WHERE client_id = ?", (client_id,),
+            ).fetchone()
+            if deferral is None or (order.order_id, order.status, order.executed_qty, order.executed_quote) != (
+                order_id, status, executed_qty, executed_quote,
+            ):
+                raise ValueError("The confirmed fees do not match the deferred BUY fill")
+            if deferral["finalized"]:
+                if fees != (order.commission_base, order.commission_quote):
+                    raise ValueError("The confirmed fees contradict the finalized BUY")
+                return
+            if connection.execute(
+                """
+                SELECT 1 FROM live_deferred_sell_orders AS protective JOIN live_orders AS orders USING (client_id)
+                WHERE protective.buy_client_id = ? AND orders.status = 'pending' LIMIT 1
+                """,
+                (client_id,),
+            ).fetchone():
+                raise ValueError("A protective SELL still awaits venue settlement")
+
+            state = _with_fill(
+                _read_state(connection), "BUY", order.executed_qty, order.executed_quote, commission_base, commission_quote,
+            )
+            state = _replay_deferred_sells(connection, state, client_id)
+            connection.execute(
+                "UPDATE live_orders SET commission_base = ?, commission_quote = ? WHERE client_id = ?",
+                (str(commission_base), str(commission_quote), client_id),
+            )
+            connection.execute("UPDATE live_buy_fee_deferrals SET finalized = 1 WHERE client_id = ?", (client_id,))
+            connection.execute(
+                "UPDATE live_state SET quantity = ?, entry_cost = ?, realized_pnl = ? WHERE id = 1",
+                (str(state.quantity), str(state.entry_cost), str(state.realized_pnl)),
+            )
+
     def settle_order(
         self,
         client_id: str,
@@ -760,7 +987,12 @@ class LiveStore:
             if executed_qty > order.quantity or (status == "filled" and executed_qty != order.quantity):
                 raise ValueError("Executed quantity conflicts with the reserved order quantity")
 
-            quantity, entry_cost, pnl = _apply_fill(_read_state(connection), order.side, *amounts)
+            if not order.fee_accounting_pending:
+                state = _with_fill(_read_state(connection), order.side, *amounts)
+                connection.execute(
+                    "UPDATE live_state SET quantity = ?, entry_cost = ?, realized_pnl = ? WHERE id = 1",
+                    (str(state.quantity), str(state.entry_cost), str(state.realized_pnl)),
+                )
             connection.execute(
                 """
                 UPDATE live_orders SET order_id = ?, status = ?, executed_qty = ?, executed_quote = ?,
@@ -768,10 +1000,6 @@ class LiveStore:
                 WHERE client_id = ?
                 """,
                 (order_id or order.order_id, status, *(str(value) for value in amounts), client_id),
-            )
-            connection.execute(
-                "UPDATE live_state SET quantity = ?, entry_cost = ?, realized_pnl = ? WHERE id = 1",
-                (str(quantity), str(entry_cost), str(pnl)),
             )
 
     def reconcile_filled_buy_fees(
@@ -802,6 +1030,8 @@ class LiveStore:
 
         with self._write() as connection:
             order = _get_order(connection, client_id)
+            if order.fee_accounting_pending:
+                raise ValueError("A deferred BUY requires its own fee finalization")
             if (order.side, order.status, order.order_id, order.executed_qty, order.executed_quote) != (
                 "BUY", "filled", order_id, executed_qty, executed_quote,
             ) or type(reconciled_ms) is not int or reconciled_ms < order.created_ms:
@@ -862,7 +1092,8 @@ class LiveStore:
             if candle_close is None:
                 rows = connection.execute(
                     _SELECT_ORDER + """
-                    WHERE orders.created_ms >= ? OR orders.status = 'pending' OR recovery.closed_without_record_ms >= ?
+                    WHERE orders.created_ms >= ? OR orders.status = 'pending' OR deferral.finalized = 0
+                       OR recovery.closed_without_record_ms >= ?
                     ORDER BY orders.candle_close LIMIT ?
                     """,
                     (initial_created_since, initial_created_since, limit),

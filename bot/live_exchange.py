@@ -75,9 +75,6 @@ class Credentials:
     def from_env(cls) -> "Credentials":
         key = os.getenv("TOKOCRYPTO_TRADE_API_KEY", "").strip()
         secret = os.getenv("TOKOCRYPTO_TRADE_API_SECRET", "").strip()
-        if not key and not secret:
-            key = os.getenv("TOKOCRYPTO_API_KEY", "").strip()
-            secret = os.getenv("TOKOCRYPTO_API_SECRET", "").strip()
         if not key or not secret:
             raise VenueError("Lengkapi API key dan secret Tokocrypto untuk trading.")
         if not re.fullmatch(r"[!-~]+", key) or not re.fullmatch(r"[!-~]+", secret):
@@ -112,6 +109,8 @@ class OrderReport:
     commission_base: Decimal = _ZERO
     commission_quote: Decimal = _ZERO
     fees_complete: bool = False
+    details_confirmed: bool = False
+    fees_retry_after: int | None = None
 
 
 def _amount(value: object) -> Decimal:
@@ -488,6 +487,8 @@ def _history_rows(data: dict, *, complete: bool = False) -> list[dict]:
 async def find_order(
     client: httpx.AsyncClient, credentials: Credentials, *, client_id: str,
     created_ms: int, order_id: str | None = None,
+    expected_side: str | None = None, expected_quantity: Decimal | None = None,
+    expected_limit: Decimal | None = None,
 ) -> OrderReport | None:
     """Read the receipt for the exact client ID; never resend a missing order."""
     if order_id is None:
@@ -509,8 +510,36 @@ async def find_order(
     report = _order_report(details, client_id)
     if report.order_id != order_id:
         raise VenueError(_INVALID)
+    if expected_side is not None:
+        side = {"BUY": "0", "SELL": "1"}.get(expected_side)
+        if side is None or str(details.get("side")) != side:
+            raise VenueError(_INVALID)
+    if expected_quantity is not None and (
+        not expected_quantity.is_finite() or expected_quantity <= _ZERO
+        or _amount(details.get("origQty")) != expected_quantity
+        or report.executed_qty > expected_quantity
+        or (report.status == "filled" and report.executed_qty != expected_quantity)
+    ):
+        raise VenueError(_INVALID)
+    if expected_limit is not None:
+        if not expected_limit.is_finite() or expected_limit <= _ZERO or _amount(details.get("price")) != expected_limit:
+            raise VenueError(_INVALID)
+        limit_quote = expected_limit * report.executed_qty
+        if (expected_side == "BUY" and report.executed_quote > limit_quote) or (
+            expected_side == "SELL" and report.executed_quote < limit_quote
+        ):
+            raise VenueError(_INVALID)
+    if expected_side is not None and expected_quantity is not None and expected_limit is not None:
+        if report.status == "rejected" and report.executed_qty:
+            raise VenueError(_INVALID)
+        report = replace(report, details_confirmed=True)
     if report.status in _TERMINAL and report.executed_qty:
-        trades = await _signed_get(client, credentials, "/orders/trades", {"symbol": _SYMBOL, "orderId": order_id})
+        try:
+            trades = await _signed_get(client, credentials, "/orders/trades", {"symbol": _SYMBOL, "orderId": order_id})
+        except VenueError as error:
+            if not report.details_confirmed:
+                raise
+            return replace(report, fees_retry_after=error.retry_after)
         return _fees(report, details, trades)
     return report
 

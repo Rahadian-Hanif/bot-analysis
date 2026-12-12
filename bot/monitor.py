@@ -225,6 +225,11 @@ def _live_order_alert(order: LiveOrder) -> Alert:
     key = f"live-order:{order.client_id}:{'pending' if order.status == 'pending' else 'terminal'}"
     if order.status == "pending":
         return Alert(key, f"{subject} belum terkonfirmasi sepenuhnya. Bot menunggu konfirmasi Tokocrypto.\n{reference}")
+    if order.fee_accounting_pending and order.executed_qty:
+        return Alert(
+            f"live-order:{order.client_id}:fees-pending",
+            f"{subject} terkonfirmasi ({order.executed_qty:f} BTC). Rekonsiliasi biaya belum selesai.\n{reference}",
+        )
     if order.status == "closed_without_record":
         return Alert(
             key,
@@ -258,6 +263,7 @@ def _new_live_order_alerts(connection: sqlite3.Connection, live_path: str, now: 
         return []
 
     alerts = []
+    waiting_for_fees = False
     for order in orders:
         if order.status == "pending":
             # The oldest pending order can predate the initial lookback. Keep it visible after settlement.
@@ -267,7 +273,12 @@ def _new_live_order_alerts(connection: sqlite3.Connection, live_path: str, now: 
                 alerts.append(_live_order_alert(order))
             break
         alerts.append(_live_order_alert(order))
-        cursor = replace(cursor, last_candle_close=order.candle_close)
+        if order.fee_accounting_pending:
+            waiting_for_fees = True
+            if cursor.last_candle_close is None and order.created_ms < cursor.initial_created_since:
+                cursor = replace(cursor, initial_created_since=order.created_ms)
+        if not waiting_for_fees:
+            cursor = replace(cursor, last_candle_close=order.candle_close)
 
     if cursor != saved_cursor:
         write_live_order_cursor(connection, cursor)

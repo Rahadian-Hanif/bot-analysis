@@ -220,6 +220,55 @@ class LiveWorkerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(next_order.quantity, Decimal("0.00021"))
                 self.assertEqual(send.await_args.kwargs["latest_submission_ms"], market.quote_expires_ms)
 
+    async def test_signed_buy_protects_confirmed_exposure_while_fee_accounting_is_deferred(self):
+        buy = self.store.claim_order(
+            side="BUY", candle_close=self.close, price=Decimal("25000"), quantity=Decimal("0.00030"),
+            expected_revision=self.store.snapshot().revision, created_ms=now_ms(),
+        )
+        receipt = OrderReport("42", "filled", Decimal("0.00030"), Decimal("7.50"), details_confirmed=True)
+        mismatch = replace(receipt, executed_quote=Decimal("7.49"))
+        final_buy = replace(receipt, commission_base=Decimal("0.0000012"), fees_complete=True)
+        sell = OrderReport("43", "expired", Decimal("0.00008"), Decimal("1.92"),
+                           commission_quote=Decimal("0.01"), fees_complete=True)
+        market = replace(self.market, bid=Decimal("24000"), ask=Decimal("24001"), free_base=Decimal("0.00030"))
+        settings = replace(self.settings, intrabar_stop_mode="active")
+        with (
+            patch("bot.live_worker.Credentials.from_env", return_value=Credentials("fake", "fake")),
+            patch("bot.live_worker.read_status") as read_candle,
+            patch("bot.live_worker.read_market", return_value=market),
+            patch("bot.live_worker.find_order", side_effect=[receipt, mismatch, receipt, final_buy]) as find,
+            patch("bot.live_worker.submit_order", return_value=sell) as send,
+        ):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: self.fail("Unexpected HTTP"))) as client:
+                worker = LiveWorker(self.store, settings)
+                worker.apply_report(buy, replace(receipt, details_confirmed=False))
+                self.assertEqual(self.store.pending_order().client_id, buy.client_id)
+
+                await worker.tick(client)
+                self.assertTrue(self.store.deferred_buy().fee_accounting_pending)
+                self.assertIsNone(self.store.pending_order())
+                self.assertEqual(self.store.snapshot().quantity, ZERO)
+                self.assertEqual(find.await_args.kwargs["expected_side"], "BUY")
+
+                worker = LiveWorker(self.store, settings)
+                await worker.tick(client)
+                send.assert_not_awaited()
+                self.assertEqual(self.store.stop_status().status, "blocked")
+
+                await worker.tick(client)
+                send.assert_awaited_once()
+                self.assertEqual(send.await_args.kwargs["side"], "SELL")
+                self.assertEqual(send.await_args.kwargs["quantity"], Decimal("0.00029"))
+                self.assertEqual(self.store.snapshot().realized_pnl, ZERO)
+                self.assertTrue(self.store.recent_orders(1)[0].fee_accounting_pending)
+
+                await worker.tick(client)
+        read_candle.assert_not_called()
+        self.assertIsNone(self.store.deferred_buy())
+        self.assertEqual(self.store.snapshot().quantity, Decimal("0.0002188"))
+        self.assertLess(self.store.snapshot().realized_pnl, ZERO)
+        self.assertFalse(any(order.fee_accounting_pending for order in self.store.recent_orders()))
+
     async def test_restart_reconciles_unknown_order_without_resubmission(self):
         skipped = LiveDecision(self.close, "BUY", "SKIP", "Data pasar belum tersedia.")
         self.store.record_decision(skipped)

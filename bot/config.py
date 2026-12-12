@@ -77,7 +77,7 @@ class Settings:
             raise ValueError(f"Require 1 <= FAST_MA < SLOW_MA <= {MAX_SLOW_MA}")
 
         stop_loss = decimal_setting("STOP_LOSS_PCT", "3") / 100
-        fee_rate = decimal_setting("FEE_BPS", "20", allow_zero=True) / 10_000
+        fee_rate = decimal_setting("FEE_BPS", "40.44", allow_zero=True) / 10_000
         slippage = decimal_setting("SLIPPAGE_BPS", "10", allow_zero=True) / 10_000
         if max(stop_loss, fee_rate, slippage) >= 1:
             raise ValueError("Stop loss, fee, and slippage must each be below 100%")

@@ -170,6 +170,123 @@ class LiveStoreTests(unittest.TestCase):
         self.assertIsNotNone(new_order)
         self.assertNotEqual(new_order.client_id, order.client_id)
 
+    def test_deferred_buy_fee_accounting_preserves_protection_and_exact_final_state(self):
+        baseline = self.store.set_settings(True, Decimal("8"), 100)
+        buy = self.claim()
+        receipt = {
+            "order_id": "1", "status": "filled", "executed_qty": Decimal("0.25"), "executed_quote": Decimal("5"),
+        }
+        fee_reserve = Decimal("0.01")
+        self.store.defer_buy_fees(buy.client_id, **receipt)
+        self.store.defer_buy_fees(buy.client_id, **receipt)
+        self.assertIsNone(self.store.pending_order())
+        self.assertEqual(self.store.snapshot(), baseline)
+        self.assertTrue(self.store.deferred_buy().fee_accounting_pending)
+        self.assertEqual(self.store.deferred_buy().executed_qty, Decimal("0.25"))
+        self.assertIsNone(self.claim(102))
+
+        self.store = LiveStore(self.path)
+        self.store.initialize()
+        protective = self.store.protective_state(fee_reserve)
+        self.assertEqual(protective.quantity, Decimal("0.2475"))
+        self.assertEqual(protective.entry_cost, Decimal("5.05"))
+        sell_args = {
+            "side": "SELL", "candle_close": 90_000, "price": Decimal("20"), "expected_revision": baseline.revision,
+            "created_ms": 90_000, "expected_position": (protective.quantity, protective.entry_cost, protective.realized_pnl),
+            "stop_trigger_price": Decimal("21"),
+        }
+        self.assertIsNone(self.store.claim_order(quantity=Decimal("0.2"), **sell_args))
+        self.assertIsNone(self.store.claim_order(
+            quantity=Decimal("0.2"), deferred_buy_id="not-the-buy", fee_reserve=fee_reserve, **sell_args,
+        ))
+        self.assertIsNone(self.store.claim_order(
+            quantity=Decimal("0.247"), deferred_buy_id=buy.client_id, fee_reserve=fee_reserve, **sell_args,
+        ))
+        sell = self.store.claim_order(
+            quantity=Decimal("0.2"), deferred_buy_id=buy.client_id, fee_reserve=fee_reserve, **sell_args,
+        )
+        self.assertTrue(sell.fee_accounting_pending)
+        self.assertEqual(self.store.pending_order(), sell)
+
+        fees = {"commission_base": Decimal("0.003"), "commission_quote": Decimal("0.02")}
+        with self.assertRaisesRegex(ValueError, "SELL still awaits"):
+            self.store.finalize_deferred_buy_fees(buy.client_id, **receipt, **fees)
+        self.settle(sell.client_id, order_id="2", status="expired", qty="0.1", quote="2.40", base="0.001", fee="0.01")
+        self.assertIsNone(self.store.pending_order())
+        self.assertEqual(self.store.snapshot(), baseline)
+        self.assertEqual(self.store.protective_state(fee_reserve).quantity, Decimal("0.1465"))
+        self.assertTrue(all(order.fee_accounting_pending for order in self.store.recent_orders()))
+        outstanding = self.store.orders_after(None, initial_created_since=100_001)
+        self.assertEqual([order.client_id for order in outstanding], [buy.client_id, sell.client_id])
+        self.assertEqual(self.store.daily_buy_orders(100_000), 1)
+
+        self.store = LiveStore(self.path)
+        self.store.initialize()
+        self.store.finalize_deferred_buy_fees(buy.client_id, **receipt, **fees)
+        final = self.store.snapshot()
+        cost_sold = Decimal("5.02") * Decimal("0.101") / Decimal("0.247")
+        self.assertEqual(final.quantity, Decimal("0.146"))
+        self.assertEqual(final.entry_cost, Decimal("5.02") - cost_sold)
+        self.assertEqual(final.realized_pnl, Decimal("2.39") - cost_sold)
+        self.assertEqual(self.store.protective_state(fee_reserve), final)
+        self.assertIsNone(self.store.deferred_buy())
+        self.assertFalse(any(order.fee_accounting_pending for order in self.store.recent_orders()))
+        self.assertEqual(self.store.orders_after(None, initial_created_since=100_001), [])
+
+        self.store.finalize_deferred_buy_fees(buy.client_id, **receipt, **fees)
+        self.assertEqual(self.store.snapshot(), final)
+        with self.assertRaisesRegex(ValueError, "contradict the finalized BUY"):
+            self.store.finalize_deferred_buy_fees(
+                buy.client_id, **receipt, commission_base=Decimal("0"), commission_quote=Decimal("0"),
+            )
+
+    def test_deferred_buy_requires_a_matching_terminal_positive_fill(self):
+        self.store.set_settings(True, Decimal("8"), 100)
+        buy = self.claim()
+        self.store.remember_order_id(buy.client_id, "1")
+        for order_id, status, qty in (
+            ("2", "filled", "0.25"), ("1", "filled", "0.2"), ("1", "pending", "0.25"),
+            ("1", "filled", "0"), ("1", "expired", "0.3"),
+        ):
+            with self.subTest(order_id=order_id, status=status, qty=qty), self.assertRaises(ValueError):
+                self.store.defer_buy_fees(
+                    buy.client_id, order_id=order_id, status=status, executed_qty=Decimal(qty), executed_quote=Decimal("5"),
+                )
+        self.assertEqual(self.store.pending_order().client_id, buy.client_id)
+        self.assertIsNone(self.store.deferred_buy())
+
+    def test_active_deferral_fences_legacy_order_inserts_and_position_writes(self):
+        baseline = self.store.set_settings(True, Decimal("8"), 100)
+        buy = self.claim()
+        receipt = {
+            "order_id": "1", "status": "filled", "executed_qty": Decimal("0.25"), "executed_quote": Decimal("5"),
+        }
+        self.store.defer_buy_fees(buy.client_id, **receipt)
+
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute("PRAGMA foreign_keys = ON")
+            insert = """
+                INSERT INTO live_orders (client_id, side, candle_close, created_ms, price, quantity)
+                VALUES (?, ?, ?, ?, '20', '0.1')
+            """
+            for side in ("BUY", "SELL"):
+                with self.subTest(side=side), self.assertRaisesRegex(sqlite3.IntegrityError, "linked protective"):
+                    connection.execute(insert, ("legacy-worker", side, 90_000, 90_000))
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "Position accounting is deferred"):
+                connection.execute("UPDATE live_state SET quantity = '1', entry_cost = '1', realized_pnl = '1'")
+
+            connection.execute(
+                "INSERT INTO live_deferred_sell_orders (client_id, buy_client_id) VALUES ('linked-stop', ?)",
+                (buy.client_id,),
+            )
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "linked protective"):
+                connection.execute(insert, ("linked-stop", "SELL", 90_001, 90_002))
+            connection.execute(insert, ("linked-stop", "SELL", 90_002, 90_002))
+
+        self.assertEqual(self.store.snapshot(), baseline)
+        self.assertEqual(self.store.pending_order().client_id, "linked-stop")
+        self.assertTrue(self.store.pending_order().fee_accounting_pending)
+
     def test_missing_order_recovery_requires_two_checks_and_preserves_the_audit_after_restart(self):
         before = self.store.set_settings(True, Decimal("8"), 100)
         order = self.claim()

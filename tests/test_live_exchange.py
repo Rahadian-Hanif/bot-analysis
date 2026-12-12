@@ -16,7 +16,8 @@ from bot.live_exchange import (
 
 CREDENTIALS = Credentials("test-key", "test-secret")
 TIMESTAMP = 1700000000000
-CLIENT_ID = "live-test-001"
+CLIENT_ID = "705001700000000000"
+LEGACY_CLIENT_ID = "live-test-001"
 
 
 def _response(data):
@@ -63,7 +64,7 @@ class LiveExchangeTests(unittest.IsolatedAsyncioTestCase):
                     "quantity": "0.00015", "price": "50000", "clientId": CLIENT_ID,
                     "timestamp": str(TIMESTAMP), "recvWindow": "5000",
                 })
-                return _response(_order(status=0, executedQty="0", executedQuoteQty="0"))
+                return _response(_order(clientId=int(CLIENT_ID), status=0, executedQty="0", executedQuoteQty="0"))
             if request.url.path.endswith("/detail"):
                 self.assertEqual(request.url.params["orderId"], "55")
                 return _response(_order(taxFee="0.015", taxFeeAsset="USDT"))
@@ -159,6 +160,54 @@ class LiveExchangeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(failure.exception.http_status)
         self.assertIsNone(failure.exception.exchange_code)
 
+    async def test_invalid_client_id_is_rejected_only_on_a_definitive_response(self):
+        for status, code, message, rejected in (
+            (200, 3703, "Invalid client ID.", True),
+            (400, 3703, "Invalid client ID.", True),
+            (200, 3703, "Other private message", False),
+            (200, 3704, "Invalid client ID.", False),
+            (307, 3703, "Invalid client ID.", False),
+            (408, 3703, "Invalid client ID.", False),
+            (429, 3703, "Invalid client ID.", False),
+            (503, 3703, "Invalid client ID.", False),
+        ):
+            with self.subTest(status=status, code=code, message=message):
+                requests = []
+
+                def handle(request):
+                    requests.append(request.method)
+                    if request.method == "GET":
+                        return _time_response()
+                    return httpx.Response(status, json={"code": code, "message": message})
+
+                async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+                    with self.assertRaises(VenueError) as failure:
+                        await submit_order(
+                            client, CREDENTIALS, side="BUY", price=Decimal("50000"),
+                            quantity=Decimal("0.00015"), client_id=CLIENT_ID,
+                        )
+                self.assertEqual(isinstance(failure.exception, OrderRejected), rejected)
+                if rejected:
+                    self.assertEqual(str(failure.exception), "Tokocrypto menolak format ID order.")
+                    self.assertFalse(failure.exception.permission_denied)
+                self.assertNotIn(message, str(failure.exception))
+                self.assertEqual(failure.exception.http_status, status)
+                self.assertEqual(failure.exception.exchange_code, code)
+                self.assertEqual(requests, ["GET", "POST"])
+
+    async def test_new_submissions_require_the_numeric_client_id_before_any_request(self):
+        def handle(request):
+            self.fail("Invalid IDs must be rejected before any network request")
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            for client_id in (LEGACY_CLIENT_ID, f"0{CLIENT_ID[1:]}", CLIENT_ID[:-1], "٧" + CLIENT_ID[1:]):
+                with self.subTest(client_id=client_id):
+                    with self.assertRaises(OrderNotSent):
+                        await submit_order(
+                            client, CREDENTIALS, side="BUY", price=Decimal("50000"),
+                            quantity=Decimal("0.00015"), client_id=client_id,
+                        )
+
     async def test_stale_reservation_is_not_posted_using_exchange_time(self):
         def handle(request):
             self.assertEqual(request.method, "GET")
@@ -182,7 +231,9 @@ class LiveExchangeTests(unittest.IsolatedAsyncioTestCase):
                         return _time_response()
                     if name == "orders":
                         self.assertEqual(request.url.params["startTime"], str(TIMESTAMP - 60000))
-                        return _response({"list": [_order(orderId="99", clientId="another"), _order()]})
+                        return _response({"list": [
+                            _order(orderId="99", clientId=int(CLIENT_ID) + 1), _order(clientId=int(CLIENT_ID)),
+                        ]})
                     if name == "detail":
                         return _response(_order(taxFee="0", taxFeeAsset="USDT"))
                     return _response({"list": [_trade(commissionAsset=fee_asset)]})
@@ -192,20 +243,21 @@ class LiveExchangeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.order_id, "55")
                 self.assertEqual(result.fees_complete, fee_asset == "BTC")
 
-    async def test_order_lookup_checks_recent_history_when_the_time_filter_misses(self):
+    async def test_order_lookup_checks_recent_history_for_legacy_ids_when_the_time_filter_misses(self):
         def handle(request):
             self.assertEqual(request.method, "GET")
             if request.url.path.endswith("/time"):
                 return _time_response()
-            record = _order(executedQty="0", executedQuoteQty="0")
+            record = _order(clientId=LEGACY_CLIENT_ID, executedQty="0", executedQuoteQty="0")
             if request.url.path.endswith("/orders"):
                 return _response({"list": [] if "startTime" in request.url.params else [record]})
             self.assertTrue(request.url.path.endswith("/detail"))
             self.assertEqual(request.url.params["orderId"], "55")
+            self.assertEqual(request.url.params["clientId"], LEGACY_CLIENT_ID)
             return _response(record)
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
-            found = await find_order(client, CREDENTIALS, client_id=CLIENT_ID, created_ms=TIMESTAMP)
+            found = await find_order(client, CREDENTIALS, client_id=LEGACY_CLIENT_ID, created_ms=TIMESTAMP)
         self.assertEqual(found.order_id, "55")
         self.assertEqual(found.status, "expired")
 
@@ -241,6 +293,7 @@ class LiveExchangeTests(unittest.IsolatedAsyncioTestCase):
             ("2", {"list": [_order()]}, False),
             ("trades", {"list": [_trade()]}, False),
             ("-1", {"list": [_order(createTime=TIMESTAMP - 61000)]}, False),
+            ("-1", {"list": [_order(clientId=int(CLIENT_ID), createTime=TIMESTAMP - 61000)]}, False),
             ("-1", {"list": [_order(clientId="another", createTime=TIMESTAMP)]}, False),
             ("spot", {"canTrade": 1, "accountAssets": [{"asset": "BTC", "free": "0", "locked": "0.0001"}]}, False),
             ("2", {"list": [], "total": 1}, None),

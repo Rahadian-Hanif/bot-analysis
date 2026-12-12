@@ -398,9 +398,10 @@ class LiveStore:
             raise ValueError("The order price and quantity must be positive and finite")
         if decision is not None and (decision.candle_close, decision.action) != (candle_close, side):
             raise ValueError("The decision must match the reserved order")
-        client_id = f"aris-live-btc-{candle_close}"
-        if len(client_id) > 32:
-            raise ValueError("The client order ID exceeds 32 characters")
+        if candle_close >= 10**15:
+            raise ValueError("The candle timestamp exceeds 15 digits")
+        # Reserve a fixed prefix and encode the candle close as a Tokocrypto decimal client ID.
+        client_id = f"705{candle_close:015d}"
 
         with self._write() as connection:
             state = _read_state(connection)

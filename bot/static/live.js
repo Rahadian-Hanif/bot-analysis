@@ -122,6 +122,9 @@
       if (submission.length) {
         const diagnostic = document.createElement("small");
         diagnostic.className = "execution";
+        if (order.submission_http_status === 200 && order.submission_exchange_code === 3703) {
+          submission.unshift("Format ID order ditolak Tokocrypto");
+        }
         diagnostic.textContent = submission.join(" · ");
         status.append(diagnostic);
       }

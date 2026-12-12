@@ -86,7 +86,7 @@ class LiveStoreTests(unittest.TestCase):
                 """
                 INSERT INTO live_orders (client_id, candle_close, created_ms, side, price, quantity,
                                          order_id, status, executed_qty, executed_quote)
-                VALUES ('existing', 100, 200, 'BUY', '20', '0.25', '1', 'filled', '0.25', '5')
+                VALUES ('aris-live-btc-100', 100, 200, 'BUY', '20', '0.25', '1', 'filled', '0.25', '5')
                 """
             )
         store = LiveStore(path)
@@ -99,7 +99,7 @@ class LiveStoreTests(unittest.TestCase):
         self.assertEqual(state.daily_loss_limit(Decimal("30")), Decimal("30"))
         self.assertIsNone(state.max_daily_buy_orders)
         self.assertEqual(store.daily_buy_orders(200), 1)
-        self.assertEqual(store.recent_orders()[0].client_id, "existing")
+        self.assertEqual(store.recent_orders()[0].client_id, "aris-live-btc-100")
 
     def test_concurrent_claim_has_one_winner_and_unknown_order_survives_restart(self):
         self.store.set_settings(True, Decimal("8"), 100)
@@ -113,6 +113,7 @@ class LiveStoreTests(unittest.TestCase):
             winners = [order for order in pool.map(compete, (101, 102)) if order]
         self.assertEqual(len(winners), 1)
         order = winners[0]
+        self.assertRegex(order.client_id, r"^[1-9][0-9]{17}$")
         restarted = LiveStore(self.path)
         restarted.initialize()
         self.store = restarted
@@ -121,7 +122,9 @@ class LiveStoreTests(unittest.TestCase):
         self.assertIsNone(self.claim(103))
         self.settle(order.client_id, order_id=None, status="rejected", qty="0", quote="0")
         self.assertIsNone(self.claim(order.candle_close))
-        self.assertIsNotNone(self.claim(103))
+        new_order = self.claim(103)
+        self.assertIsNotNone(new_order)
+        self.assertNotEqual(new_order.client_id, order.client_id)
 
     def test_missing_order_recovery_requires_two_checks_and_preserves_the_audit_after_restart(self):
         before = self.store.set_settings(True, Decimal("8"), 100)

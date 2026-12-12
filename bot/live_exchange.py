@@ -28,6 +28,7 @@ _STATUS = {
 _TERMINAL = frozenset({"filled", "canceled", "rejected", "expired"})
 _DEFINITE_REJECTIONS = frozenset({-1013, -1021, -1022, -1100, -1102, -1111, -1121, -2014, -2015})
 _UNKNOWN_CODES = frozenset({-1000, -1001, -1006, -1007})
+_INVALID_CLIENT_ID_CODE = 3703
 _RECONCILIATION_LIMIT = 200
 _SUBMISSION_CLOCK_SKEW_MS = 60_000
 _SUBMISSION_HISTORY_GRACE_MS = 10 * 60_000
@@ -267,8 +268,18 @@ async def read_market(client: httpx.AsyncClient, credentials: Credentials) -> Ma
     )
 
 
+def _matches_client_id(value: object, client_id: str) -> bool:
+    if type(value) is int and value > 0:
+        value = str(value)
+    return value == client_id
+
+
 def _order_report(row: object, client_id: str) -> OrderReport:
-    if not isinstance(row, dict) or row.get("clientId") != client_id or row.get("symbol") not in {_SYMBOL, _PUBLIC_SYMBOL}:
+    if (
+        not isinstance(row, dict)
+        or not _matches_client_id(row.get("clientId"), client_id)
+        or row.get("symbol") not in {_SYMBOL, _PUBLIC_SYMBOL}
+    ):
         raise VenueError(_INVALID)
     order_id = str(row.get("orderId"))
     status = _STATUS.get(str(row.get("status")))
@@ -289,13 +300,21 @@ def _permission_denied(payload: dict) -> bool:
     ))
 
 
+def _invalid_client_id(payload: dict) -> bool:
+    message = payload.get("msg", payload.get("message"))
+    return (
+        type(payload.get("code")) is int and payload["code"] == _INVALID_CLIENT_ID_CODE
+        and isinstance(message, str) and message.strip().casefold().removesuffix(".") == "invalid client id"
+    )
+
+
 def _explicit_rejection(response: httpx.Response, payload: dict) -> bool:
-    if response.status_code >= 500 or response.is_redirect or response.status_code in (408, 418, 429):
+    if not (response.is_success or response.is_client_error) or response.status_code in (408, 418, 429):
         return False
     code = payload.get("code")
     if type(code) is not int or code == 0 or code in _UNKNOWN_CODES:
         return False
-    if code in _DEFINITE_REJECTIONS or _permission_denied(payload):
+    if code in _DEFINITE_REJECTIONS or _permission_denied(payload) or _invalid_client_id(payload):
         return True
     message = str(payload.get("msg", payload.get("message", ""))).casefold()
     return any(part in message for part in (
@@ -314,7 +333,7 @@ async def submit_order(
     latest_submission_ms: int | None = None,
 ) -> OrderReport:
     """Send exactly one limit IOC order for a previously recorded client ID."""
-    if side not in {"BUY", "SELL"} or not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", client_id):
+    if side not in {"BUY", "SELL"} or not re.fullmatch(r"[1-9][0-9]{17}", client_id):
         raise OrderNotSent("Sisi atau ID order tidak valid.")
     if not (price.is_finite() and price > 0 and quantity.is_finite() and quantity > 0):
         raise OrderNotSent("Harga atau kuantitas order tidak valid.")
@@ -349,8 +368,12 @@ async def submit_order(
         except VenueError:
             raise VenueError(_UNKNOWN, **diagnostic) from None
     if _explicit_rejection(response, payload):
+        message = (
+            "Tokocrypto menolak format ID order." if _invalid_client_id(payload)
+            else "Tokocrypto menolak order. Periksa izin Spot Trading, saldo, dan aturan pasar."
+        )
         raise OrderRejected(
-            "Tokocrypto menolak order. Periksa izin Spot Trading, saldo, dan aturan pasar.",
+            message,
             permission_denied=_permission_denied(payload), **diagnostic,
         )
     raise VenueError(_UNKNOWN, **diagnostic)
@@ -421,10 +444,10 @@ async def find_order(
         history = await _signed_get(client, credentials, "/orders", {
             **query, "startTime": max(0, created_ms - _SUBMISSION_CLOCK_SKEW_MS),
         })
-        matched = [row for row in _history_rows(history) if row.get("clientId") == client_id]
+        matched = [row for row in _history_rows(history) if _matches_client_id(row.get("clientId"), client_id)]
         if not matched:
             recent = await _signed_get(client, credentials, "/orders", query)
-            matched = [row for row in _history_rows(recent) if row.get("clientId") == client_id]
+            matched = [row for row in _history_rows(recent) if _matches_client_id(row.get("clientId"), client_id)]
         if not matched:
             return None
         if len(matched) != 1:
@@ -468,7 +491,7 @@ async def probe_unknown_submission(
     # A second historical query catches exact IDs and any time-filter omissions.
     recent = await _signed_get(client, credentials, "/orders", {**query, "type": -1})
     for row in _history_rows(recent, complete=True):
-        if row.get("clientId") == client_id:
+        if _matches_client_id(row.get("clientId"), client_id):
             return False
         created = str(row.get("createTime"))
         if row.get("symbol") not in {_SYMBOL, _PUBLIC_SYMBOL} or not re.fullmatch(r"[0-9]{1,20}", created):

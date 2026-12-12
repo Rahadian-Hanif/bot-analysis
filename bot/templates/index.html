@@ -13,8 +13,8 @@
   <script src="/static/signal_quality.js?v=1" defer></script>
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
-  <script src="/static/live.js?v=6" defer></script>
-  <script src="/static/live_report.js?v=2" defer></script>
+  <script src="/static/live.js?v=7" defer></script>
+  <script src="/static/live_report.js?v=3" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Ke konten utama</a>
@@ -387,10 +387,13 @@
             <button id="trading-save" class="button" type="submit" disabled>Simpan pengaturan</button>
             <button id="trading-reset" class="button" type="button" hidden>Batalkan perubahan</button>
             <button id="trading-activate" class="button" type="button" disabled>Aktifkan live</button>
-            <button id="trading-pause" class="button" type="button" hidden>Jeda live</button>
+            <button id="trading-buy-toggle" class="button" type="button" aria-describedby="trading-buy-toggle-note" hidden>Jeda BUY</button>
+            <button id="trading-pause" class="button" type="button" hidden>Jeda semua</button>
           </div>
         </form>
         <div class="trading-worker" role="status">
+          <p id="trading-buy-toggle-note" class="subtle" hidden>Jeda BUY menghentikan pembelian baru. Proteksi SELL tetap berjalan. Order yang sudah dikirim tetap diperiksa.</p>
+          <p id="trading-buy-paused" hidden>BUY dijeda.</p>
           <p id="trading-worker-message" class="subtle"></p>
           <p id="trading-pending" class="subtle" hidden>Menunggu konfirmasi status order terakhir dari Tokocrypto.</p>
           <p id="trading-daily-halt" class="subtle" hidden>Batas rugi harian tercapai. Pembelian dijeda.</p>
@@ -435,7 +438,7 @@
       <section id="live-report-decisions" class="panel history-panel live-report" aria-labelledby="live-decisions-title">
         <div class="panel-heading">
           <h2 id="live-decisions-title">Riwayat keputusan live</h2>
-          <button class="button" id="live-report-refresh" type="button" aria-controls="live-report-decisions live-report-evaluation">Segarkan laporan</button>
+          <button class="button" id="live-report-refresh" type="button" aria-controls="live-report-decisions live-report-evaluation live-report-execution live-report-settings-history">Segarkan laporan</button>
         </div>
         <p id="live-report-decisions-status" class="subtle live-report-note" role="status" hidden></p>
         <p id="live-report-cost-policy" class="subtle live-report-note" hidden></p>
@@ -464,6 +467,29 @@
           <table>
             <thead><tr><th scope="col">Candle (WIB)</th><th scope="col">Sisi</th><th scope="col" class="number">Terisi (BTC)</th><th scope="col" class="number">Harga live (USDT)</th><th scope="col" class="number">Harga paper (USDT)</th><th scope="col" class="number">Biaya live (USDT)</th><th scope="col" class="number">Biaya paper (USDT)</th><th scope="col" class="number">Selisih (bps)</th></tr></thead>
             <tbody id="live-report-evaluation-body"><tr><td class="table-empty" colspan="8">Memuat evaluasi…</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="live-report-execution" class="panel history-panel live-report" aria-labelledby="live-execution-title">
+        <h2 id="live-execution-title">Kualitas eksekusi</h2>
+        <p id="live-report-execution-status" class="subtle live-report-note" role="status" hidden></p>
+        <p class="subtle live-report-note">Selisih positif berarti harga eksekusi lebih mahal saat beli atau lebih murah saat jual. Tanda — berarti data belum tersedia.</p>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="Kualitas eksekusi order riil">
+          <table>
+            <thead><tr><th scope="col">Waktu (WIB)</th><th scope="col">Sisi</th><th scope="col">Status</th><th scope="col">Durasi</th><th scope="col" class="number">Harga (USDT)</th><th scope="col" class="number">Selisih (bps)</th><th scope="col" class="number">Biaya (USDT)</th></tr></thead>
+            <tbody id="live-report-execution-body"><tr><td class="table-empty" colspan="7">Memuat eksekusi…</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="live-report-settings-history" class="panel history-panel live-report" aria-labelledby="live-settings-history-title">
+        <h2 id="live-settings-history-title">Riwayat perubahan pengaturan</h2>
+        <p id="live-report-settings-history-status" class="subtle live-report-note" role="status" hidden></p>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="Riwayat perubahan pengaturan live">
+          <table>
+            <thead><tr><th scope="col">Waktu (WIB)</th><th scope="col">Diubah oleh</th><th scope="col">Pengaturan</th><th scope="col">Sebelum</th><th scope="col">Sesudah</th></tr></thead>
+            <tbody id="live-report-settings-history-body"><tr><td class="table-empty" colspan="5">Memuat riwayat…</td></tr></tbody>
           </table>
         </div>
       </section>

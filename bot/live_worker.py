@@ -13,6 +13,7 @@ import httpx
 
 from .config import Settings, database_path, is_recent
 from .live_entry_cost import estimate_entry_cost
+from .live_execution import record_execution_result
 from .live_exchange import (
     Credentials, MarketSnapshot, OrderNotSent, OrderRejected, OrderReport, VenueError,
     find_order, probe_unknown_submission, read_market, submit_order,
@@ -34,6 +35,12 @@ BALANCE_MISMATCH = "Saldo BTC tersedia lebih kecil dari posisi bot. Periksa tran
 SPOT_UNAVAILABLE = "Akun Tokocrypto sedang tidak mengizinkan perdagangan spot."
 ENTRY_COST_LIMIT = "Perkiraan kenaikan bid untuk impas melampaui batas biaya BUY."
 FEES_DEFERRED = "BUY terkonfirmasi. BUY baru dijeda, proteksi posisi memakai cadangan biaya sampai rekonsiliasi selesai."
+BUY_PAUSED = "BUY dijeda. Pemeriksaan untuk SELL protektif tetap aktif."
+BUY_WAIT_NEW_CANDLE = "Menunggu candle baru setelah BUY dilanjutkan."
+
+
+class SubmissionInFlight(RuntimeError):
+    """A reservation was already submitted or is no longer owned by this caller."""
 
 
 def now_ms() -> int:
@@ -96,6 +103,8 @@ def propose_order(
         return None, "Posisi BTC bot belum memenuhi ukuran minimum untuk dijual."
     if signal != "BUY":
         return None, "Menunggu sinyal BUY baru."
+    if state.buy_paused:
+        return None, BUY_PAUSED
     if state.max_daily_buy_orders is not None and daily_buy_orders >= state.max_daily_buy_orders:
         return None, "Batas jumlah pembelian harian tercapai. Bot menunggu hari WIB berikutnya."
 
@@ -134,6 +143,14 @@ class LiveWorker:
             self.settings.intrabar_stop_mode, status, message, now_ms(), bid, trigger_price,
         ))
 
+    def execution_result(
+        self, order: LiveOrder, *, last_fill_ms: int | None = None, message: str | None = None,
+    ) -> None:
+        try:
+            record_execution_result(self.store.path, client_id=order.client_id, last_fill_ms=last_fill_ms, message=message)
+        except sqlite3.Error as error:
+            logger.warning("Order %s execution report could not be saved (%s)", order.client_id, type(error).__name__)
+
     def apply_report(self, order: LiveOrder, report: OrderReport) -> None:
         self.store.remember_order_id(order.client_id, report.order_id)
         if (order.side == "BUY" and report.details_confirmed and not report.fees_complete
@@ -156,6 +173,8 @@ class LiveWorker:
             executed_qty=report.executed_qty, executed_quote=report.executed_quote,
             commission_base=report.commission_base, commission_quote=report.commission_quote,
         )
+        if report.last_fill_ms is not None:
+            self.execution_result(order, last_fill_ms=report.last_fill_ms)
         self.activity("watching", "Status order sudah dikonfirmasi melalui Tokocrypto.")
 
     async def read_order(
@@ -206,29 +225,54 @@ class LiveWorker:
 
     async def send(
         self, client: httpx.AsyncClient, credentials: Credentials, order: LiveOrder, *, quote_expires_ms: int | None = None,
+        expected_revision: int | None = None, signal_ms: int | None = None,
     ) -> None:
         submission_deadline = order.created_ms + ORDER_SUBMISSION_WINDOW_MS
         if quote_expires_ms is not None:
             submission_deadline = min(submission_deadline, quote_expires_ms)
+
+        def before_post() -> None:
+            sent_ms = now_ms()
+            if sent_ms >= submission_deadline:
+                raise OrderNotSent("Masa pengiriman order sudah berakhir.")
+            authorization = self.store.authorize_submission(
+                order, sent_ms, expected_revision=expected_revision, fee_rate=self.settings.live_fee_rate,
+                fee_reserve=FEE_RESERVE, signal_ms=signal_ms,
+            )
+            if authorization == "blocked":
+                raise OrderNotSent("Pengaturan atau batas risiko berubah sebelum order dikirim.")
+            if authorization != "allowed":
+                raise SubmissionInFlight
+
         try:
             report = await submit_order(
                 client, credentials, side=order.side, price=order.price,
                 quantity=order.quantity, client_id=order.client_id,
                 latest_submission_ms=submission_deadline,
+                before_post=before_post,
             )
+        except SubmissionInFlight:
+            return
         except (OrderRejected, OrderNotSent) as error:
-            if error.http_status is not None or error.exchange_code is not None:
-                self.store.note_uncertain_submission(
-                    order.client_id, http_status=error.http_status, exchange_code=error.exchange_code,
+            if isinstance(error, OrderNotSent):
+                if not self.store.reject_unsent_order(order.client_id):
+                    return
+            else:
+                if error.http_status is not None or error.exchange_code is not None:
+                    self.store.note_uncertain_submission(
+                        order.client_id, http_status=error.http_status, exchange_code=error.exchange_code,
+                    )
+                self.store.settle_order(
+                    order.client_id, order_id=None, status="rejected", executed_qty=ZERO,
+                    executed_quote=ZERO, commission_base=ZERO, commission_quote=ZERO,
                 )
-            self.store.settle_order(
-                order.client_id, order_id=None, status="rejected", executed_qty=ZERO,
-                executed_quote=ZERO, commission_base=ZERO, commission_quote=ZERO,
-            )
+            self.execution_result(order, message=str(error))
             if isinstance(error, OrderRejected) and error.permission_denied:
                 latest = self.store.snapshot()
                 try:
-                    self.store.set_settings(False, latest.order_limit, now_ms(), expected_revision=latest.revision)
+                    self.store.set_settings(
+                        False, latest.order_limit, now_ms(), expected_revision=latest.revision, actor="system:tokocrypto",
+                    )
                 except LiveSettingsConflict:
                     pass
             self.activity("error", str(error))
@@ -238,6 +282,7 @@ class LiveWorker:
             self.store.note_uncertain_submission(
                 order.client_id, http_status=error.http_status, exchange_code=error.exchange_code,
             )
+            self.execution_result(order, message=str(error))
             logger.warning(
                 "Order %s submission unconfirmed (HTTP=%s, exchange_code=%s)",
                 order.client_id, error.http_status, error.exchange_code,
@@ -293,7 +338,10 @@ class LiveWorker:
             self.activity("waiting", reason)
             return True
         self.stop_activity("triggered", "Ambang stop-loss tercapai. SELL limit IOC dicadangkan.", **prices)
-        await self.send(client, credentials, order, quote_expires_ms=market.quote_expires_ms)
+        await self.send(
+            client, credentials, order, quote_expires_ms=market.quote_expires_ms,
+            expected_revision=state.revision, signal_ms=created_at,
+        )
         return True
 
     async def reconcile_deferred_buy(
@@ -319,6 +367,8 @@ class LiveWorker:
                 executed_qty=report.executed_qty, executed_quote=report.executed_quote,
                 commission_base=report.commission_base, commission_quote=report.commission_quote,
             )
+            if report.last_fill_ms is not None:
+                self.execution_result(order, last_fill_ms=report.last_fill_ms)
             self.activity("watching", "Biaya BUY terkonfirmasi dan posisi bersih sudah direkonsiliasi.")
             return
         state = self.store.protective_state(FEE_RESERVE)
@@ -440,6 +490,8 @@ class LiveWorker:
 
         buy_orders = self.store.daily_buy_orders(checked_at) if current.max_daily_buy_orders is not None else 0
         candidate, reason = propose_order(current, signal, market, self.settings, daily_buy_orders=buy_orders)
+        if candidate is not None and candidate.side == "BUY" and close <= current.buy_resumed_since_ms:
+            candidate, reason = None, BUY_WAIT_NEW_CANDLE
         entry_cost = None
         if signal == "BUY" and (candidate is None or candidate.side == "BUY"):
             entry_cost = estimate_entry_cost(
@@ -466,7 +518,10 @@ class LiveWorker:
         self.last_checked = (close, current.revision)
         if order is not None:
             # A durable reservation precedes the only POST. On restart the pending branch only queries it.
-            await self.send(client, credentials, order, quote_expires_ms=market.quote_expires_ms)
+            await self.send(
+                client, credentials, order, quote_expires_ms=market.quote_expires_ms,
+                expected_revision=current.revision, signal_ms=close,
+            )
 
 
 async def run() -> None:

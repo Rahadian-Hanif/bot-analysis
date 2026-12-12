@@ -23,6 +23,7 @@ from .auth_store import AuthStore
 from .config import Settings, database_path, is_recent
 from .evaluate import dashboard_evaluation
 from .live_evaluation import live_evaluation
+from .live_execution import execution_report
 from .live_store import LiveSettingsConflict, LiveStore, live_database_path
 from .order_market import MarketRulesError
 from .order_preview import preview_spot_order
@@ -76,9 +77,14 @@ def get_auth(request: Request) -> DashboardAuth:
 Auth = Annotated[DashboardAuth, Depends(get_auth)]
 
 
-def require_login(request: Request, auth: Auth) -> None:
-    if auth.authenticated_user(request) is None:
+def require_login(request: Request, auth: Auth) -> str:
+    username = auth.authenticated_user(request)
+    if username is None:
         raise HTTPException(401, "Silakan masuk untuk membuka dashboard.")
+    return username
+
+
+AuthenticatedUser = Annotated[str, Depends(require_login)]
 
 
 class Credentials(BaseModel):
@@ -268,6 +274,7 @@ async def tokocrypto_order_preview() -> dict:
 
 class LiveSettingsUpdate(BaseModel):
     enabled: bool
+    buy_paused: bool | None = Field(default=None, strict=True)
     order_limit_usdt: str = Field(pattern=r"^[0-9]{1,8}(?:\.[0-9]{1,8})?$")
     revision: int = Field(ge=0, lt=2**63)
     max_daily_loss_usdt: str | None = Field(default=None, pattern=r"^[0-9]{1,8}(?:\.[0-9]{1,8})?$")
@@ -283,6 +290,7 @@ def _public_live_status(store: LiveStore, settings: Settings) -> dict:
     ]
     return {
         "enabled": state.enabled,
+        "buy_paused": state.buy_paused,
         "order_limit_usdt": format(state.order_limit, "f"),
         "revision": state.revision,
         "activity_state": state.activity_state,
@@ -348,8 +356,34 @@ def live_trading_evaluation() -> dict:
         raise HTTPException(503, "Evaluasi live sementara tidak tersedia.") from None
 
 
-@app.put("/api/trading/live", dependencies=[Depends(require_login)])
-def update_live_settings(body: LiveSettingsUpdate, request: Request, auth: Auth) -> dict:
+@app.get("/api/trading/live/execution", dependencies=[Depends(require_login)])
+def live_trading_execution(limit: int = Query(default=30, ge=1, le=100)) -> dict:
+    try:
+        return execution_report(LiveStore(live_database_path()), limit=limit)
+    except (sqlite3.Error, ValueError, ArithmeticError):
+        raise HTTPException(503, "Laporan eksekusi sementara tidak tersedia.") from None
+
+
+@app.get("/api/trading/live/settings-history", dependencies=[Depends(require_login)])
+def live_settings_history(limit: int = Query(default=30, ge=1, le=100)) -> dict:
+    try:
+        store = LiveStore(live_database_path())
+        changes = []
+        for change in store.settings_history(limit):
+            row = asdict(change)
+            for side in ("before", "after"):
+                row[side] = {
+                    key: format(value, "f") if isinstance(value, Decimal) else value
+                    for key, value in row[side].items()
+                }
+            changes.append(row)
+        return {"changes": changes}
+    except (sqlite3.Error, ValueError, ArithmeticError):
+        raise HTTPException(503, "Riwayat pengaturan sementara tidak tersedia.") from None
+
+
+@app.put("/api/trading/live")
+def update_live_settings(body: LiveSettingsUpdate, request: Request, auth: Auth, actor: AuthenticatedUser) -> dict:
     validate_origin(request, auth.settings)
     limit = Decimal(body.order_limit_usdt)
     if limit <= 0:
@@ -369,7 +403,10 @@ def update_live_settings(body: LiveSettingsUpdate, request: Request, auth: Auth)
             maximum = format(settings.max_position_quote, "f")
             raise HTTPException(422, f"Batas pembelian melebihi maksimum posisi {maximum} USDT.")
         store = LiveStore(live_database_path())
-        store.set_settings(body.enabled, limit, time.time_ns() // 1_000_000, expected_revision=body.revision, **risk)
+        store.set_settings(
+            body.enabled, limit, time.time_ns() // 1_000_000, expected_revision=body.revision,
+            buy_paused=body.buy_paused, actor=actor, **risk,
+        )
         return _public_live_status(store, settings)
     except LiveSettingsConflict:
         raise HTTPException(409, "Pengaturan sudah berubah. Segarkan lalu coba lagi.") from None

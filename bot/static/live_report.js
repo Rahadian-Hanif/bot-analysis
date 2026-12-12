@@ -7,6 +7,8 @@
   const reports = [
     { name: "decisions", columns: 4, render: renderDecisions },
     { name: "evaluation", columns: 8, render: renderEvaluation },
+    { name: "execution", columns: 7, render: renderExecution },
+    { name: "settings-history", columns: 5, render: renderSettingsHistory },
   ];
   const dateFormat = new Intl.DateTimeFormat("id-ID", {
     timeZone: "Asia/Jakarta",
@@ -18,7 +20,22 @@
   const count = new Intl.NumberFormat("id-ID");
   const price = new Intl.NumberFormat("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const percent = new Intl.NumberFormat("id-ID", { style: "percent", maximumFractionDigits: 4 });
+  const fee = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 8 });
+  const signedBps = new Intl.NumberFormat("id-ID", { signDisplay: "exceptZero", maximumFractionDigits: 2 });
+  const seconds = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 2 });
   const actions = { BUY: "Beli", SELL: "Jual", HOLD: "Tahan", SKIP: "Lewati" };
+  const orderStatus = {
+    pending: "Menunggu hasil", processing: "Diproses", new: "Diterima", partial: "Terisi sebagian",
+    filled: "Terisi", rejected: "Ditolak", expired: "Kedaluwarsa", canceled: "Dibatalkan",
+    closed_without_record: "Ditutup di bot",
+  };
+  const settingsFields = [
+    ["enabled", "Mode live", (value) => value ? "Aktif" : "Dijeda"],
+    ["buy_paused", "Jeda BUY", (value) => value ? "Aktif" : "Nonaktif"],
+    ["order_limit_usdt", "Batas per BUY", (value) => `${decimal(value)} USDT`],
+    ["max_daily_loss_usdt", "Batas rugi harian", (value) => value === null ? "Bawaan server" : `${decimal(value)} USDT`],
+    ["max_daily_buy_orders", "Maksimum BUY harian", (value) => value === null ? "Tanpa batas" : count.format(value)],
+  ];
   let request;
   let timer;
 
@@ -50,6 +67,13 @@
     cell.className = className;
     cell.textContent = value;
     return cell;
+  }
+
+  function addDetail(cell, value) {
+    const detail = document.createElement("small");
+    detail.className = "execution";
+    detail.textContent = value;
+    cell.append(detail);
   }
 
   function actionCell(row, value) {
@@ -150,6 +174,65 @@
     node("evaluation-body").replaceChildren(rows);
   }
 
+  function formattedNumber(value, formatter) {
+    return typeof value === "string" && /^-?\d+(?:\.\d+)?$/.test(value) && Number.isFinite(Number(value))
+      ? formatter.format(Number(value)) : "—";
+  }
+
+  function duration(value) {
+    if (!Number.isFinite(value) || value < 0) return "—";
+    return value < 1000 ? `${count.format(value)} ms` : `${seconds.format(value / 1000)} dtk`;
+  }
+
+  function renderExecution({ orders }) {
+    if (!orders.length) {
+      emptyTable("execution", 7, "Belum ada order untuk dievaluasi.");
+      return;
+    }
+    const rows = document.createDocumentFragment();
+    for (const order of orders) {
+      const row = document.createElement("tr");
+      addCell(row, date(order.created_ms));
+      actionCell(row, order.side);
+      const status = addCell(row, orderStatus[order.status] ?? "—");
+      if (order.order_id || order.client_id) addDetail(status, `ID ${order.order_id || order.client_id}`);
+      const codes = [];
+      if (Number.isInteger(order.submission_http_status)) codes.push(`HTTP ${order.submission_http_status}`);
+      if (Number.isInteger(order.submission_exchange_code)) codes.push(`Tokocrypto ${order.submission_exchange_code}`);
+      if (codes.length) addDetail(status, codes.join(" · "));
+      if (order.message) addDetail(status, order.message);
+      const timing = addCell(row, `Sinyal → kirim ${duration(order.signal_to_send_ms)}`);
+      addDetail(timing, `Kirim → terisi ${duration(order.send_to_fill_ms)}`);
+      const prices = addCell(row, `Limit ${formattedNumber(order.limit_price_usdt, price)}`, "number");
+      addDetail(prices, `Terisi ${formattedNumber(order.fill_price_usdt, price)}`);
+      addCell(row, formattedNumber(order.price_difference_bps, signedBps), "number");
+      const fees = addCell(row, `Estimasi ${formattedNumber(order.estimated_fee_usdt, fee)}`, "number");
+      addDetail(fees, `Aktual ${formattedNumber(order.actual_fee_usdt, fee)}`);
+      rows.append(row);
+    }
+    node("execution-body").replaceChildren(rows);
+  }
+
+  function renderSettingsHistory({ changes }) {
+    const rows = document.createDocumentFragment();
+    for (const change of changes) {
+      for (const [key, label, format] of settingsFields) {
+        const before = format(change.before[key]);
+        const after = format(change.after[key]);
+        if (before === after) continue;
+        const row = document.createElement("tr");
+        addCell(row, date(change.changed_ms));
+        addCell(row, change.actor);
+        addCell(row, label);
+        addCell(row, before);
+        addCell(row, after);
+        rows.append(row);
+      }
+    }
+    if (rows.hasChildNodes()) node("settings-history-body").replaceChildren(rows);
+    else emptyTable("settings-history", 5, "Belum ada perubahan pengaturan tercatat.");
+  }
+
   function active() {
     return !tab.hidden && document.visibilityState !== "hidden";
   }
@@ -207,6 +290,11 @@
   }
 
   refresh.addEventListener("click", loadReports);
+  tab.addEventListener("live:settings-saved", () => {
+    request?.abort();
+    request = null;
+    loadReports();
+  });
   tab.addEventListener("dashboard:tab-activated", updateVisibility);
   tab.addEventListener("dashboard:tab-deactivated", updateVisibility);
   document.addEventListener("visibilitychange", updateVisibility);

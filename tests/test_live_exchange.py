@@ -71,7 +71,7 @@ class LiveExchangeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(request.url.params["orderId"], "55")
                 return _response(_order(taxFee="0.015", taxFeeAsset="USDT"))
             self.assertTrue(request.url.path.endswith("/trades"))
-            return _response({"list": [_trade()]})
+            return _response({"list": [_trade(time=str(TIMESTAMP + 250))]})
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
             result = await submit_order(
@@ -89,6 +89,7 @@ class LiveExchangeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.fees_complete)
         self.assertEqual(result.commission_base, Decimal("0.00000018"))
         self.assertEqual(result.commission_quote, Decimal("0.015"))
+        self.assertEqual(result.last_fill_ms, TIMESTAMP + 250)
 
     async def test_order_lookup_counts_exchange_fee_in_received_asset(self):
         for side, asset, commission, tax, cfx_fee, expected_fee in (

@@ -1,13 +1,15 @@
+import json
 import os
 import sqlite3
 from contextlib import closing, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .live_entry_cost import LiveEntryCost
+from .live_execution import EXECUTION_SCHEMA, record_submission
 
 
 _STATE_SCHEMA = """
@@ -180,6 +182,36 @@ CREATE TABLE IF NOT EXISTS live_risk_settings (
 )
 """
 
+_BUY_GATE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_buy_gate (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    buy_paused INTEGER NOT NULL CHECK (buy_paused IN (0, 1)),
+    buy_resumed_since_ms INTEGER NOT NULL CHECK (buy_resumed_since_ms >= 0)
+)
+"""
+
+_BUY_GATE_FENCE = """
+CREATE TRIGGER IF NOT EXISTS protect_paused_live_buys
+BEFORE INSERT ON live_orders
+WHEN NEW.side = 'BUY' AND EXISTS (
+    SELECT 1 FROM live_buy_gate
+    WHERE id = 1 AND (buy_paused = 1 OR NEW.candle_close <= buy_resumed_since_ms)
+)
+BEGIN
+    SELECT RAISE(ABORT, 'BUY is paused or predates the live BUY resume');
+END
+"""
+
+_SETTINGS_AUDIT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_settings_audit (
+    revision INTEGER PRIMARY KEY,
+    changed_ms INTEGER NOT NULL CHECK (changed_ms >= 0),
+    actor TEXT NOT NULL,
+    before_snapshot TEXT NOT NULL,
+    after_snapshot TEXT NOT NULL
+)
+"""
+
 _STATE_AMOUNT_FIELDS = ("order_limit", "quantity", "entry_cost", "realized_pnl", "day_start_equity", "max_daily_loss")
 _FILL_AMOUNT_FIELDS = ("executed_qty", "executed_quote", "commission_base", "commission_quote")
 _ENTRY_COST_FIELDS = (
@@ -219,9 +251,29 @@ class LiveState:
     heartbeat_ms: int | None
     max_daily_loss: Decimal | None = None
     max_daily_buy_orders: int | None = None
+    buy_paused: bool = False
+    buy_resumed_since_ms: int = 0
 
     def daily_loss_limit(self, default: Decimal) -> Decimal:
         return self.max_daily_loss if self.max_daily_loss is not None else default
+
+
+@dataclass(frozen=True, slots=True)
+class LiveSettingsSnapshot:
+    enabled: bool
+    buy_paused: bool
+    order_limit_usdt: Decimal
+    max_daily_loss_usdt: Decimal | None
+    max_daily_buy_orders: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class LiveSettingsAudit:
+    revision: int
+    changed_ms: int
+    actor: str
+    before: LiveSettingsSnapshot
+    after: LiveSettingsSnapshot
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,8 +329,11 @@ def live_database_path() -> str:
 def _read_state(connection: sqlite3.Connection) -> LiveState:
     row = connection.execute(
         """
-        SELECT live_state.*, risk.max_daily_loss, risk.max_daily_buy_orders
+        SELECT live_state.*, risk.max_daily_loss, risk.max_daily_buy_orders,
+               COALESCE(gate.buy_paused, 0) AS buy_paused,
+               COALESCE(gate.buy_resumed_since_ms, 0) AS buy_resumed_since_ms
         FROM live_state LEFT JOIN live_risk_settings AS risk ON risk.id = live_state.id
+        LEFT JOIN live_buy_gate AS gate ON gate.id = live_state.id
         WHERE live_state.id = 1
         """
     ).fetchone()
@@ -288,10 +343,28 @@ def _read_state(connection: sqlite3.Connection) -> LiveState:
     for field in _STATE_AMOUNT_FIELDS:
         if values[field] is not None:
             values[field] = Decimal(values[field])
-    for field in ("enabled", "daily_halted"):
+    for field in ("enabled", "daily_halted", "buy_paused"):
         values[field] = bool(values[field])
     del values["id"]
     return LiveState(**values)
+
+
+def _settings_snapshot(state: LiveState) -> LiveSettingsSnapshot:
+    return LiveSettingsSnapshot(state.enabled, state.buy_paused, state.order_limit, state.max_daily_loss,
+                                state.max_daily_buy_orders)
+
+
+def _write_settings_snapshot(snapshot: LiveSettingsSnapshot) -> str:
+    return json.dumps({key: format(value, "f") if isinstance(value, Decimal) else value
+                       for key, value in asdict(snapshot).items()})
+
+
+def _read_settings_snapshot(snapshot: str) -> LiveSettingsSnapshot:
+    values = json.loads(snapshot)
+    for key in ("order_limit_usdt", "max_daily_loss_usdt"):
+        if values[key] is not None:
+            values[key] = Decimal(values[key])
+    return LiveSettingsSnapshot(**values)
 
 
 def _daily_buy_orders(connection: sqlite3.Connection, now_ms: int) -> int:
@@ -333,6 +406,12 @@ def _get_order(connection: sqlite3.Connection, client_id: str) -> LiveOrder:
     if row is None:
         raise ValueError("The client ID does not match a reserved order")
     return _read_order(row)
+
+
+def _has_submission_intent(connection: sqlite3.Connection, client_id: str) -> bool:
+    return connection.execute(
+        "SELECT 1 FROM live_order_execution WHERE client_id = ? AND sent_ms IS NOT NULL", (client_id,),
+    ).fetchone() is not None
 
 
 def _deferred_buy(connection: sqlite3.Connection) -> LiveOrder | None:
@@ -479,6 +558,10 @@ class LiveStore:
             connection.execute(_DECISION_SCHEMA)
             connection.execute(_ENTRY_COST_SCHEMA)
             connection.execute(_RISK_SCHEMA)
+            connection.execute(_BUY_GATE_SCHEMA)
+            connection.execute(_BUY_GATE_FENCE)
+            connection.execute(_SETTINGS_AUDIT_SCHEMA)
+            connection.execute(EXECUTION_SCHEMA)
             connection.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS one_pending_order ON live_orders(status) WHERE status = 'pending'"
             )
@@ -574,11 +657,17 @@ class LiveStore:
         expected_revision: int | None = None,
         max_daily_loss: Decimal | None = None,
         max_daily_buy_orders: int | None | _Unchanged = _KEEP_BUY_LIMIT,
+        buy_paused: bool | None = None,
+        actor: str = "system",
     ) -> LiveState:
         if not order_limit.is_finite() or order_limit <= _ZERO:
             raise ValueError("The order limit must be positive and finite")
-        if now_ms < 0:
+        if type(now_ms) is not int or now_ms < 0:
             raise ValueError("The settings timestamp must not be negative")
+        if buy_paused is not None and type(buy_paused) is not bool:
+            raise ValueError("The live BUY pause must be true or false")
+        if not isinstance(actor, str) or not 0 < len(actor) <= 64 or actor != actor.strip() or not actor.isprintable():
+            raise ValueError("An audit actor must be a nonempty account or system name")
         if max_daily_loss is not None and (not max_daily_loss.is_finite() or max_daily_loss <= _ZERO):
             raise ValueError("The daily loss limit must be positive and finite")
         if (
@@ -593,9 +682,10 @@ class LiveStore:
                 raise LiveSettingsConflict("Live trading settings changed")
             loss_limit = state.max_daily_loss if max_daily_loss is None else max_daily_loss
             buy_limit = state.max_daily_buy_orders if isinstance(max_daily_buy_orders, _Unchanged) else max_daily_buy_orders
-            if (enabled, order_limit, loss_limit, buy_limit) == (
-                state.enabled, state.order_limit, state.max_daily_loss, state.max_daily_buy_orders,
-            ):
+            paused = state.buy_paused if buy_paused is None else buy_paused
+            before = _settings_snapshot(state)
+            after = LiveSettingsSnapshot(enabled, paused, order_limit, loss_limit, buy_limit)
+            if before == after:
                 return state
             if (loss_limit, buy_limit) != (state.max_daily_loss, state.max_daily_buy_orders):
                 connection.execute(
@@ -606,6 +696,16 @@ class LiveStore:
                     """,
                     (None if loss_limit is None else str(loss_limit), buy_limit),
                 )
+            if paused != state.buy_paused:
+                resumed_at = max(now_ms, state.buy_resumed_since_ms) if not paused else state.buy_resumed_since_ms
+                connection.execute(
+                    """
+                    INSERT INTO live_buy_gate (id, buy_paused, buy_resumed_since_ms) VALUES (1, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET buy_paused = excluded.buy_paused,
+                                                  buy_resumed_since_ms = excluded.buy_resumed_since_ms
+                    """,
+                    (paused, resumed_at),
+                )
             start = now_ms if enabled and not state.enabled else state.enabled_since_ms
             connection.execute(
                 """
@@ -615,7 +715,31 @@ class LiveStore:
                 """,
                 (enabled, str(order_limit), start),
             )
+            connection.execute(
+                """
+                INSERT INTO live_settings_audit (revision, changed_ms, actor, before_snapshot, after_snapshot)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (state.revision + 1, now_ms, actor, _write_settings_snapshot(before), _write_settings_snapshot(after)),
+            )
             return _read_state(connection)
+
+    def settings_history(self, limit: int = 30) -> list[LiveSettingsAudit]:
+        if type(limit) is not int or limit < 0:
+            raise ValueError("The settings audit limit must be nonnegative")
+        with closing(self._connect(read_only=True)) as connection:
+            rows = connection.execute(
+                """
+                SELECT revision, changed_ms, actor, before_snapshot, after_snapshot
+                FROM live_settings_audit ORDER BY revision DESC LIMIT ?
+                """, (limit,),
+            )
+            return [
+                LiveSettingsAudit(row["revision"], row["changed_ms"], row["actor"],
+                                  _read_settings_snapshot(row["before_snapshot"]),
+                                  _read_settings_snapshot(row["after_snapshot"]))
+                for row in rows
+            ]
 
     def daily_buy_orders(self, now_ms: int) -> int:
         with closing(self._connect(read_only=True)) as connection:
@@ -725,7 +849,10 @@ class LiveStore:
                 return None
             if expected_position is not None and expected_position != (state.quantity, state.entry_cost, state.realized_pnl):
                 return None
-            if side == "BUY" and (state.daily_halted or price * quantity > state.order_limit):
+            if side == "BUY" and (
+                state.buy_paused or candle_close <= state.buy_resumed_since_ms
+                or state.daily_halted or price * quantity > state.order_limit
+            ):
                 return None
             if side == "SELL" and quantity > state.quantity:
                 return None
@@ -768,6 +895,67 @@ class LiveStore:
                     (client_id, str(stop_trigger_price)),
                 )
             return _get_order(connection, client_id)
+
+    def authorize_submission(
+        self,
+        order: LiveOrder,
+        now_ms: int,
+        *,
+        expected_revision: int | None,
+        fee_rate: Decimal,
+        fee_reserve: Decimal,
+        signal_ms: int | None,
+    ) -> str:
+        """Record a single submission intent if the reservation still passes the live gates."""
+        _validate_fee_reserve(fee_reserve)
+        if type(now_ms) is not int or now_ms < 0:
+            raise ValueError("Submission time must be nonnegative")
+        with self._write() as connection:
+            row = connection.execute(_SELECT_ORDER + " WHERE orders.client_id = ?", (order.client_id,)).fetchone()
+            if row is None:
+                return "in_flight"
+            saved = _read_order(row)
+            if (
+                saved.status != "pending" or saved.order_id is not None
+                or (saved.side, saved.price, saved.quantity, saved.candle_close, saved.created_ms)
+                != (order.side, order.price, order.quantity, order.candle_close, order.created_ms)
+            ):
+                return "in_flight"
+            if _has_submission_intent(connection, saved.client_id):
+                return "in_flight"
+
+            state = _read_state(connection)
+            blocked = not state.enabled or saved.candle_close <= state.enabled_since_ms or now_ms < saved.created_ms
+            if saved.side == "BUY" and not blocked:
+                blocked = (
+                    state.buy_paused or saved.candle_close <= state.buy_resumed_since_ms or state.daily_halted
+                    or (expected_revision is not None and state.revision != expected_revision)
+                    or saved.price * saved.quantity * (1 + fee_reserve) > state.order_limit
+                    or (state.max_daily_buy_orders is not None
+                        and _daily_buy_orders(connection, now_ms) >= state.max_daily_buy_orders)
+                )
+            if blocked:
+                connection.execute("UPDATE live_orders SET status = 'rejected' WHERE client_id = ?", (saved.client_id,))
+                return "blocked"
+
+            armed = record_submission(
+                connection, client_id=saved.client_id, sent_ms=now_ms, signal_ms=signal_ms, estimated_fee_rate=fee_rate,
+            )
+            return "allowed" if armed else "in_flight"
+
+    def reject_unsent_order(self, client_id: str) -> bool:
+        """Release a reservation without overwriting a possible venue submission."""
+        with self._write() as connection:
+            row = connection.execute(
+                "SELECT status, order_id FROM live_orders WHERE client_id = ?", (client_id,),
+            ).fetchone()
+            if row is None or row["order_id"] is not None or row["status"] not in ("pending", "rejected"):
+                return False
+            if _has_submission_intent(connection, client_id):
+                return False
+            if row["status"] == "pending":
+                connection.execute("UPDATE live_orders SET status = 'rejected' WHERE client_id = ?", (client_id,))
+            return True
 
     def pending_order(self) -> LiveOrder | None:
         with closing(self._connect(read_only=True)) as connection:

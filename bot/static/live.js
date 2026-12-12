@@ -13,6 +13,7 @@
   const reset = field("reset");
   const activate = field("activate");
   const pause = field("pause");
+  const buyToggle = field("buy-toggle");
   const confirm = field("confirm");
   const orderLabels = {
     pending: "Menunggu hasil",
@@ -86,6 +87,9 @@
     activate.disabled = !snapshot || saving;
     pause.hidden = snapshot?.enabled !== true;
     pause.disabled = saving;
+    buyToggle.hidden = snapshot?.enabled !== true;
+    buyToggle.disabled = !snapshot || saving;
+    text("buy-toggle", snapshot?.buy_paused ? "Lanjutkan BUY" : "Jeda BUY");
   }
 
   function addCell(row, value, alignRight = false) {
@@ -178,7 +182,9 @@
     }
     text("cap-note", `Batas tersimpan ${amount(data.order_limit_usdt, "USDT")}, termasuk biaya.`);
     field("mode").dataset.state = data.enabled ? "ready" : "waiting";
-    text("mode", data.enabled ? "Live diaktifkan" : "Live dijeda");
+    text("mode", data.enabled ? "Live diaktifkan" : "Pengiriman order dijeda");
+    field("buy-toggle-note").hidden = !data.enabled;
+    field("buy-paused").hidden = !data.enabled || !data.buy_paused;
     text("worker-message", data.activity_message || "Menunggu status worker.");
     field("pending").hidden = !data.pending;
     field("daily-halt").hidden = !data.daily_halted;
@@ -307,6 +313,7 @@
       else if (draftRevision === payload.revision) draftRevision = data.revision;
       render(data);
       showMessage(success, "saved");
+      panel.dispatchEvent(new Event("live:settings-saved"));
     } catch {
       showMessage("Status penyimpanan belum terkonfirmasi. Sedang memuat pengaturan terbaru.", "error");
     } finally {
@@ -357,7 +364,8 @@
     const loss = amount(confirmation.max_daily_loss_usdt ?? snapshot.max_daily_loss_usdt, "USDT");
     const number = Object.hasOwn(confirmation, "max_daily_buy_orders") ? confirmation.max_daily_buy_orders : snapshot.max_daily_buy_orders;
     const count = number === null ? "tanpa batas jumlah pembelian" : `maksimal ${countFormat.format(number)} pembelian per hari`;
-    text("confirm-detail", `Order riil BTC/USDT memakai batas ${purchase} per pembelian termasuk biaya, batas rugi ${loss} per hari, dan ${count}.`);
+    const buyNote = snapshot.buy_paused ? " BUY masih dijeda." : "";
+    text("confirm-detail", `Order riil BTC/USDT memakai batas ${purchase} per pembelian termasuk biaya, batas rugi ${loss} per hari, dan ${count}.${buyNote}`);
     confirm.returnValue = "";
     confirm.showModal();
   });
@@ -367,8 +375,15 @@
   });
   pause.addEventListener("click", () => {
     if (snapshot?.enabled && !saving) {
-      submitSettings({ enabled: false, order_limit_usdt: snapshot.order_limit_usdt, revision: snapshot.revision }, "Trading live dijeda.", true);
+      submitSettings({ enabled: false, order_limit_usdt: snapshot.order_limit_usdt, revision: snapshot.revision }, "Semua order baru dijeda.", true);
     }
+  });
+  buyToggle.addEventListener("click", () => {
+    if (!snapshot?.enabled || saving) return;
+    const buyPaused = !snapshot.buy_paused;
+    submitSettings({
+      enabled: true, order_limit_usdt: snapshot.order_limit_usdt, revision: snapshot.revision, buy_paused: buyPaused,
+    }, buyPaused ? "BUY dijeda. Proteksi SELL tetap berjalan." : "Jeda BUY dilepas. Pembelian mengikuti pengaturan risiko.", true);
   });
   panel.addEventListener("dashboard:tab-activated", updateVisibility);
   panel.addEventListener("dashboard:tab-deactivated", updateVisibility);

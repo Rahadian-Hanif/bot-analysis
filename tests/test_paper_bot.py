@@ -122,18 +122,23 @@ class DashboardAuthTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await client.get(path)).status_code, 401)
                     self.assertEqual((await client.get(path + "/decisions")).status_code, 401)
                     self.assertEqual((await client.get(path + "/evaluation")).status_code, 401)
+                    self.assertEqual((await client.get(path + "/execution")).status_code, 401)
+                    self.assertEqual((await client.get(path + "/settings-history")).status_code, 401)
                     settings = {"enabled": True, "order_limit_usdt": "8", "revision": 0}
                     self.assertEqual((await client.put(path, json=settings)).status_code, 401)
                     client.cookies.set(auth.settings.cookie_name, "test-session")
                     state = (await client.get(path)).json()
                     self.assertFalse(state["enabled"])
+                    self.assertFalse(state["buy_paused"])
                     self.assertEqual(state["order_limit_usdt"], "8")
                     self.assertEqual(state["max_daily_loss_usdt"], "30")
                     self.assertIsNone(state["max_daily_buy_orders"])
                     self.assertEqual(state["daily_buy_orders"], 0)
                     decisions = await client.get(path + "/decisions")
                     self.assertEqual(decisions.status_code, 200)
-                    self.assertEqual(decisions.json(), {"decisions": []})
+                    self.assertEqual(decisions.json()["decisions"], [])
+                    self.assertEqual((await client.get(path + "/execution")).json()["orders"], [])
+                    self.assertEqual((await client.get(path + "/settings-history")).json(), {"changes": []})
                     denied = await client.put(path, json=settings, headers={"Origin": "https://other.test"})
                     self.assertEqual(denied.status_code, 403)
                     origin = {"Origin": "https://bot.test"}
@@ -144,13 +149,34 @@ class DashboardAuthTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(enabled.json()["enabled"])
                     self.assertEqual(enabled.json()["max_daily_loss_usdt"], "1.25")
                     self.assertEqual(enabled.json()["max_daily_buy_orders"], 2)
+
+                    session_store.verify_session.reset_mock()
+                    buy_pause = await client.put(
+                        path, json={**settings, "revision": enabled.json()["revision"], "buy_paused": True, "actor": "forged"},
+                        headers=origin,
+                    )
+                    self.assertEqual(buy_pause.status_code, 200)
+                    session_store.verify_session.assert_called_once_with("test-session")
+                    self.assertTrue(buy_pause.json()["enabled"])
+                    self.assertTrue(buy_pause.json()["buy_paused"])
+                    self.assertEqual(buy_pause.json()["max_daily_loss_usdt"], "1.25")
+                    self.assertEqual(buy_pause.json()["max_daily_buy_orders"], 2)
+                    changes = (await client.get(path + "/settings-history")).json()["changes"]
+                    self.assertEqual(len(changes), 2)
+                    self.assertEqual(changes[0]["actor"], "admin")
+                    self.assertEqual(changes[0]["revision"], buy_pause.json()["revision"])
+                    self.assertFalse(changes[0]["before"]["buy_paused"])
+                    self.assertTrue(changes[0]["after"]["buy_paused"])
+                    self.assertEqual(changes[0]["after"]["max_daily_loss_usdt"], "1.25")
+
                     settings["enabled"] = False
                     stale = await client.put(path, json=settings, headers=origin)
                     self.assertEqual(stale.status_code, 409)
-                    settings["revision"] = enabled.json()["revision"]
+                    settings["revision"] = buy_pause.json()["revision"]
                     paused = await client.put(path, json=settings, headers=origin)
                     self.assertEqual(paused.status_code, 200)
                     self.assertFalse(paused.json()["enabled"])
+                    self.assertTrue(paused.json()["buy_paused"])
                     self.assertEqual(paused.json()["max_daily_loss_usdt"], "1.25")
                     self.assertEqual(paused.json()["max_daily_buy_orders"], 2)
                     cleared = await client.put(

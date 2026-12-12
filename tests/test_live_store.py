@@ -57,6 +57,80 @@ class LiveStoreTests(unittest.TestCase):
         self.assertEqual(self.store.snapshot(), paused)
         self.assertIsNone(self.claim(101))
 
+    def test_pausing_buys_preserves_sells_and_resume_requires_a_fresh_candle(self):
+        self.store.set_settings(True, Decimal("8"), 100)
+        buy = self.claim(101)
+        self.settle(buy.client_id)
+        paused = self.store.set_settings(True, Decimal("8"), 110, buy_paused=True, actor="admin")
+        self.store = LiveStore(self.path)
+        self.store.initialize()
+        self.assertEqual(self.store.snapshot(), paused)
+        self.assertIsNone(self.claim(111))
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "BUY is paused"):
+                connection.execute(
+                    "INSERT INTO live_orders (client_id, candle_close, created_ms, side, price, quantity) "
+                    "VALUES ('legacy', 112, 200, 'BUY', '20', '0.1')"
+                )
+        sell = self.claim(111, side="SELL", quantity="0.1")
+        self.assertIsNotNone(sell)
+        self.settle(sell.client_id, order_id="2", qty="0.1", quote="2")
+
+        resumed = self.store.set_settings(True, Decimal("8"), 160, buy_paused=False, actor="admin")
+        self.assertEqual(resumed.buy_resumed_since_ms, 160)
+        self.assertIsNone(self.claim(159))
+        self.assertIsNone(self.claim(160))
+        self.assertIsNotNone(self.claim(161))
+
+    def test_settings_audit_persists_exact_values_and_ignores_noop_or_conflict(self):
+        active = self.store.set_settings(True, Decimal("8"), 100, actor="hanif")
+        paused = self.store.set_settings(
+            True, Decimal("7.12345678"), 120, expected_revision=active.revision, max_daily_loss=Decimal("0.500001"),
+            max_daily_buy_orders=0, buy_paused=True, actor="hanif",
+        )
+        self.assertEqual(self.store.set_settings(True, Decimal("7.12345678"), 121, actor="hanif"), paused)
+        with self.assertRaises(LiveSettingsConflict):
+            self.store.set_settings(False, Decimal("8"), 125, expected_revision=active.revision, actor="hanif")
+        history = LiveStore(self.path).settings_history()
+        self.assertEqual([event.revision for event in history], [paused.revision, active.revision])
+        self.assertEqual((history[0].actor, history[0].changed_ms), ("hanif", 120))
+        self.assertEqual(history[0].before, history[1].after)
+        self.assertEqual(history[0].before.order_limit_usdt, Decimal("8"))
+        self.assertEqual(history[0].after.order_limit_usdt, Decimal("7.12345678"))
+        self.assertEqual(history[0].after.max_daily_loss_usdt, Decimal("0.500001"))
+        self.assertEqual(history[0].after.max_daily_buy_orders, 0)
+        self.assertTrue(history[0].after.buy_paused)
+        self.assertEqual(LiveStore(self.path).settings_history(1), [history[0]])
+
+    def authorize(self, order, revision):
+        return self.store.authorize_submission(
+            order, 205, expected_revision=revision, fee_rate=Decimal("0.004044"),
+            fee_reserve=Decimal("0.01"), signal_ms=order.candle_close,
+        )
+
+    def test_submission_fence_rejects_unsent_buy_but_preserves_an_armed_order(self):
+        enabled = self.store.set_settings(True, Decimal("8"), 100)
+        first = self.claim(101)
+        self.store.set_settings(True, Decimal("8"), 150, buy_paused=True)
+        self.assertEqual(self.authorize(first, enabled.revision), "blocked")
+        self.assertTrue(self.store.reject_unsent_order(first.client_id))
+        self.assertIsNone(self.store.pending_order())
+
+        resumed = self.store.set_settings(True, Decimal("8"), 160, buy_paused=False)
+        second = self.claim(161)
+        self.assertEqual(self.authorize(second, resumed.revision), "allowed")
+        self.store.set_settings(True, Decimal("8"), 206, buy_paused=True)
+        self.assertEqual(self.authorize(second, resumed.revision), "in_flight")
+        self.assertFalse(self.store.reject_unsent_order(second.client_id))
+        self.assertEqual(self.store.pending_order(), second)
+
+    def test_submission_fence_accounts_for_the_fee_allowance(self):
+        active = self.store.set_settings(True, Decimal("8"), 100)
+        order = self.claim(101, price="32")
+        self.assertIsNotNone(order)
+        self.assertEqual(self.authorize(order, active.revision), "blocked")
+        self.assertEqual(self.store.recent_orders()[0].status, "rejected")
+
     def test_api_and_worker_can_initialize_a_fresh_database_at_the_same_time(self):
         start = Barrier(2, timeout=5)
         path = self.path.parent / "concurrent-start.db"

@@ -5,6 +5,7 @@ import hmac
 import os
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
@@ -111,6 +112,7 @@ class OrderReport:
     fees_complete: bool = False
     details_confirmed: bool = False
     fees_retry_after: int | None = None
+    last_fill_ms: int | None = None
 
 
 def _amount(value: object) -> Decimal:
@@ -361,6 +363,7 @@ async def submit_order(
     client: httpx.AsyncClient, credentials: Credentials, *, side: str,
     price: Decimal, quantity: Decimal, client_id: str,
     latest_submission_ms: int | None = None,
+    before_post: Callable[[], None] | None = None,
 ) -> OrderReport:
     """Send exactly one limit IOC order for a previously recorded client ID."""
     if side not in {"BUY", "SELL"} or not re.fullmatch(r"[1-9][0-9]{17}", client_id):
@@ -379,6 +382,8 @@ async def submit_order(
         "POST", f"{_PRIVATE}/orders", content=form.encode(),
         headers={"X-MBX-APIKEY": credentials.api_key, "Content-Type": "application/x-www-form-urlencoded"},
     )
+    if before_post is not None:
+        before_post()
     try:
         response = await client.send(request, auth=None, follow_redirects=False)
     except httpx.HTTPError:
@@ -466,7 +471,12 @@ def _fees(report: OrderReport, details: dict, trades: dict) -> OrderReport:
             commissions[asset] += cfx_fee
     except VenueError:
         return report
-    return replace(report, commission_base=commissions["BTC"], commission_quote=commissions["USDT"], fees_complete=True)
+    times = [str(row.get("time")) for row in rows]
+    last_fill_ms = max(map(int, times)) if all(re.fullmatch(r"[1-9][0-9]{11,15}", value) for value in times) else None
+    return replace(
+        report, commission_base=commissions["BTC"], commission_quote=commissions["USDT"],
+        fees_complete=True, last_fill_ms=last_fill_ms,
+    )
 
 
 def _history_rows(data: dict, *, complete: bool = False) -> list[dict]:

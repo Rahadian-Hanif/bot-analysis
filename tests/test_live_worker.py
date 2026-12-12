@@ -10,8 +10,9 @@ import httpx
 
 from bot.config import Settings
 from bot.live_exchange import Credentials, MarketSnapshot, OrderReport, VenueError
+from bot.live_execution import execution_report
 from bot.live_store import LiveDecision, LiveStore
-from bot.live_worker import ENTRY_COST_LIMIT, LiveWorker, now_ms, propose_order
+from bot.live_worker import BUY_PAUSED, BUY_WAIT_NEW_CANDLE, ENTRY_COST_LIMIT, LiveWorker, now_ms, propose_order
 
 
 ZERO = Decimal(0)
@@ -104,6 +105,74 @@ class LiveWorkerTests(unittest.IsolatedAsyncioTestCase):
         candidate, message = propose_order(self.store.snapshot(), "BUY", self.market, self.settings, daily_buy_orders=1)
         self.assertIsNone(candidate)
         self.assertIn("jumlah pembelian harian", message)
+
+    async def test_pause_during_signing_blocks_post_and_leaves_an_audited_order(self):
+        requests = []
+
+        def exchange(request):
+            requests.append(request.method)
+            self.assertTrue(request.url.path.endswith("/time"))
+            state = self.store.snapshot()
+            self.store.set_settings(True, state.order_limit, now_ms(), buy_paused=True, actor="owner")
+            return httpx.Response(200, json={"code": 0, "timestamp": now_ms()})
+
+        with (
+            patch("bot.live_worker.Credentials.from_env", return_value=Credentials("fake", "fake")),
+            patch("bot.live_worker.read_status", return_value=self.source),
+            patch("bot.live_worker.read_market", return_value=self.market),
+        ):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(exchange)) as client:
+                await LiveWorker(self.store, self.settings).tick(client)
+
+        self.assertEqual(requests, ["GET"])
+        self.assertIsNone(self.store.pending_order())
+        recorded = execution_report(self.store)["orders"][0]
+        self.assertEqual(recorded["status"], "rejected")
+        self.assertIsNone(recorded["signal_to_send_ms"])
+        self.assertIn("sebelum order dikirim", recorded["message"])
+        self.assertEqual(self.store.settings_history()[0].actor, "owner")
+
+    async def test_buy_pause_allows_stop_and_records_fill_latency(self):
+        market = self._managed_position()
+        self.store.set_settings(True, Decimal("8"), now_ms(), buy_paused=True, actor="owner")
+        settings = replace(self.settings, intrabar_stop_mode="active")
+
+        async def submit(_client, _credentials, *, before_post, **order):
+            self.assertEqual(order["side"], "SELL")
+            before_post()
+            return OrderReport("99", "filled", Decimal("0.00029"), Decimal("6.96"),
+                               commission_quote=Decimal("0.02"), fees_complete=True, last_fill_ms=now_ms() + 50)
+
+        with (
+            patch("bot.live_worker.Credentials.from_env", return_value=Credentials("fake", "fake")),
+            patch("bot.live_worker.read_market", return_value=market),
+            patch("bot.live_worker.submit_order", side_effect=submit),
+        ):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: self.fail("Unexpected HTTP"))) as client:
+                await LiveWorker(self.store, settings).tick(client)
+
+        self.assertTrue(self.store.snapshot().buy_paused)
+        self.assertIsNone(self.store.pending_order())
+        recorded = execution_report(self.store)["orders"][0]
+        self.assertEqual((recorded["side"], recorded["status"]), ("SELL", "filled"))
+        self.assertGreaterEqual(recorded["send_to_fill_ms"], 50)
+        self.assertEqual(Decimal(recorded["actual_fee_usdt"]), Decimal("0.02"))
+
+    async def test_resume_ignores_buy_signal_generated_before_resume(self):
+        self.store.set_settings(True, Decimal("8"), now_ms(), buy_paused=True, actor="owner")
+        candidate, reason = propose_order(self.store.snapshot(), "BUY", self.market, self.settings)
+        self.assertEqual((candidate, reason), (None, BUY_PAUSED))
+        self.store.set_settings(True, Decimal("8"), now_ms(), buy_paused=False, actor="owner")
+        with (
+            patch("bot.live_worker.Credentials.from_env", return_value=Credentials("fake", "fake")),
+            patch("bot.live_worker.read_status", return_value=self.source),
+            patch("bot.live_worker.read_market", return_value=self.market),
+            patch("bot.live_worker.submit_order") as send,
+        ):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: self.fail("Unexpected HTTP"))) as client:
+                await LiveWorker(self.store, self.settings).tick(client)
+        send.assert_not_awaited()
+        self.assertEqual(self.store.recent_decisions()[0].reason, BUY_WAIT_NEW_CANDLE)
 
     def test_sell_uses_net_btc_and_leaves_unsellable_remainder_in_position(self):
         state = replace(self.store.snapshot(), quantity=Decimal("0.00015935"), entry_cost=Decimal("7.5988864"))

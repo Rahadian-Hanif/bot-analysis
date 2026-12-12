@@ -23,6 +23,7 @@ from .auth import SESSION_TTL_SECONDS, AuthSettings, client_key, normalize_usern
 from .auth_store import AuthStore
 from .config import Settings, database_path, is_recent
 from .evaluate import dashboard_evaluation
+from .execution_stress_report import read_stress_report
 from .forward_paper import ForwardStore
 from .live_evaluation import live_evaluation
 from .live_execution import execution_report
@@ -276,6 +277,14 @@ def forward_buy_filter_report() -> dict:
         return {"report": ForwardStore(research_directory() / "forward-paper.db").report()}
     except (OSError, sqlite3.Error, ValueError, InvalidOperation):
         raise HTTPException(503, "Laporan paper paralel sementara tidak tersedia.") from None
+
+
+@app.get("/api/research/buy-filter/stress", dependencies=[Depends(require_login)])
+def execution_stress_report() -> dict:
+    try:
+        return {"report": read_stress_report()}
+    except (OSError, ValueError):
+        raise HTTPException(503, "Laporan uji ketahanan eksekusi sementara tidak tersedia.") from None
 
 
 @asynccontextmanager

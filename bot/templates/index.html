@@ -11,6 +11,7 @@
   <script src="/static/evaluation.js?v=3" defer></script>
   <script src="/static/historical_backtest.js?v=1" defer></script>
   <script src="/static/training.js?v=1" defer></script>
+  <script src="/static/execution_stress.js?v=1" defer></script>
   <script src="/static/forward_paper.js?v=4" defer></script>
   <script src="/static/signal_quality.js?v=1" defer></script>
   <script src="/static/account.js?v=2" defer></script>
@@ -288,6 +289,33 @@
                 <tr><th scope="row">Transaksi selesai</th><td id="training-baseline-trades" class="number">—</td><td id="training-candidate-trades" class="number">—</td></tr>
                 <tr><th scope="row">BUY dilewati penyaring</th><td id="training-baseline-blocked" class="number">—</td><td id="training-candidate-blocked" class="number">—</td></tr>
               </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="execution-stress" class="panel history-panel historical-backtest" aria-labelledby="execution-stress-title" aria-busy="false">
+        <div class="panel-heading">
+          <div>
+            <h2 id="execution-stress-title">Uji ketahanan eksekusi</h2>
+            <p class="subtle">Replay paper memakai candle historis 5 menit dengan asumsi biaya, spread, keterlambatan, dan porsi order terisi.</p>
+          </div>
+          <button id="execution-stress-refresh" class="button" type="button" aria-label="Segarkan uji ketahanan eksekusi">Segarkan</button>
+        </div>
+        <p id="execution-stress-status" class="subtle signal-context" role="status" hidden></p>
+        <div id="execution-stress-report" hidden>
+          <dl class="evaluation-periods">
+            <div><dt>Pasar dan interval sinyal</dt><dd id="execution-stress-market">—</dd></div>
+            <div><dt>Periode uji (WIB)</dt><dd id="execution-stress-period">—</dd></div>
+            <div><dt>Laporan dibuat (WIB)</dt><dd id="execution-stress-generated">—</dd></div>
+            <div><dt>Asumsi bersama</dt><dd id="execution-stress-costs">—</dd></div>
+          </dl>
+          <div class="table-scroll historical-table" tabindex="0" role="region" aria-label="Hasil simulasi per skenario eksekusi">
+            <table>
+              <thead>
+                <tr><th scope="col">Skenario</th><th scope="col">Asumsi eksekusi</th><th scope="col" class="number">SMA 9/21</th><th scope="col" class="number">SMA 9/21 dengan penyaring</th></tr>
+              </thead>
+              <tbody id="execution-stress-scenarios"></tbody>
             </table>
           </div>
         </div>

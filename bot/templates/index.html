@@ -19,6 +19,7 @@
   <script src="/static/live.js?v=7" defer></script>
   <script src="/static/live_reconciliation.js?v=1" defer></script>
   <script src="/static/live_journal.js?v=1" defer></script>
+  <script src="/static/live_pnl_attribution.js?v=1" defer></script>
   <script src="/static/live_report.js?v=3" defer></script>
 </head>
 <body>
@@ -618,6 +619,30 @@
             <thead><tr><th scope="col">Posisi (WIB)</th><th scope="col">Status</th><th scope="col" class="number">Beli</th><th scope="col" class="number">Jual</th><th scope="col" class="number">Sisa BTC</th><th scope="col" class="number">Biaya aktual</th><th scope="col" class="number">P&L terealisasi</th><th scope="col">Rincian</th></tr></thead>
             <tbody id="live-journal-positions"></tbody>
           </table>
+        </div>
+      </section>
+
+      <section id="live-pnl-attribution" class="panel history-panel live-report" aria-labelledby="live-pnl-attribution-title" aria-busy="false">
+        <div class="panel-heading">
+          <h2 id="live-pnl-attribution-title">Sumber laba dan rugi live</h2>
+          <button class="button" id="live-pnl-attribution-refresh" type="button" aria-label="Segarkan sumber laba dan rugi live">Segarkan</button>
+        </div>
+        <p id="live-pnl-attribution-message" class="subtle live-report-note" role="status">Menunggu laporan penjualan…</p>
+        <div id="live-pnl-attribution-report" hidden>
+          <dl class="order-preview-values" aria-label="Ringkasan P&amp;L terealisasi dan biaya aktual">
+            <div><dt>P&amp;L sebelum biaya</dt><dd id="live-pnl-attribution-gross">—</dd></div>
+            <div><dt>Biaya BUY teralokasi</dt><dd id="live-pnl-attribution-entry-fees">—</dd></div>
+            <div><dt>Biaya SELL</dt><dd id="live-pnl-attribution-exit-fees">—</dd></div>
+            <div><dt>P&amp;L bersih</dt><dd id="live-pnl-attribution-net">—</dd></div>
+          </dl>
+          <p id="live-pnl-attribution-coverage" class="subtle live-report-note" hidden></p>
+          <p class="subtle live-report-note">Biaya BUY dibagi menurut BTC yang keluar dari posisi. Biaya dalam BTC dinilai dengan harga fill terkait. Spread memakai rata-rata tertimbang dari keputusan BUY yang tercatat.</p>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="Sumber laba dan rugi per order SELL" id="live-pnl-attribution-table" hidden>
+            <table>
+              <thead><tr><th scope="col">Waktu SELL (WIB)</th><th scope="col" class="number">Terisi</th><th scope="col" class="number">Harga rata-rata</th><th scope="col" class="number">Spread BUY</th><th scope="col" class="number">P&amp;L sebelum biaya</th><th scope="col" class="number">Biaya</th><th scope="col" class="number">P&amp;L bersih</th><th scope="col">Alasan keluar</th></tr></thead>
+              <tbody id="live-pnl-attribution-sales"></tbody>
+            </table>
+          </div>
         </div>
       </section>
 

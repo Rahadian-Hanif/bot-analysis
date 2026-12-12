@@ -46,10 +46,14 @@ class LiveStoreTests(unittest.TestCase):
 
     def test_journal_snapshot_reads_order_reason_and_last_fill_in_ledger_order(self):
         self.store.set_settings(True, Decimal("8"), 100)
+        entry_cost = estimate_entry_cost(
+            bid=Decimal("19.99"), ask=Decimal("20"), fee_rate=Decimal("0.004044"),
+            slippage=Decimal("0.001"), max_rise_bps=Decimal("120"),
+        )
         buy = self.store.claim_order(
             side="BUY", candle_close=101, price=Decimal("20"), quantity=Decimal("0.25"),
             expected_revision=self.store.snapshot().revision, created_ms=200,
-            decision=LiveDecision(101, "BUY", "BUY", "Sinyal BUY lolos pemeriksaan."),
+            decision=LiveDecision(101, "BUY", "BUY", "Sinyal BUY lolos pemeriksaan.", entry_cost=entry_cost),
         )
         self.settle(buy.client_id)
         record_execution_result(self.path, client_id=buy.client_id, last_fill_ms=220)
@@ -68,6 +72,7 @@ class LiveStoreTests(unittest.TestCase):
             (sell.client_id, "Ambang stop-loss intrakandle tercapai.", None),
         ])
         self.assertEqual(rows[1][0].executed_qty, Decimal("0.05"))
+        self.assertEqual(self.store.fill_history_snapshot(), (snapshot, rows, {buy.client_id: entry_cost.spread_bps}))
         self.assertEqual(self.store.snapshot(), final_state)
 
     def test_defaults_and_stale_settings_cannot_reenable_trading(self):

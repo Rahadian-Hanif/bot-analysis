@@ -4,7 +4,7 @@ import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -598,30 +598,45 @@ class LiveStore:
 
     def journal_snapshot(self) -> tuple[LiveState, list[tuple[LiveOrder, str | None, int | None]]]:
         """Read the full fill history and its ledger state without changing either."""
+        state, fills, _ = self.fill_history_snapshot()
+        return state, fills
+
+    def fill_history_snapshot(self) -> tuple[LiveState, list[tuple[LiveOrder, str | None, int | None]], dict[str, Decimal]]:
+        """Read fills, decision spreads and ledger state from one SQLite snapshot."""
         with closing(self._connect(read_only=True)) as connection:
             connection.execute("BEGIN")
             state = _read_state(connection)
             rows = connection.execute(
                 f"""
-                SELECT tracked.*, decisions.reason AS decision_reason, trace.last_fill_ms
+                SELECT tracked.*, decisions.reason AS decision_reason, trace.last_fill_ms, entry.spread_bps
                 FROM ({_SELECT_ORDER}) AS tracked
                 LEFT JOIN live_decisions AS decisions
                     ON decisions.candle_close = tracked.candle_close AND decisions.action = tracked.side
+                LEFT JOIN live_decision_entry_cost AS entry ON entry.candle_close = decisions.candle_close
                 LEFT JOIN live_order_execution AS trace ON trace.client_id = tracked.client_id
                 WHERE CAST(tracked.executed_qty AS NUMERIC) > 0 OR tracked.status = 'pending'
                 ORDER BY tracked.candle_close
                 """
             )
             fills = []
+            entry_spreads = {}
             for row in rows:
                 values = dict(row)
                 reason = values.pop("decision_reason")
                 filled_ms = values.pop("last_fill_ms")
+                spread_bps = values.pop("spread_bps")
                 order = _read_order(values)
                 if reason is None and order.stop_trigger_price is not None:
                     reason = "Ambang stop-loss intrakandle tercapai."
                 fills.append((order, reason, filled_ms))
-            return state, fills
+                if order.side == "BUY" and spread_bps is not None:
+                    try:
+                        spread = Decimal(spread_bps)
+                    except InvalidOperation:
+                        continue
+                    if spread.is_finite() and spread >= 0:
+                        entry_spreads[order.client_id] = spread
+            return state, fills, entry_spreads
 
     def deferred_buy(self) -> LiveOrder | None:
         with closing(self._connect(read_only=True)) as connection:

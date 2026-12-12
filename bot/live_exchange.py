@@ -241,6 +241,10 @@ def _best_level(book: dict, side: str) -> tuple[Decimal, Decimal]:
     return price, quantity
 
 
+def _best_price(book: dict, side: str) -> Decimal:
+    return _best_level(book, side)[0]
+
+
 def _filters(metadata: dict) -> dict:
     symbols = metadata.get("symbols")
     if not isinstance(symbols, list) or len(symbols) != 1 or not isinstance(symbols[0], dict):

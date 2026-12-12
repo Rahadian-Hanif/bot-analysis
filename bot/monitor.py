@@ -220,6 +220,11 @@ def _live_order_alert(order: LiveOrder) -> Alert:
     key = f"live-order:{order.client_id}:{'pending' if order.status == 'pending' else 'terminal'}"
     if order.status == "pending":
         return Alert(key, f"{subject} belum terkonfirmasi sepenuhnya. Bot menunggu konfirmasi Tokocrypto.\n{reference}")
+    if order.status == "closed_without_record":
+        return Alert(
+            key,
+            f"Catatan {subject} ditutup di bot. Dua pemeriksaan riwayat Tokocrypto tidak menemukan order atau transaksi terkait.\n{reference}",
+        )
 
     if order.executed_qty:
         fill = f"{order.executed_qty:f}"

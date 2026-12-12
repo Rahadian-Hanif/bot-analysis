@@ -111,6 +111,22 @@ class MonitorTests(unittest.TestCase):
         self.assertIn("terisi sebagian (0.0001 dari 0.00015 BTC)", alerts[0].message)
         self.assertEqual(self.observe(now + 60_003), [])
 
+    def test_unknown_order_closure_alert_distinguishes_it_from_exchange_cancellation(self):
+        now = self.start
+        store = self.live_store(now - 100)
+        order = self.claim_buy(store, now)
+        self.assertIn(f"live-order:{order.client_id}:pending", self.observe(now + 60_000))
+
+        checks = {"grace_ms": 600_000, "min_confirmation_interval_ms": 30_000}
+        self.assertFalse(store.confirm_missing_order(order.client_id, now + 610_000, **checks))
+        self.assertTrue(store.confirm_missing_order(order.client_id, now + 640_000, **checks))
+
+        alerts = observe(self.paper_path, self.monitor_path, self.settings, now + 640_001, live_path=self.live_path)
+        terminal = next(alert for alert in alerts if alert.event_key == f"live-order:{order.client_id}:terminal")
+        self.assertIn("ditutup di bot", terminal.message)
+        self.assertNotIn("dibatalkan", terminal.message)
+        self.assertNotIn(terminal.event_key, self.observe(now + 640_002))
+
     def test_first_scan_avoids_old_terminal_orders_but_keeps_old_pending(self):
         now = self.start
         store = self.live_store(now - 7_200_000)

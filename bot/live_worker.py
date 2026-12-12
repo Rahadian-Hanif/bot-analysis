@@ -14,7 +14,7 @@ import httpx
 from .config import Settings, database_path, is_recent
 from .live_exchange import (
     Credentials, MarketSnapshot, OrderNotSent, OrderRejected, OrderReport, VenueError,
-    find_order, read_market, submit_order,
+    find_order, probe_unknown_submission, read_market, submit_order,
 )
 from .live_store import LiveDecision, LiveOrder, LiveSettingsConflict, LiveState, LiveStore, live_database_path
 from .store import read_status
@@ -25,6 +25,9 @@ ZERO = Decimal(0)
 FEE_RESERVE = Decimal("0.01")
 JAKARTA = ZoneInfo("Asia/Jakarta")
 TERMINAL = frozenset({"filled", "expired", "canceled", "rejected"})
+MISSING_ORDER_GRACE_MS = 10 * 60 * 1000
+MISSING_ORDER_RECHECK_MS = 30 * 1000
+ORDER_SUBMISSION_WINDOW_MS = 60 * 1000
 
 
 def now_ms() -> int:
@@ -123,21 +126,57 @@ class LiveWorker:
         self.activity("watching", "Status order sudah dikonfirmasi melalui Tokocrypto.")
 
     async def reconcile(self, client: httpx.AsyncClient, credentials: Credentials, order: LiveOrder) -> None:
-        report = await find_order(
-            client, credentials, client_id=order.client_id, created_ms=order.created_ms, order_id=order.order_id,
-        )
-        if report is None:
-            self.activity("pending", "Tokocrypto belum mengonfirmasi status order. Pengiriman order berikutnya dijeda.")
-        else:
+        try:
+            report = await find_order(
+                client, credentials, client_id=order.client_id, created_ms=order.created_ms, order_id=order.order_id,
+            )
+        except VenueError:
+            if order.first_missing_ms is not None:
+                self.store.clear_missing_order_observation(order.client_id)
+            raise
+        if report is not None:
             self.apply_report(order, report)
+            return
+        if order.order_id is not None or now_ms() - order.created_ms < MISSING_ORDER_GRACE_MS:
+            self.activity("pending", "Tokocrypto belum mengonfirmasi status order. Pengiriman order berikutnya dijeda.")
+            return
+
+        try:
+            absent = await probe_unknown_submission(
+                client, credentials, client_id=order.client_id, created_ms=order.created_ms,
+            )
+        except VenueError:
+            if order.first_missing_ms is not None:
+                self.store.clear_missing_order_observation(order.client_id)
+            raise
+        if not absent:
+            if order.first_missing_ms is not None:
+                self.store.clear_missing_order_observation(order.client_id)
+            self.activity("pending", "Riwayat Tokocrypto belum cukup untuk menutup catatan order ini.")
+            return
+
+        closed = self.store.confirm_missing_order(
+            order.client_id, now_ms(), grace_ms=MISSING_ORDER_GRACE_MS,
+            min_confirmation_interval_ms=MISSING_ORDER_RECHECK_MS,
+        )
+        if closed:
+            logger.info("Closed local order %s after two independent history checks", order.client_id)
+            self.activity("watching", "Catatan order ditutup di bot setelah dua pemeriksaan riwayat Tokocrypto.")
+        else:
+            self.activity("pending", "Order belum ditemukan di Tokocrypto. Bot akan mengecek ulang riwayat.")
 
     async def send(self, client: httpx.AsyncClient, credentials: Credentials, order: LiveOrder) -> None:
         try:
             report = await submit_order(
                 client, credentials, side=order.side, price=order.price,
                 quantity=order.quantity, client_id=order.client_id,
+                latest_submission_ms=order.created_ms + ORDER_SUBMISSION_WINDOW_MS,
             )
         except (OrderRejected, OrderNotSent) as error:
+            if error.http_status is not None or error.exchange_code is not None:
+                self.store.note_uncertain_submission(
+                    order.client_id, http_status=error.http_status, exchange_code=error.exchange_code,
+                )
             self.store.settle_order(
                 order.client_id, order_id=None, status="rejected", executed_qty=ZERO,
                 executed_quote=ZERO, commission_base=ZERO, commission_quote=ZERO,
@@ -151,7 +190,14 @@ class LiveWorker:
             self.activity("error", str(error))
             if error.retry_after:
                 raise
-        except VenueError:
+        except VenueError as error:
+            self.store.note_uncertain_submission(
+                order.client_id, http_status=error.http_status, exchange_code=error.exchange_code,
+            )
+            logger.warning(
+                "Order %s submission unconfirmed (HTTP=%s, exchange_code=%s)",
+                order.client_id, error.http_status, error.exchange_code,
+            )
             self.activity("pending", "Respons pengiriman belum pasti. Bot hanya akan memeriksa status order ini.")
             raise
         else:

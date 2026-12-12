@@ -28,14 +28,22 @@ _STATUS = {
 _TERMINAL = frozenset({"filled", "canceled", "rejected", "expired"})
 _DEFINITE_REJECTIONS = frozenset({-1013, -1021, -1022, -1100, -1102, -1111, -1121, -2014, -2015})
 _UNKNOWN_CODES = frozenset({-1000, -1001, -1006, -1007})
+_RECONCILIATION_LIMIT = 200
+_SUBMISSION_CLOCK_SKEW_MS = 60_000
+_SUBMISSION_HISTORY_GRACE_MS = 10 * 60_000
 
 
 class VenueError(RuntimeError):
     """A public error safe to show without request credentials or signatures."""
 
-    def __init__(self, message: str, *, retry_after: int | None = None):
+    def __init__(
+        self, message: str, *, retry_after: int | None = None,
+        http_status: int | None = None, exchange_code: int | None = None,
+    ):
         super().__init__(message)
         self.retry_after = retry_after
+        self.http_status = http_status
+        self.exchange_code = exchange_code
 
 
 class OrderNotSent(VenueError):
@@ -45,8 +53,11 @@ class OrderNotSent(VenueError):
 class OrderRejected(VenueError):
     """Tokocrypto definitively refused this request."""
 
-    def __init__(self, message: str, *, permission_denied: bool = False, retry_after: int | None = None):
-        super().__init__(message, retry_after=retry_after)
+    def __init__(
+        self, message: str, *, permission_denied: bool = False, retry_after: int | None = None,
+        http_status: int | None = None, exchange_code: int | None = None,
+    ):
+        super().__init__(message, retry_after=retry_after, http_status=http_status, exchange_code=exchange_code)
         self.permission_denied = permission_denied
 
 
@@ -138,11 +149,20 @@ async def _get(client: httpx.AsyncClient, url: str, *, headers: dict | None = No
     return _object(response)
 
 
-async def _signed_fields(client: httpx.AsyncClient, credentials: Credentials, fields: dict) -> str:
+async def _exchange_timestamp(client: httpx.AsyncClient) -> int:
     clock = await _get(client, _TIME_URL)
     timestamp = clock.get("timestamp")
     if type(clock.get("code")) is not int or clock["code"] != 0 or type(timestamp) is not int or timestamp <= 0:
         raise VenueError("Waktu server Tokocrypto belum dapat diverifikasi.")
+    return timestamp
+
+
+async def _signed_fields(
+    client: httpx.AsyncClient, credentials: Credentials, fields: dict, *, latest_timestamp: int | None = None,
+) -> str:
+    timestamp = await _exchange_timestamp(client)
+    if latest_timestamp is not None and timestamp > latest_timestamp:
+        raise VenueError("Masa pengiriman order sudah berakhir.")
     query = urlencode({**fields, "timestamp": timestamp, "recvWindow": 5000})
     signature = hmac.digest(credentials.secret.encode(), query.encode(), "sha256").hex()
     return f"{query}&signature={signature}"
@@ -283,9 +303,15 @@ def _explicit_rejection(response: httpx.Response, payload: dict) -> bool:
     ))
 
 
+def _wire_decimal(amount: Decimal) -> str:
+    plain = format(amount, "f")
+    return plain.rstrip("0").rstrip(".") if "." in plain else plain
+
+
 async def submit_order(
     client: httpx.AsyncClient, credentials: Credentials, *, side: str,
     price: Decimal, quantity: Decimal, client_id: str,
+    latest_submission_ms: int | None = None,
 ) -> OrderReport:
     """Send exactly one limit IOC order for a previously recorded client ID."""
     if side not in {"BUY", "SELL"} or not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", client_id):
@@ -294,10 +320,10 @@ async def submit_order(
         raise OrderNotSent("Harga atau kuantitas order tidak valid.")
     fields = {
         "symbol": _SYMBOL, "side": 0 if side == "BUY" else 1, "type": 1, "timeInForce": 2,
-        "price": format(price, "f"), "quantity": format(quantity, "f"), "clientId": client_id,
+        "price": _wire_decimal(price), "quantity": _wire_decimal(quantity), "clientId": client_id,
     }
     try:
-        form = await _signed_fields(client, credentials, fields)
+        form = await _signed_fields(client, credentials, fields, latest_timestamp=latest_submission_ms)
     except VenueError as exc:
         raise OrderNotSent(str(exc), retry_after=exc.retry_after) from None
     request = httpx.Request(
@@ -308,20 +334,26 @@ async def submit_order(
         response = await client.send(request, auth=None, follow_redirects=False)
     except httpx.HTTPError:
         raise VenueError(_UNKNOWN) from None
-    if retry_after := _backoff(response):
-        raise VenueError(_UNKNOWN, retry_after=retry_after)
     try:
         payload = _object(response)
-        if response.is_success and type(payload.get("code")) is int and payload["code"] == 0:
-            return _order_report(payload.get("data"), client_id)
     except VenueError:
-        raise VenueError(_UNKNOWN) from None
+        payload = {}
+    code = payload.get("code")
+    exchange_code = code if type(code) is int and -(2**31) <= code < 2**31 else None
+    diagnostic = {"http_status": response.status_code, "exchange_code": exchange_code}
+    if retry_after := _backoff(response):
+        raise VenueError(_UNKNOWN, retry_after=retry_after, **diagnostic)
+    if response.is_success and exchange_code == 0:
+        try:
+            return _order_report(payload.get("data"), client_id)
+        except VenueError:
+            raise VenueError(_UNKNOWN, **diagnostic) from None
     if _explicit_rejection(response, payload):
         raise OrderRejected(
             "Tokocrypto menolak order. Periksa izin Spot Trading, saldo, dan aturan pasar.",
-            permission_denied=_permission_denied(payload),
+            permission_denied=_permission_denied(payload), **diagnostic,
         )
-    raise VenueError(_UNKNOWN)
+    raise VenueError(_UNKNOWN, **diagnostic)
 
 
 def _fees(report: OrderReport, details: dict, trades: dict) -> OrderReport:
@@ -364,19 +396,35 @@ def _fees(report: OrderReport, details: dict, trades: dict) -> OrderReport:
     return replace(report, commission_base=commissions["BTC"], commission_quote=commissions["USDT"], fees_complete=True)
 
 
+def _history_rows(data: dict, *, complete: bool = False) -> list[dict]:
+    rows = data.get("list")
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise VenueError(_INVALID)
+    if complete:
+        total = data.get("total", len(rows))
+        if (
+            len(rows) >= _RECONCILIATION_LIMIT
+            or data.get("hasMore", False) is not False
+            or not re.fullmatch(r"[0-9]{1,20}", str(total)) or int(total) != len(rows)
+        ):
+            raise VenueError("Riwayat Tokocrypto belum lengkap untuk memeriksa pengiriman order.")
+    return rows
+
+
 async def find_order(
     client: httpx.AsyncClient, credentials: Credentials, *, client_id: str,
     created_ms: int, order_id: str | None = None,
 ) -> OrderReport | None:
     """Read the receipt for the exact client ID; never resend a missing order."""
     if order_id is None:
+        query = {"symbol": _SYMBOL, "type": -1, "limit": _RECONCILIATION_LIMIT}
         history = await _signed_get(client, credentials, "/orders", {
-            "symbol": _SYMBOL, "type": -1, "startTime": max(0, created_ms - 60000), "limit": 200,
+            **query, "startTime": max(0, created_ms - _SUBMISSION_CLOCK_SKEW_MS),
         })
-        rows = history.get("list")
-        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-            raise VenueError(_INVALID)
-        matched = [row for row in rows if row.get("clientId") == client_id]
+        matched = [row for row in _history_rows(history) if row.get("clientId") == client_id]
+        if not matched:
+            recent = await _signed_get(client, credentials, "/orders", query)
+            matched = [row for row in _history_rows(recent) if row.get("clientId") == client_id]
         if not matched:
             return None
         if len(matched) != 1:
@@ -391,3 +439,52 @@ async def find_order(
         trades = await _signed_get(client, credentials, "/orders/trades", {"symbol": _SYMBOL, "orderId": order_id})
         return _fees(report, details, trades)
     return report
+
+
+async def probe_unknown_submission(
+    client: httpx.AsyncClient, credentials: Credentials, *, client_id: str, created_ms: int,
+) -> bool:
+    """Look for a complete absence of exchange activity after the IOC submission window."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", client_id) or type(created_ms) is not int or created_ms <= 0:
+        raise ValueError("Invalid pending order reference or creation time")
+    window_start = max(0, created_ms - _SUBMISSION_CLOCK_SKEW_MS)
+    window_end = created_ms + _SUBMISSION_HISTORY_GRACE_MS
+    now = await _exchange_timestamp(client)
+    if now <= window_end:
+        return False
+    query = {"symbol": _SYMBOL, "limit": _RECONCILIATION_LIMIT}
+    interval = {"startTime": window_start, "endTime": window_end}
+
+    # Distinct authenticated views detect an open order, historical order, or execution.
+    for path, parameters in (
+        ("/orders", {**query, "type": 1}),
+        ("/orders", {**query, **interval, "type": 2}),
+        ("/orders/trades", {**query, **interval}),
+    ):
+        data = await _signed_get(client, credentials, path, parameters)
+        if _history_rows(data, complete=True):
+            return False
+
+    # A second historical query catches exact IDs and any time-filter omissions.
+    recent = await _signed_get(client, credentials, "/orders", {**query, "type": -1})
+    for row in _history_rows(recent, complete=True):
+        if row.get("clientId") == client_id:
+            return False
+        created = str(row.get("createTime"))
+        if row.get("symbol") not in {_SYMBOL, _PUBLIC_SYMBOL} or not re.fullmatch(r"[0-9]{1,20}", created):
+            raise VenueError(_INVALID)
+        exchange_created_ms = int(created)
+        if not 0 < exchange_created_ms <= now:
+            raise VenueError(_INVALID)
+        if window_start <= exchange_created_ms <= window_end:
+            return False
+
+    account = await _signed_get(client, credentials, "/account/spot", {})
+    _balances(account)
+    for row in account["accountAssets"]:
+        asset = row.get("asset")
+        if not isinstance(asset, str) or not asset:
+            raise VenueError(_INVALID)
+        if asset.upper() in {"BTC", "USDT"} and _amount(row.get("locked")):
+            return False
+    return True

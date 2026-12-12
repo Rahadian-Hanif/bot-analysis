@@ -45,6 +45,25 @@ CREATE TABLE IF NOT EXISTS live_orders (
 )
 """
 
+_RECOVERY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_order_recovery (
+    client_id TEXT PRIMARY KEY REFERENCES live_orders(client_id),
+    submission_http_status INTEGER,
+    submission_exchange_code INTEGER,
+    first_missing_ms INTEGER,
+    closed_without_record_ms INTEGER,
+    CHECK (closed_without_record_ms IS NULL OR (
+        first_missing_ms IS NOT NULL AND closed_without_record_ms > first_missing_ms
+    ))
+)
+"""
+
+_SELECT_ORDER = """
+SELECT orders.*, recovery.submission_http_status, recovery.submission_exchange_code,
+       recovery.first_missing_ms, recovery.closed_without_record_ms
+FROM live_orders AS orders LEFT JOIN live_order_recovery AS recovery USING (client_id)
+"""
+
 _DECISION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS live_decisions (
     candle_close INTEGER PRIMARY KEY CHECK (candle_close > 0),
@@ -116,6 +135,10 @@ class LiveOrder:
     executed_quote: Decimal
     commission_base: Decimal
     commission_quote: Decimal
+    submission_http_status: int | None = None
+    submission_exchange_code: int | None = None
+    first_missing_ms: int | None = None
+    closed_without_record_ms: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,11 +191,13 @@ def _read_order(row: sqlite3.Row) -> LiveOrder:
     values = dict(row)
     for field in ("price", "quantity", *_FILL_AMOUNT_FIELDS):
         values[field] = Decimal(values[field])
+    if values["closed_without_record_ms"] is not None:
+        values["status"] = "closed_without_record"
     return LiveOrder(**values)
 
 
 def _get_order(connection: sqlite3.Connection, client_id: str) -> LiveOrder:
-    row = connection.execute("SELECT * FROM live_orders WHERE client_id = ?", (client_id,)).fetchone()
+    row = connection.execute(_SELECT_ORDER + " WHERE orders.client_id = ?", (client_id,)).fetchone()
     if row is None:
         raise ValueError("The client ID does not match a reserved order")
     return _read_order(row)
@@ -237,6 +262,7 @@ class LiveStore:
         with self._write() as connection:
             connection.execute(_STATE_SCHEMA)
             connection.execute(_ORDER_SCHEMA)
+            connection.execute(_RECOVERY_SCHEMA)
             connection.execute(_DECISION_SCHEMA)
             connection.execute(_RISK_SCHEMA)
             connection.execute(
@@ -409,15 +435,84 @@ class LiveStore:
 
     def pending_order(self) -> LiveOrder | None:
         with closing(self._connect(read_only=True)) as connection:
-            row = connection.execute("SELECT * FROM live_orders WHERE status = 'pending'").fetchone()
+            row = connection.execute(_SELECT_ORDER + " WHERE orders.status = 'pending'").fetchone()
             return _read_order(row) if row is not None else None
 
     def recent_orders(self, limit: int = 10) -> list[LiveOrder]:
         if limit < 0:
             raise ValueError("Order limit must not be negative")
         with closing(self._connect(read_only=True)) as connection:
-            rows = connection.execute("SELECT * FROM live_orders ORDER BY candle_close DESC LIMIT ?", (limit,))
+            rows = connection.execute(_SELECT_ORDER + " ORDER BY orders.candle_close DESC LIMIT ?", (limit,))
             return [_read_order(row) for row in rows]
+
+    def note_uncertain_submission(
+        self, client_id: str, *, http_status: int | None, exchange_code: int | None
+    ) -> None:
+        if type(http_status) is not int or not 100 <= http_status <= 599:
+            http_status = None
+        if type(exchange_code) is not int or not -(2**31) <= exchange_code < 2**31:
+            exchange_code = None
+        with self._write() as connection:
+            order = _get_order(connection, client_id)
+            if order.status != "pending" or order.order_id is not None:
+                return
+            connection.execute(
+                """
+                INSERT INTO live_order_recovery (client_id, submission_http_status, submission_exchange_code)
+                VALUES (?, ?, ?) ON CONFLICT(client_id) DO UPDATE SET
+                    submission_http_status = COALESCE(live_order_recovery.submission_http_status,
+                                                      excluded.submission_http_status),
+                    submission_exchange_code = COALESCE(live_order_recovery.submission_exchange_code,
+                                                        excluded.submission_exchange_code)
+                """,
+                (client_id, http_status, exchange_code),
+            )
+
+    def confirm_missing_order(
+        self, client_id: str, checked_at_ms: int, *, grace_ms: int, min_confirmation_interval_ms: int
+    ) -> bool:
+        """Record corroborated exchange absence and release a reservation after a second check."""
+        if (
+            any(type(value) is not int for value in (checked_at_ms, grace_ms, min_confirmation_interval_ms))
+            or checked_at_ms <= 0 or grace_ms < 0 or min_confirmation_interval_ms <= 0
+        ):
+            raise ValueError("Order recovery requires valid observation and interval times")
+        with self._write() as connection:
+            order = _get_order(connection, client_id)
+            if (
+                order.status != "pending" or order.order_id is not None
+                or any(getattr(order, field) for field in _FILL_AMOUNT_FIELDS)
+                or checked_at_ms - order.created_ms < grace_ms
+            ):
+                return False
+            if order.first_missing_ms is None:
+                connection.execute(
+                    """
+                    INSERT INTO live_order_recovery (client_id, first_missing_ms) VALUES (?, ?)
+                    ON CONFLICT(client_id) DO UPDATE SET first_missing_ms = excluded.first_missing_ms
+                    """,
+                    (client_id, checked_at_ms),
+                )
+                return False
+            if checked_at_ms - order.first_missing_ms < min_confirmation_interval_ms:
+                return False
+            connection.execute(
+                "UPDATE live_order_recovery SET closed_without_record_ms = ? WHERE client_id = ?",
+                (checked_at_ms, client_id),
+            )
+            # Reuse the ledger's terminal no-fill state. The recovery marker supplies the displayed status.
+            connection.execute("UPDATE live_orders SET status = 'canceled' WHERE client_id = ?", (client_id,))
+            return True
+
+    def clear_missing_order_observation(self, client_id: str) -> None:
+        with self._write() as connection:
+            connection.execute(
+                """
+                UPDATE live_order_recovery SET first_missing_ms = NULL
+                WHERE client_id = ? AND closed_without_record_ms IS NULL AND first_missing_ms IS NOT NULL
+                """,
+                (client_id,),
+            )
 
     def remember_order_id(self, client_id: str, order_id: str) -> None:
         if not order_id:
@@ -429,6 +524,7 @@ class LiveStore:
             if order.order_id is not None or order.status != "pending":
                 raise ValueError("The exchange order ID conflicts with the recorded order")
             connection.execute("UPDATE live_orders SET order_id = ? WHERE client_id = ?", (order_id, client_id))
+            connection.execute("UPDATE live_order_recovery SET first_missing_ms = NULL WHERE client_id = ?", (client_id,))
 
     def settle_order(
         self,
@@ -482,15 +578,15 @@ class LiveStore:
         with closing(self._connect(read_only=True)) as connection:
             if candle_close is None:
                 rows = connection.execute(
-                    """
-                    SELECT * FROM live_orders WHERE created_ms >= ? OR status = 'pending'
-                    ORDER BY candle_close LIMIT ?
+                    _SELECT_ORDER + """
+                    WHERE orders.created_ms >= ? OR orders.status = 'pending' OR recovery.closed_without_record_ms >= ?
+                    ORDER BY orders.candle_close LIMIT ?
                     """,
-                    (initial_created_since, limit),
+                    (initial_created_since, initial_created_since, limit),
                 )
             else:
                 rows = connection.execute(
-                    "SELECT * FROM live_orders WHERE candle_close > ? ORDER BY candle_close LIMIT ?",
+                    _SELECT_ORDER + " WHERE orders.candle_close > ? ORDER BY orders.candle_close LIMIT ?",
                     (candle_close, limit),
                 )
             return [_read_order(row) for row in rows]

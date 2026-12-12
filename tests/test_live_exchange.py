@@ -8,7 +8,10 @@ from unittest.mock import patch
 
 import httpx
 
-from bot.live_exchange import Credentials, OrderNotSent, OrderRejected, VenueError, find_order, read_market, submit_order
+from bot.live_exchange import (
+    Credentials, OrderNotSent, OrderRejected, VenueError, find_order,
+    probe_unknown_submission, read_market, submit_order,
+)
 
 
 CREDENTIALS = Credentials("test-key", "test-secret")
@@ -69,7 +72,8 @@ class LiveExchangeTests(unittest.IsolatedAsyncioTestCase):
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
             result = await submit_order(
-                client, CREDENTIALS, side="BUY", price=Decimal("50000"), quantity=Decimal("0.00015"), client_id=CLIENT_ID,
+                client, CREDENTIALS, side="BUY", price=Decimal("50000.00000000"),
+                quantity=Decimal("0.00015000"), client_id=CLIENT_ID,
             )
             self.assertEqual(result.status, "new")
             self.assertFalse(result.fees_complete)
@@ -104,6 +108,26 @@ class LiveExchangeTests(unittest.IsolatedAsyncioTestCase):
                         )
                 self.assertNotIsInstance(failure.exception, (OrderNotSent, OrderRejected))
                 self.assertEqual([request.method for request in requests], ["GET", "POST"])
+                self.assertEqual(failure.exception.http_status, status)
+                self.assertEqual(failure.exception.exchange_code, -2015)
+                self.assertNotIn("permissions for action", str(failure.exception))
+
+    async def test_invalid_success_payload_keeps_the_response_code_without_exposing_content(self):
+        def handle(request):
+            if request.method == "GET":
+                return _time_response()
+            return _response({"msg": "private response body"})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            with self.assertRaises(VenueError) as failure:
+                await submit_order(
+                    client, CREDENTIALS, side="BUY", price=Decimal("50000"),
+                    quantity=Decimal("0.00015"), client_id=CLIENT_ID,
+                )
+        self.assertNotIsInstance(failure.exception, OrderRejected)
+        self.assertEqual(failure.exception.http_status, 200)
+        self.assertEqual(failure.exception.exchange_code, 0)
+        self.assertNotIn("private response body", str(failure.exception))
 
     async def test_definitive_rejection_is_distinct_from_preparation_failure(self):
         def handle(request):
@@ -118,6 +142,8 @@ class LiveExchangeTests(unittest.IsolatedAsyncioTestCase):
                     quantity=Decimal("0.00015"), client_id=CLIENT_ID,
                 )
         self.assertTrue(rejected.exception.permission_denied)
+        self.assertEqual(rejected.exception.http_status, 400)
+        self.assertEqual(rejected.exception.exchange_code, -2015)
 
         def unavailable_time(request):
             self.assertEqual(request.method, "GET")
@@ -130,6 +156,21 @@ class LiveExchangeTests(unittest.IsolatedAsyncioTestCase):
                     quantity=Decimal("0.00015"), client_id=CLIENT_ID,
                 )
         self.assertEqual(failure.exception.retry_after, 30)
+        self.assertIsNone(failure.exception.http_status)
+        self.assertIsNone(failure.exception.exchange_code)
+
+    async def test_stale_reservation_is_not_posted_using_exchange_time(self):
+        def handle(request):
+            self.assertEqual(request.method, "GET")
+            self.assertTrue(request.url.path.endswith("/time"))
+            return _time_response()
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            with self.assertRaisesRegex(OrderNotSent, "sudah berakhir"):
+                await submit_order(
+                    client, CREDENTIALS, side="BUY", price=Decimal("50000"),
+                    quantity=Decimal("0.00015"), client_id=CLIENT_ID, latest_submission_ms=TIMESTAMP - 1,
+                )
 
     async def test_unknown_order_reconciles_exact_id_and_waits_for_unpriced_fees(self):
         for fee_asset in ("BNB", "BTC"):
@@ -150,6 +191,91 @@ class LiveExchangeTests(unittest.IsolatedAsyncioTestCase):
                     result = await find_order(client, CREDENTIALS, client_id=CLIENT_ID, created_ms=TIMESTAMP)
                 self.assertEqual(result.order_id, "55")
                 self.assertEqual(result.fees_complete, fee_asset == "BTC")
+
+    async def test_order_lookup_checks_recent_history_when_the_time_filter_misses(self):
+        def handle(request):
+            self.assertEqual(request.method, "GET")
+            if request.url.path.endswith("/time"):
+                return _time_response()
+            record = _order(executedQty="0", executedQuoteQty="0")
+            if request.url.path.endswith("/orders"):
+                return _response({"list": [] if "startTime" in request.url.params else [record]})
+            self.assertTrue(request.url.path.endswith("/detail"))
+            self.assertEqual(request.url.params["orderId"], "55")
+            return _response(record)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            found = await find_order(client, CREDENTIALS, client_id=CLIENT_ID, created_ms=TIMESTAMP)
+        self.assertEqual(found.order_id, "55")
+        self.assertEqual(found.status, "expired")
+
+    async def test_absence_probe_checks_authenticated_views_after_the_exchange_grace(self):
+        requested = []
+
+        def handle(request):
+            self.assertEqual(request.method, "GET")
+            name = request.url.path.rsplit("/", 1)[-1]
+            if name == "time":
+                return httpx.Response(200, json={"code": 0, "timestamp": TIMESTAMP + 601000})
+            self.assertEqual(request.headers["X-MBX-APIKEY"], CREDENTIALS.api_key)
+            kind = request.url.params.get("type", name)
+            requested.append(kind)
+            if kind == "spot":
+                return _response({"canTrade": 1, "accountAssets": [{"asset": "USDT", "free": "8", "locked": "0"}]})
+            self.assertEqual(request.url.params["symbol"], "BTC_USDT")
+            if kind in {"2", "trades"}:
+                self.assertEqual(request.url.params["startTime"], str(TIMESTAMP - 60000))
+                self.assertEqual(request.url.params["endTime"], str(TIMESTAMP + 600000))
+            if kind == "-1":
+                return _response({"list": [_order(clientId="old-order", createTime=TIMESTAMP - 61000)]})
+            return _response({"list": []})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            self.assertTrue(await probe_unknown_submission(client, CREDENTIALS, client_id=CLIENT_ID, created_ms=TIMESTAMP))
+        self.assertEqual(requested, ["1", "2", "trades", "-1", "spot"])
+
+    async def test_absence_probe_keeps_orders_pending_on_exchange_activity_or_incomplete_data(self):
+        old = _order(clientId="old-order", createTime=TIMESTAMP - 61000)
+        scenarios = [
+            ("1", {"list": [_order()]}, False),
+            ("2", {"list": [_order()]}, False),
+            ("trades", {"list": [_trade()]}, False),
+            ("-1", {"list": [_order(createTime=TIMESTAMP - 61000)]}, False),
+            ("-1", {"list": [_order(clientId="another", createTime=TIMESTAMP)]}, False),
+            ("spot", {"canTrade": 1, "accountAssets": [{"asset": "BTC", "free": "0", "locked": "0.0001"}]}, False),
+            ("2", {"list": [], "total": 1}, None),
+            ("2", {"list": None}, None),
+            ("-1", {"list": [old] * 200}, None),
+            ("-1", {"list": [_order(clientId="old-order")]}, None),
+            ("spot", {"canTrade": 1, "accountAssets": [{"asset": "BTC", "free": "0"}]}, None),
+        ]
+        for affected, payload, expected in scenarios:
+            with self.subTest(affected=affected, payload_type=type(payload)):
+                def handle(request):
+                    self.assertEqual(request.method, "GET")
+                    name = request.url.path.rsplit("/", 1)[-1]
+                    if name == "time":
+                        return httpx.Response(200, json={"code": 0, "timestamp": TIMESTAMP + 601000})
+                    kind = request.url.params.get("type", name)
+                    self.assertEqual(request.headers["X-MBX-APIKEY"], CREDENTIALS.api_key)
+                    if kind == affected:
+                        return _response(payload)
+                    return _response({"list": []})
+
+                async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+                    if expected is None:
+                        with self.assertRaises(VenueError):
+                            await probe_unknown_submission(client, CREDENTIALS, client_id=CLIENT_ID, created_ms=TIMESTAMP)
+                    else:
+                        self.assertFalse(await probe_unknown_submission(client, CREDENTIALS, client_id=CLIENT_ID, created_ms=TIMESTAMP))
+
+    async def test_absence_probe_waits_when_the_exchange_clock_is_inside_the_grace(self):
+        def handle(request):
+            self.assertTrue(request.url.path.endswith("/time"))
+            return _time_response()
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            self.assertFalse(await probe_unknown_submission(client, CREDENTIALS, client_id=CLIENT_ID, created_ms=TIMESTAMP))
 
     async def test_market_uses_free_balances_and_limit_order_lot(self):
         def handle(request):

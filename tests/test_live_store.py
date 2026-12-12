@@ -123,6 +123,58 @@ class LiveStoreTests(unittest.TestCase):
         self.assertIsNone(self.claim(order.candle_close))
         self.assertIsNotNone(self.claim(103))
 
+    def test_missing_order_recovery_requires_two_checks_and_preserves_the_audit_after_restart(self):
+        before = self.store.set_settings(True, Decimal("8"), 100)
+        order = self.claim()
+        self.store.note_uncertain_submission(order.client_id, http_status=504, exchange_code=-1007)
+        recovery = {"grace_ms": 1_000, "min_confirmation_interval_ms": 300}
+        self.assertFalse(self.store.confirm_missing_order(order.client_id, 1_199, **recovery))
+        self.assertIsNone(self.store.pending_order().first_missing_ms)
+        self.assertFalse(self.store.confirm_missing_order(order.client_id, 1_200, **recovery))
+        self.assertEqual(self.store.pending_order().first_missing_ms, 1_200)
+
+        self.store = LiveStore(self.path)
+        self.store.initialize()
+        self.assertFalse(self.store.confirm_missing_order(order.client_id, 1_499, **recovery))
+        start = Barrier(2, timeout=5)
+
+        def confirm():
+            start.wait()
+            return self.store.confirm_missing_order(order.client_id, 1_500, **recovery)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            attempts = [pool.submit(confirm) for _ in range(2)]
+            self.assertCountEqual([attempt.result(timeout=6) for attempt in attempts], [True, False])
+
+        self.assertIsNone(self.store.pending_order())
+        self.assertEqual(self.store.snapshot(), before)
+        self.assertEqual(self.store.daily_buy_orders(1_500), 0)
+        closed = self.store.recent_orders()[0]
+        self.assertEqual(closed.status, "closed_without_record")
+        self.assertEqual((closed.first_missing_ms, closed.closed_without_record_ms), (1_200, 1_500))
+        self.assertEqual((closed.submission_http_status, closed.submission_exchange_code), (504, -1007))
+        self.assertEqual(self.store.orders_after(None, initial_created_since=1_300), [closed])
+        self.assertEqual(self.store.orders_after(100, initial_created_since=1_300), [closed])
+        self.store.clear_missing_order_observation(order.client_id)
+        self.store.note_uncertain_submission(order.client_id, http_status=200, exchange_code=1)
+        self.assertEqual(self.store.recent_orders()[0], closed)
+        self.assertIsNone(self.claim(order.candle_close))
+        self.assertIsNotNone(self.claim(103))
+
+    def test_inconclusive_check_resets_evidence_and_known_order_id_blocks_local_closure(self):
+        self.store.set_settings(True, Decimal("8"), 100)
+        order = self.claim()
+        recovery = {"grace_ms": 500, "min_confirmation_interval_ms": 200}
+        self.assertFalse(self.store.confirm_missing_order(order.client_id, 700, **recovery))
+        self.store.clear_missing_order_observation(order.client_id)
+        self.assertIsNone(self.store.pending_order().first_missing_ms)
+        self.assertFalse(self.store.confirm_missing_order(order.client_id, 900, **recovery))
+        self.store.remember_order_id(order.client_id, "123")
+        self.assertFalse(self.store.confirm_missing_order(order.client_id, 1_100, **recovery))
+        self.assertIsNone(self.store.pending_order().first_missing_ms)
+        self.settle(order.client_id, order_id="123", status="canceled", qty="0", quote="0")
+        self.assertEqual(self.store.recent_orders()[0].status, "canceled")
+
     def test_actual_fills_fees_and_partial_ioc_accounting_are_applied_once(self):
         self.store.set_settings(True, Decimal("8"), 100)
         buy = self.claim()

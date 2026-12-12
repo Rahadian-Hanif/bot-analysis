@@ -77,7 +77,7 @@ class LiveWorkerTests(unittest.IsolatedAsyncioTestCase):
             patch("bot.live_worker.Credentials.from_env", return_value=Credentials("fake", "fake")),
             patch("bot.live_worker.read_status", return_value=self.source),
             patch("bot.live_worker.read_market", return_value=self.market),
-            patch("bot.live_worker.submit_order", side_effect=VenueError("Timeout")) as send,
+            patch("bot.live_worker.submit_order", side_effect=VenueError("Timeout", http_status=504)) as send,
             patch("bot.live_worker.find_order", side_effect=[None, fill]) as find,
         ):
             async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: self.fail("Unexpected HTTP"))) as client:
@@ -85,6 +85,7 @@ class LiveWorkerTests(unittest.IsolatedAsyncioTestCase):
                     await LiveWorker(self.store, self.settings).tick(client)
                 order = self.store.pending_order()
                 self.assertIsNotNone(order)
+                self.assertEqual(order.submission_http_status, 504)
                 self.store.record_decision(skipped)
                 decision = self.store.recent_decisions()[0]
                 self.assertEqual(decision.action, "BUY")
@@ -100,3 +101,39 @@ class LiveWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.store.pending_order())
         self.assertEqual(self.store.snapshot().quantity, Decimal("0.00010989"))
         self.assertEqual(self.store.snapshot().entry_cost, Decimal("5.50"))
+
+    async def test_old_unknown_requires_two_clear_checks_after_uncertain_evidence(self):
+        checked_at = now_ms()
+        created_ms = checked_at - 11 * 60 * 1000
+        self.store.set_settings(False, Decimal("8"), created_ms - 3000)
+        state = self.store.set_settings(True, Decimal("8"), created_ms - 2000)
+        order = self.store.claim_order(
+            side="BUY", candle_close=created_ms - 1000, price=Decimal("50000"), quantity=Decimal("0.00015"),
+            expected_revision=state.revision, created_ms=created_ms,
+        )
+        self.assertIsNotNone(order)
+
+        with (
+            patch("bot.live_worker.Credentials.from_env", return_value=Credentials("fake", "fake")),
+            patch("bot.live_worker.now_ms", side_effect=lambda: checked_at),
+            patch("bot.live_worker.find_order", return_value=None),
+            patch("bot.live_worker.probe_unknown_submission", side_effect=[True, False, True, True]) as probe,
+            patch("bot.live_worker.submit_order") as send,
+        ):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: self.fail("Unexpected HTTP"))) as client:
+                await LiveWorker(self.store, self.settings).tick(client)
+                self.assertEqual(self.store.pending_order().first_missing_ms, checked_at)
+                checked_at += 31_000
+                await LiveWorker(self.store, self.settings).tick(client)
+                self.assertIsNone(self.store.pending_order().first_missing_ms)
+                checked_at += 31_000
+                await LiveWorker(self.store, self.settings).tick(client)
+                self.assertEqual(self.store.pending_order().first_missing_ms, checked_at)
+                checked_at += 31_000
+                await LiveWorker(self.store, self.settings).tick(client)
+
+        self.assertEqual(probe.await_count, 4)
+        self.assertEqual(send.await_count, 0)
+        self.assertIsNone(self.store.pending_order())
+        self.assertEqual(self.store.recent_orders()[0].status, "closed_without_record")
+        self.assertEqual(self.store.snapshot().quantity, ZERO)

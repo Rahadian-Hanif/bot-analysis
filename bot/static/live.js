@@ -23,6 +23,7 @@
     rejected: "Ditolak",
     expired: "Kedaluwarsa",
     canceled: "Dibatalkan",
+    closed_without_record: "Ditutup di bot",
   };
   const wib = new Intl.DateTimeFormat("id-ID", {
     timeZone: "Asia/Jakarta",
@@ -106,11 +107,23 @@
       action.dataset.action = order.side;
       action.textContent = order.side === "BUY" ? "Beli" : "Jual";
       const status = addCell(row, orderLabels[order.status] || "Status belum tersedia");
-      if (order.order_id) {
+      if (order.order_id || order.status === "closed_without_record") {
         const reference = document.createElement("small");
         reference.className = "execution";
-        reference.textContent = `Order ${order.order_id}`;
+        reference.textContent = order.order_id
+          ? `Order ${order.order_id}`
+          : "Dua pemeriksaan Tokocrypto tidak menemukan order atau transaksi terkait.";
         status.append(reference);
+      }
+      const submission = [
+        [order.submission_http_status, "HTTP"],
+        [order.submission_exchange_code, "Kode Tokocrypto"],
+      ].filter(([code]) => Number.isInteger(code)).map(([code, label]) => `${label} ${code}`);
+      if (submission.length) {
+        const diagnostic = document.createElement("small");
+        diagnostic.className = "execution";
+        diagnostic.textContent = submission.join(" · ");
+        status.append(diagnostic);
       }
       const fees = [
         [order.commission_base, "BTC"],

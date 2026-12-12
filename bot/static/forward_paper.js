@@ -9,6 +9,7 @@
   const amount = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 4 });
   const signed = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 4, signDisplay: "exceptZero" });
   const feeAmount = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 8 });
+  const probability = new Intl.NumberFormat("id-ID", { style: "percent", maximumFractionDigits: 2 });
   const time = new Intl.DateTimeFormat("id-ID", {
     timeZone: "Asia/Jakarta", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
   });
@@ -44,6 +45,68 @@
     field(`${arm}-average`).textContent = number(result?.avg_realized_usdt, signed, " USDT");
     field(`${arm}-fees`).textContent = number(result?.fees_usdt, amount, " USDT");
     field(`${arm}-spread`).textContent = number(result?.spread_cost_usdt, amount, " USDT");
+  }
+
+  function decisionCell(row, decision) {
+    const cell = row.insertCell();
+    cell.className = "reason-cell";
+    cell.textContent = decision?.reason || "—";
+    let detail;
+    if (decision?.code === "cost_limit" && decision.entry_rise_bps != null && decision.max_entry_rise_bps != null) {
+      detail = `Impas ${number(decision.entry_rise_bps, amount, " bps")} · Batas ${number(decision.max_entry_rise_bps, amount, " bps")}`;
+    } else if (decision?.code === "insufficient_depth"
+      && decision.quantity_available != null && decision.quantity_requested != null) {
+      detail = `Tersedia ${number(decision.quantity_available, feeAmount)} dari ${number(decision.quantity_requested, feeAmount, " BTC")}`;
+    }
+    if (detail) {
+      const note = document.createElement("small");
+      note.className = "execution";
+      note.textContent = detail;
+      cell.append(note);
+    }
+  }
+
+  function buyDecisions(entries, outcomes) {
+    const signals = new Map();
+    for (const entry of entries) {
+      if (!signals.has(entry.signal_ms)) signals.set(entry.signal_ms, {});
+      signals.get(entry.signal_ms)[entry.arm] = entry;
+    }
+    const rows = [...signals.values()].map(({ baseline, candidate }) => {
+      const entry = candidate ?? baseline;
+      const row = document.createElement("tr");
+      row.insertCell().textContent = date(entry.signal_ms);
+      const quote = row.insertCell();
+      quote.className = "number";
+      quote.textContent = entry.bid == null || entry.ask == null ? "—"
+        : `${number(entry.bid, amount)} / ${number(entry.ask, amount)}`;
+      if (entry.spread_bps != null) {
+        const spread = document.createElement("small");
+        spread.className = "execution";
+        spread.textContent = `Spread ${number(entry.spread_bps, amount, " bps")}`;
+        quote.append(spread);
+      }
+      const score = row.insertCell();
+      score.className = "number";
+      score.textContent = `${number(entry.score, probability)} / ${number(entry.cutoff, probability)}`;
+      decisionCell(row, baseline);
+      decisionCell(row, candidate);
+      const outcome = row.insertCell();
+      outcome.className = "number";
+      outcome.textContent = number(baseline?.baseline_outcome_usdt ?? candidate?.baseline_outcome_usdt, signed);
+      return row;
+    });
+    field("buy-empty").hidden = rows.length > 0;
+    field("buy-decisions").hidden = rows.length === 0;
+    field("buy-rows").replaceChildren(...rows);
+    const summary = field("buy-outcomes");
+    const { avoided_losses = 0, missed_gains = 0, breakeven = 0, unresolved = 0 } = outcomes ?? {};
+    summary.hidden = avoided_losses + missed_gains + breakeven + unresolved === 0;
+    summary.textContent = summary.hidden ? "" : [
+      "Skor di bawah ambang dan baseline membeli",
+      `${number(avoided_losses, count)} rugi`, `${number(missed_gains, count)} untung`,
+      `${number(breakeven, count)} impas`, `${number(unresolved, count)} menunggu hasil`,
+    ].join(" · ");
   }
 
   function fills(entries) {
@@ -82,6 +145,7 @@
     field("samples").textContent = samples.join(" · ");
     metrics("baseline", report.arms?.baseline);
     metrics("candidate", report.arms?.candidate);
+    buyDecisions(report.recent_buy_decisions ?? [], report.filtered_outcomes);
     fills(report.recent_fills ?? []);
   }
 

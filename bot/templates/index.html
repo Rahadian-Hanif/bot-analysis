@@ -11,7 +11,7 @@
   <script src="/static/evaluation.js?v=3" defer></script>
   <script src="/static/historical_backtest.js?v=1" defer></script>
   <script src="/static/training.js?v=1" defer></script>
-  <script src="/static/forward_paper.js?v=1" defer></script>
+  <script src="/static/forward_paper.js?v=2" defer></script>
   <script src="/static/signal_quality.js?v=1" defer></script>
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
@@ -323,6 +323,27 @@
               </tbody>
             </table>
           </div>
+          <p id="forward-buy-empty" class="subtle signal-context">Menunggu catatan keputusan BUY pertama.</p>
+          <section id="forward-buy-decisions" aria-labelledby="forward-buy-title" hidden>
+            <h3 id="forward-buy-title" class="historical-period-title">Keputusan sinyal BUY</h3>
+            <p id="forward-buy-outcomes" class="subtle signal-context" hidden></p>
+            <p class="subtle signal-context">Hasil baseline muncul setelah SELL untuk sinyal terkait.</p>
+            <div class="table-scroll historical-table" tabindex="0" role="region" aria-label="Keputusan BUY setiap strategi">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Sinyal (WIB)</th>
+                    <th scope="col" class="number">Bid / ask (USDT)</th>
+                    <th scope="col" class="number">Skor / ambang</th>
+                    <th scope="col">SMA 9/21</th>
+                    <th scope="col">Dengan penyaring</th>
+                    <th scope="col" class="number">Hasil bersih baseline (USDT)</th>
+                  </tr>
+                </thead>
+                <tbody id="forward-buy-rows"></tbody>
+              </table>
+            </div>
+          </section>
           <p id="forward-empty" class="subtle signal-context">Belum ada transaksi paper tercatat.</p>
           <div id="forward-fills" hidden>
             <h3>Kutipan saat transaksi paper</h3>

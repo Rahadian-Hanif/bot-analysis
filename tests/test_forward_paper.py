@@ -1,5 +1,7 @@
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -47,6 +49,21 @@ class ForwardPaperTest(unittest.TestCase):
         self.assertEqual(original.report()["order_limit_usdt"], "8")
         self.assertEqual([state["cash_usdt"] for state in original.report()["arms"].values()], ["1000", "1000"])
 
+    def test_upgrade_existing_experiment_without_changing_state(self):
+        legacy = ForwardStore(self.store.path.with_name("legacy.db"))
+        old_schema = forward_paper._SCHEMA.split("CREATE TABLE IF NOT EXISTS forward_buy_decisions", 1)[0]
+        with patch("bot.forward_paper._SCHEMA", old_schema):
+            legacy.initialize(self.config)
+        with closing(sqlite3.connect(legacy.path)) as connection, connection:
+            connection.execute("UPDATE forward_run SET quote_samples = 7")
+        before = legacy.report()
+        self.assertEqual(before["recent_buy_decisions"], [])
+        self.assertEqual(legacy.initialize(replace(self.config, order_limit=Decimal("12"))), self.config)
+        self.assertEqual(legacy.report(), before)
+        legacy.apply_market(QUOTE, START + 5_000, BUY_SIGNAL, "BUY", score=0.2)
+        self.assertEqual(legacy.report()["quote_samples"], 8)
+        self.assertEqual(len(legacy.report()["recent_buy_decisions"]), 2)
+
     def test_rejected_buy_is_not_retried_and_stop_can_run_without_a_signal(self):
         self.store.apply_market(QUOTE, START + 5_000, BUY_SIGNAL, "BUY", score=0.2)
         original = ForwardStore(self.store.path)
@@ -59,6 +76,11 @@ class ForwardPaperTest(unittest.TestCase):
         self.assertEqual(report["arms"]["baseline"]["buys"], 1)
         self.assertEqual(report["arms"]["candidate"]["buys"], 0)
         self.assertEqual(report["arms"]["candidate"]["skipped_buys"], 1)
+        self.assertEqual(report["filtered_outcomes"]["unresolved"], 1)
+        self.assertEqual(
+            [(row["code"], row["score"], row["cutoff"]) for row in report["recent_buy_decisions"]],
+            [("filled", 0.2, 0.5), ("below_cutoff", 0.2, 0.5)],
+        )
         buy, = report["recent_fills"]
         self.assertEqual((buy["side"], buy["price"], buy["fee_asset"]), ("BUY", str(QUOTE.ask), "BTC"))
         quantity = Decimal(buy["quantity"])
@@ -82,6 +104,23 @@ class ForwardPaperTest(unittest.TestCase):
         self.assertEqual(Decimal(baseline["fees_usdt"]), fee * QUOTE.ask + sell_fee)
         self.assertLess(Decimal(baseline["avg_realized_usdt"]), 0)
         self.assertGreater(Decimal(baseline["drawdown_pct"]), 0)
+        self.assertEqual(report["filtered_outcomes"], dict(avoided_losses=1, missed_gains=0, breakeven=0, unresolved=0))
+        self.assertEqual(
+            [row["baseline_outcome_usdt"] for row in report["recent_buy_decisions"]], [baseline["realized_usdt"]] * 2,
+        )
+
+    def test_missing_quote_remains_retryable_and_missing_score_is_not_a_rejection(self):
+        self.store.record_unavailable_buy(BUY_SIGNAL, START + 5_000, score=0.7)
+        report = self.store.report()
+        self.assertIsNone(self.store.last_signal_ms())
+        self.assertEqual(report["signals"], 0)
+        self.assertTrue(all(row["code"] == "quote_missing" and row["ask"] is None for row in report["recent_buy_decisions"]))
+        self.store.apply_market(QUOTE, START + 8_000, BUY_SIGNAL, "BUY")
+        self.store.record_unavailable_buy(BUY_SIGNAL, START + 10_000, score=None)
+        report = self.store.report()
+        baseline, candidate = report["recent_buy_decisions"]
+        self.assertEqual((baseline["code"], candidate["code"], candidate["score"]), ("filled", "score_missing", None))
+        self.assertTrue(all(count == 0 for count in report["filtered_outcomes"].values()))
 
     def test_same_execution_with_buy_at_cutoff_and_sell_without_score(self):
         self.store.apply_market(QUOTE, START + 5_000, BUY_SIGNAL, "BUY", score=0.5)
@@ -101,6 +140,7 @@ class ForwardPaperTest(unittest.TestCase):
         self.assertFalse(report["recent_fills"])
         self.assertEqual(report["arms"]["baseline"]["skipped_buys"], 2)
         self.assertEqual(report["arms"]["baseline"], report["arms"]["candidate"])
+        self.assertEqual([row["code"] for row in report["recent_buy_decisions"]], ["insufficient_depth"] * 2 + ["cost_limit"] * 2)
 
     def test_stale_signal_does_not_trade_and_ended_run_is_immutable(self):
         expired = replace(QUOTE, quote_expires_ms=START + 5_000)
@@ -131,3 +171,4 @@ class ForwardPaperTest(unittest.TestCase):
         self.assertEqual(report["quote_samples"], 0)
         self.assertEqual(report["arms"]["baseline"]["buys"], 0)
         self.assertFalse(report["recent_fills"])
+        self.assertFalse(report["recent_buy_decisions"])

@@ -11,7 +11,7 @@ from math import isfinite
 from pathlib import Path
 
 from .config import Settings
-from .live_entry_cost import estimate_entry_cost
+from .live_entry_cost import LiveEntryCost, estimate_entry_cost
 from .live_exchange import MarketSnapshot
 from .live_store import LiveState
 from .live_worker import FEE_RESERVE, JAKARTA, propose_order
@@ -56,6 +56,40 @@ CREATE TABLE IF NOT EXISTS forward_fills (
     fee_asset TEXT NOT NULL CHECK(fee_asset IN ('BTC','USDT')),
     reason TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS forward_buy_decisions (
+    signal_ms INTEGER NOT NULL,
+    arm TEXT NOT NULL REFERENCES forward_portfolios(arm),
+    observed_ms INTEGER NOT NULL,
+    score REAL,
+    cutoff REAL NOT NULL,
+    code TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    bid TEXT,
+    ask TEXT,
+    spread_bps TEXT,
+    entry_rise_bps TEXT,
+    max_entry_rise_bps TEXT NOT NULL,
+    quantity_available TEXT,
+    quantity_requested TEXT,
+    baseline_outcome_usdt TEXT,
+    PRIMARY KEY (signal_ms, arm)
+);
+"""
+_SAVE_BUY_DECISION = """
+INSERT INTO forward_buy_decisions (
+    signal_ms, arm, observed_ms, score, cutoff, code, reason, bid, ask, spread_bps,
+    entry_rise_bps, max_entry_rise_bps, quantity_available, quantity_requested
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(signal_ms, arm) DO UPDATE SET
+    observed_ms = excluded.observed_ms,
+    score = CASE WHEN excluded.code IN ('quote_missing', 'signal_expired')
+        THEN COALESCE(excluded.score, forward_buy_decisions.score) ELSE excluded.score END,
+    code = excluded.code, reason = excluded.reason, bid = excluded.bid, ask = excluded.ask,
+    spread_bps = excluded.spread_bps, entry_rise_bps = excluded.entry_rise_bps,
+    quantity_available = excluded.quantity_available, quantity_requested = excluded.quantity_requested
+WHERE forward_buy_decisions.code IN ('quote_missing', 'signal_expired')
+  AND (excluded.code != 'quote_missing' OR forward_buy_decisions.code = 'quote_missing')
+  AND excluded.observed_ms >= forward_buy_decisions.observed_ms
 """
 
 
@@ -117,6 +151,13 @@ class _Portfolio:
     skipped_buys: int = 0
 
 
+@dataclass(frozen=True, slots=True)
+class _BuyDecision:
+    code: str
+    reason: str
+    quantity: Decimal | None = None
+
+
 def _decode(payload: str, decimals: tuple[str, ...]) -> dict:
     values = json.loads(payload)
     for field in decimals:
@@ -159,7 +200,8 @@ def _live_state(portfolio: _Portfolio, config: ForwardConfig) -> LiveState:
 def _advance(
     portfolio: _Portfolio, config: ForwardConfig, market: MarketSnapshot,
     arm: str, observed_ms: int, signal_ms: int | None, signal: str, score: float | None,
-) -> tuple[_Portfolio, tuple | None]:
+    entry_cost: LiveEntryCost | None,
+) -> tuple[_Portfolio, tuple | None, _BuyDecision | None]:
     day = datetime.fromtimestamp(observed_ms / 1000, JAKARTA).date().isoformat()
     conservative = portfolio.realized + portfolio.btc * market.bid * (1 - FEE_RESERVE) - portfolio.cost
     if portfolio.day != day:
@@ -169,18 +211,31 @@ def _advance(
 
     virtual_market = replace(market, free_base=portfolio.btc, free_quote=portfolio.cash)
     order, reason = propose_order(_live_state(portfolio, config), signal, virtual_market, _settings(config))
-    if order is not None and order.side == "BUY":
-        allowed = arm == "baseline" or score is not None and score >= config.cutoff
-        if allowed:
-            allowed = estimate_entry_cost(
-                bid=market.bid, ask=market.ask, fee_rate=config.fee_rate, slippage=config.slippage,
-                max_rise_bps=config.max_rise_bps,
-            ).within_limit
-        if not allowed:
+    decision = None
+    if entry_cost is not None:
+        if order is None:
+            decision = _BuyDecision("risk_or_size", reason)
+        elif order.side == "SELL":
+            decision = _BuyDecision("sell_instead", reason)
+        elif arm == "candidate" and score is None:
+            decision = _BuyDecision("score_missing", "Data untuk menghitung skor BUY tidak tersedia.", order.quantity)
             order = None
+        elif arm == "candidate" and score < config.cutoff:
+            decision = _BuyDecision("below_cutoff", "Skor BUY di bawah ambang.", order.quantity)
+            order = None
+        elif not entry_cost.within_limit:
+            decision = _BuyDecision("cost_limit", "Kenaikan harga untuk impas melebihi batas biaya BUY.", order.quantity)
+            order = None
+        else:
+            decision = _BuyDecision("filled", "BUY paper terisi pada harga ask.", order.quantity)
     if order is not None:
         depth = market.ask_quantity if order.side == "BUY" else market.bid_quantity
         if depth is None or depth < order.quantity:
+            if entry_cost is not None:
+                if order.side == "BUY":
+                    decision = _BuyDecision("insufficient_depth", "Volume pada harga ask tidak mencukupi.", order.quantity)
+                else:
+                    decision = _BuyDecision("sell_instead", f"{reason} Volume bid kurang untuk SELL.")
             order = None
 
     fill = None
@@ -213,7 +268,7 @@ def _advance(
     equity = portfolio.cash + portfolio.btc * market.bid * (1 - config.fee_rate)
     peak = max(portfolio.peak, equity)
     drawdown = max(portfolio.drawdown_pct, (peak - equity) / peak * 100)
-    return replace(portfolio, equity=equity, peak=peak, drawdown_pct=drawdown), fill
+    return replace(portfolio, equity=equity, peak=peak, drawdown_pct=drawdown), fill, decision
 
 
 def _report_portfolio(portfolio: _Portfolio) -> dict:
@@ -225,6 +280,43 @@ def _report_portfolio(portfolio: _Portfolio) -> dict:
         "fees_usdt": str(portfolio.fees), "spread_cost_usdt": str(portfolio.spread_cost),
         "buys": portfolio.buys, "sells": portfolio.sells, "skipped_buys": portfolio.skipped_buys,
     }
+
+
+def _buy_report(connection: sqlite3.Connection) -> tuple[list[dict], dict[str, int]]:
+    outcomes = dict(avoided_losses=0, missed_gains=0, breakeven=0, unresolved=0)
+    if connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'forward_buy_decisions'").fetchone() is None:
+        return [], outcomes
+    decisions = [dict(row) for row in connection.execute(
+        """
+        SELECT decision.observed_ms, decision.signal_ms, decision.arm, decision.score, decision.cutoff,
+            decision.code, decision.reason, decision.bid, decision.ask, decision.spread_bps,
+            decision.entry_rise_bps, decision.max_entry_rise_bps, decision.quantity_available, decision.quantity_requested,
+            baseline.baseline_outcome_usdt
+        FROM forward_buy_decisions AS decision
+        LEFT JOIN forward_buy_decisions AS baseline ON baseline.signal_ms = decision.signal_ms AND baseline.arm = 'baseline'
+        ORDER BY decision.signal_ms DESC, decision.arm LIMIT 40
+        """
+    )]
+    for row in connection.execute(
+        """
+        SELECT baseline.baseline_outcome_usdt
+        FROM forward_buy_decisions AS candidate
+        JOIN forward_buy_decisions AS baseline ON baseline.signal_ms = candidate.signal_ms AND baseline.arm = 'baseline'
+        WHERE candidate.arm = 'candidate' AND candidate.code = 'below_cutoff' AND baseline.code = 'filled'
+        """
+    ):
+        raw = row["baseline_outcome_usdt"]
+        if raw is None:
+            outcomes["unresolved"] += 1
+        else:
+            result = Decimal(raw)
+            if result < 0:
+                outcomes["avoided_losses"] += 1
+            elif result > 0:
+                outcomes["missed_gains"] += 1
+            else:
+                outcomes["breakeven"] += 1
+    return decisions, outcomes
 
 
 class ForwardStore:
@@ -269,6 +361,29 @@ class ForwardStore:
             row = connection.execute("SELECT last_signal_ms FROM forward_run WHERE id = 1").fetchone()
             return row["last_signal_ms"] if row is not None else None
 
+    def record_unavailable_buy(
+        self, signal_ms: int, observed_ms: int, *, score: float | None, expired: bool = False,
+    ) -> None:
+        """Record a known BUY without an executable quote, keeping the signal available for retries."""
+        code = "signal_expired" if expired else "quote_missing"
+        reason = "Jendela eksekusi sinyal BUY berakhir." if expired else "Kutipan bid/ask yang valid tidak tersedia."
+        with closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute("SELECT config_json, last_signal_ms FROM forward_run WHERE id = 1").fetchone()
+            if row is None:
+                raise ValueError("Initialize the forward paper experiment first")
+            config = _read_configuration(row["config_json"])
+            if (
+                not config.started_ms <= signal_ms <= observed_ms < config.ends_ms
+                or (row["last_signal_ms"] is not None and signal_ms <= row["last_signal_ms"])
+            ):
+                return
+            connection.executemany(
+                _SAVE_BUY_DECISION,
+                ((signal_ms, arm, observed_ms, score, config.cutoff, code, reason, None, None, None, None,
+                  str(config.max_rise_bps), None, None) for arm in _ARMS),
+            )
+
     def apply_market(
         self, market: MarketSnapshot, observed_ms: int, signal_ms: int | None = None,
         signal: str = "HOLD", score: float | None = None,
@@ -301,20 +416,47 @@ class ForwardStore:
                 or run["last_signal_ms"] is not None and signal_ms <= run["last_signal_ms"]
             ):
                 signal_ms, signal = None, "HOLD"
+            entry_cost = None
+            if signal == "BUY":
+                entry_cost = estimate_entry_cost(
+                    bid=market.bid, ask=market.ask, fee_rate=config.fee_rate, slippage=config.slippage,
+                    max_rise_bps=config.max_rise_bps,
+                )
             rows = connection.execute("SELECT arm, state_json FROM forward_portfolios").fetchall()
             for row in rows:
                 arm = row["arm"]
                 state = _Portfolio(**_decode(row["state_json"], _PORTFOLIO_DECIMALS))
-                state, fill = _advance(state, config, market, arm, observed_ms, signal_ms, signal, score)
+                previous_realized = state.realized
+                state, fill, decision = _advance(state, config, market, arm, observed_ms, signal_ms, signal, score, entry_cost)
                 connection.execute("UPDATE forward_portfolios SET state_json = ? WHERE arm = ?", (_json(state), arm))
-                if fill is not None:
+                if decision is not None and entry_cost is not None:
                     connection.execute(
+                        _SAVE_BUY_DECISION,
+                        (signal_ms, arm, observed_ms, score, config.cutoff, decision.code, decision.reason,
+                         str(market.bid), str(market.ask), str(entry_cost.spread_bps), str(entry_cost.required_rise_bps),
+                         str(entry_cost.max_rise_bps), None if market.ask_quantity is None else str(market.ask_quantity),
+                         None if decision.quantity is None else str(decision.quantity)),
+                    )
+                if fill is not None:
+                    sale = connection.execute(
                         """
                         INSERT INTO forward_fills
                         (observed_ms, signal_ms, arm, side, bid, ask, price, quantity, fee, fee_asset, reason)
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """, fill,
                     )
+                    if arm == "baseline" and fill[3] == "SELL":
+                        connection.execute(
+                            """
+                            UPDATE forward_buy_decisions SET baseline_outcome_usdt = ?
+                            WHERE arm = 'baseline' AND code = 'filled' AND baseline_outcome_usdt IS NULL
+                                AND signal_ms = (
+                                    SELECT CASE WHEN side = 'BUY' THEN signal_ms END FROM forward_fills
+                                    WHERE arm = 'baseline' AND id < ? ORDER BY id DESC LIMIT 1
+                                )
+                            """,
+                            (str(state.realized - previous_realized), sale.lastrowid),
+                        )
             connection.execute(
                 """
                 UPDATE forward_run SET last_observed_ms = ?, last_signal_ms = COALESCE(?, last_signal_ms),
@@ -345,6 +487,7 @@ class ForwardStore:
                 FROM forward_fills ORDER BY id DESC LIMIT 20
                 """
             )]
+            decisions, filtered_outcomes = _buy_report(connection)
         status = "ended" if time.time_ns() // 1_000_000 >= config.ends_ms else (
             "running" if run["last_observed_ms"] is not None else "waiting"
         )
@@ -355,4 +498,5 @@ class ForwardStore:
             "unscored_buys": run["unscored_buys"],
             "last_bid": run["last_bid"], "last_ask": run["last_ask"], "order_limit_usdt": str(config.order_limit),
             "arms": arms, "recent_fills": fills,
+            "recent_buy_decisions": decisions, "filtered_outcomes": filtered_outcomes,
         }

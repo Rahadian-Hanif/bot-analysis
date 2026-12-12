@@ -70,6 +70,15 @@ def _fresh_signal(source: dict, *, started_ms: int, last_signal_ms: int | None, 
     return close, signal
 
 
+async def _record_unavailable_buy(
+    store: ForwardStore, signal_ms: int, observed_ms: int, score: float | None, *, expired: bool,
+) -> None:
+    try:
+        await asyncio.to_thread(store.record_unavailable_buy, signal_ms, observed_ms, score=score, expired=expired)
+    except sqlite3.Error as error:
+        logger.warning("Forward BUY diagnostic could not be saved (%s)", type(error).__name__)
+
+
 async def observe_once(
     client: httpx.AsyncClient, settings: Settings, store: ForwardStore, config: ForwardConfig,
     *, paper_path: str, sample_idle_quote: bool = False,
@@ -84,27 +93,43 @@ async def observe_once(
     if signal_ms is None and not sample_idle_quote and not await asyncio.to_thread(store.has_position):
         return False
 
+    buy_signal_ms = signal_ms if signal == "BUY" else None
     score = None
-    if signal == "BUY" and signal_ms is not None:
+    expired_buy = False
+    if buy_signal_ms is not None:
         try:
-            features = await public_buy_features(client, signal_ms, settings)
+            features = await public_buy_features(client, buy_signal_ms, settings)
             if features is not None:
                 score = config.model.score(features)
         except (VenueError, ValueError, ArithmeticError) as error:
             if isinstance(error, VenueError) and error.retry_after:
                 raise
             logger.warning("Forward candidate feature collection failed (%s)", type(error).__name__)
-        # A late or unverifiable feature response must neither revive an old signal nor prevent a risk check.
-        if _now_ms() - signal_ms > _SIGNAL_AGE_MS:
-            signal_ms, signal, score = None, "HOLD", None
+        expired_buy = _now_ms() - buy_signal_ms > _SIGNAL_AGE_MS
+        if expired_buy:
+            signal_ms, signal = None, "HOLD"
 
-    market = await read_public_market(client)
+    try:
+        market = await read_public_market(client)
+    except (VenueError, httpx.HTTPError):
+        if buy_signal_ms is not None:
+            await _record_unavailable_buy(store, buy_signal_ms, _now_ms(), score, expired=expired_buy)
+        raise
     observed = _now_ms()
-    if market.quote_expires_ms is None or observed >= market.quote_expires_ms or observed >= config.ends_ms:
+    if observed >= config.ends_ms:
+        return False
+    if market.quote_expires_ms is None or observed >= market.quote_expires_ms:
+        if buy_signal_ms is not None:
+            await _record_unavailable_buy(store, buy_signal_ms, observed, score, expired=expired_buy)
         return False
     if signal_ms is not None and observed - signal_ms > _SIGNAL_AGE_MS:
-        signal_ms, signal, score = None, "HOLD", None
-    await asyncio.to_thread(store.apply_market, market, observed, signal_ms=signal_ms, signal=signal, score=score)
+        signal_ms, signal = None, "HOLD"
+        expired_buy = buy_signal_ms is not None
+    await asyncio.to_thread(
+        store.apply_market, market, observed, signal_ms=signal_ms, signal=signal, score=score if signal == "BUY" else None,
+    )
+    if expired_buy and buy_signal_ms is not None:
+        await _record_unavailable_buy(store, buy_signal_ms, observed, score, expired=True)
     return True
 
 
@@ -117,9 +142,7 @@ async def run() -> None:
     if path.resolve() == Path(paper_path).resolve():
         raise ValueError("Forward paper requires its own storage.")
     store = ForwardStore(path)
-    config = store.configuration()
-    if config is None:
-        config = store.initialize(new_forward_config(settings, now_ms=_now_ms()))
+    config = store.initialize(store.configuration() or new_forward_config(settings, now_ms=_now_ms()))
     logger.info("Forward paper comparison loaded for a fixed 30-day window")
     next_idle_sample = 0.0
     async with httpx.AsyncClient(timeout=12, trust_env=False, follow_redirects=False) as client:

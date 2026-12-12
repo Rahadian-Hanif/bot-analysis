@@ -9,6 +9,7 @@ from pathlib import Path
 from threading import Barrier
 
 from bot.live_entry_cost import estimate_entry_cost
+from bot.live_execution import record_execution_result
 from bot.live_store import (
     _DECISION_SCHEMA, _ORDER_SCHEMA, _STATE_SCHEMA, LiveDecision, LiveSettingsConflict, LiveStopState, LiveStore,
 )
@@ -42,6 +43,32 @@ class LiveStoreTests(unittest.TestCase):
             commission_base=Decimal(base),
             commission_quote=Decimal(fee),
         )
+
+    def test_journal_snapshot_reads_order_reason_and_last_fill_in_ledger_order(self):
+        self.store.set_settings(True, Decimal("8"), 100)
+        buy = self.store.claim_order(
+            side="BUY", candle_close=101, price=Decimal("20"), quantity=Decimal("0.25"),
+            expected_revision=self.store.snapshot().revision, created_ms=200,
+            decision=LiveDecision(101, "BUY", "BUY", "Sinyal BUY lolos pemeriksaan."),
+        )
+        self.settle(buy.client_id)
+        record_execution_result(self.path, client_id=buy.client_id, last_fill_ms=220)
+        state = self.store.snapshot()
+        sell = self.store.claim_order(
+            side="SELL", candle_close=230, price=Decimal("19"), quantity=Decimal("0.1"),
+            expected_revision=state.revision, created_ms=230,
+            expected_position=(state.quantity, state.entry_cost, state.realized_pnl), stop_trigger_price=Decimal("19"),
+        )
+        self.settle(sell.client_id, order_id="2", status="expired", qty="0.05", quote="0.95")
+        final_state = self.store.snapshot()
+        snapshot, rows = self.store.journal_snapshot()
+        self.assertEqual(snapshot, final_state)
+        self.assertEqual([(order.client_id, reason, filled_ms) for order, reason, filled_ms in rows], [
+            (buy.client_id, "Sinyal BUY lolos pemeriksaan.", 220),
+            (sell.client_id, "Ambang stop-loss intrakandle tercapai.", None),
+        ])
+        self.assertEqual(rows[1][0].executed_qty, Decimal("0.05"))
+        self.assertEqual(self.store.snapshot(), final_state)
 
     def test_defaults_and_stale_settings_cannot_reenable_trading(self):
         initial = self.store.snapshot()

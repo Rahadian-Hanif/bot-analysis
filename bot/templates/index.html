@@ -18,6 +18,7 @@
   <script src="/static/order_preview.js?v=1" defer></script>
   <script src="/static/live.js?v=7" defer></script>
   <script src="/static/live_reconciliation.js?v=1" defer></script>
+  <script src="/static/live_journal.js?v=1" defer></script>
   <script src="/static/live_report.js?v=3" defer></script>
 </head>
 <body>
@@ -603,6 +604,20 @@
               <tbody id="live-reconciliation-orders"></tbody>
             </table>
           </div>
+        </div>
+      </section>
+
+      <section id="live-journal" class="panel history-panel live-report" aria-labelledby="live-journal-title" aria-busy="false">
+        <div class="panel-heading">
+          <h2 id="live-journal-title">Jurnal posisi live</h2>
+          <button class="button" id="live-journal-refresh" type="button" aria-label="Segarkan jurnal posisi live">Segarkan</button>
+        </div>
+        <p id="live-journal-message" class="subtle live-report-note" role="status">Menunggu jurnal posisi…</p>
+        <div id="live-journal-table" class="table-scroll" tabindex="0" role="region" aria-label="Jurnal posisi live BTC/USDT" hidden>
+          <table>
+            <thead><tr><th scope="col">Posisi (WIB)</th><th scope="col">Status</th><th scope="col" class="number">Beli</th><th scope="col" class="number">Jual</th><th scope="col" class="number">Sisa BTC</th><th scope="col" class="number">Biaya aktual</th><th scope="col" class="number">P&L terealisasi</th><th scope="col">Rincian</th></tr></thead>
+            <tbody id="live-journal-positions"></tbody>
+          </table>
         </div>
       </section>
 

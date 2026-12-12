@@ -381,7 +381,7 @@ def _daily_buy_orders(connection: sqlite3.Connection, now_ms: int) -> int:
     return sum(Decimal(row["executed_qty"]) > _ZERO for row in rows)
 
 
-def _read_order(row: sqlite3.Row) -> LiveOrder:
+def _read_order(row: sqlite3.Row | dict) -> LiveOrder:
     values = dict(row)
     for field in ("price", "quantity", *_FILL_AMOUNT_FIELDS):
         values[field] = Decimal(values[field])
@@ -595,6 +595,33 @@ class LiveStore:
             deferred = _deferred_buy(connection)
             protective = _protective_state(connection, state, deferred, fee_reserve).quantity if deferred else None
             return state, tuple(orders.values()), protective
+
+    def journal_snapshot(self) -> tuple[LiveState, list[tuple[LiveOrder, str | None, int | None]]]:
+        """Read the full fill history and its ledger state without changing either."""
+        with closing(self._connect(read_only=True)) as connection:
+            connection.execute("BEGIN")
+            state = _read_state(connection)
+            rows = connection.execute(
+                f"""
+                SELECT tracked.*, decisions.reason AS decision_reason, trace.last_fill_ms
+                FROM ({_SELECT_ORDER}) AS tracked
+                LEFT JOIN live_decisions AS decisions
+                    ON decisions.candle_close = tracked.candle_close AND decisions.action = tracked.side
+                LEFT JOIN live_order_execution AS trace ON trace.client_id = tracked.client_id
+                WHERE CAST(tracked.executed_qty AS NUMERIC) > 0 OR tracked.status = 'pending'
+                ORDER BY tracked.candle_close
+                """
+            )
+            fills = []
+            for row in rows:
+                values = dict(row)
+                reason = values.pop("decision_reason")
+                filled_ms = values.pop("last_fill_ms")
+                order = _read_order(values)
+                if reason is None and order.stop_trigger_price is not None:
+                    reason = "Ambang stop-loss intrakandle tercapai."
+                fills.append((order, reason, filled_ms))
+            return state, fills
 
     def deferred_buy(self) -> LiveOrder | None:
         with closing(self._connect(read_only=True)) as connection:

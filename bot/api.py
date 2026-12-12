@@ -27,6 +27,7 @@ from .execution_stress_report import read_stress_report
 from .forward_paper import ForwardStore
 from .live_evaluation import live_evaluation
 from .live_execution import execution_report
+from .live_journal import JournalFill, position_journal
 from .live_reconciliation_source import load_reconciliation
 from .live_store import LiveSettingsConflict, LiveStore, live_database_path
 from .order_market import MarketRulesError
@@ -379,6 +380,17 @@ async def live_trading_reconciliation(verify_order: bool = False) -> dict:
             return await load_reconciliation(client, LiveStore(live_database_path()), verify_order=verify_order)
     except (OSError, sqlite3.Error, ValueError, ArithmeticError):
         raise HTTPException(503, "Catatan rekonsiliasi live sementara tidak tersedia.") from None
+
+
+@app.get("/api/trading/live/journal", dependencies=[Depends(require_login)])
+def live_trading_journal(limit: Annotated[int, Query(ge=1, le=100)] = 20) -> dict:
+    try:
+        state, fills = LiveStore(live_database_path()).journal_snapshot()
+        return position_journal(
+            state, (JournalFill(*fill) for fill in fills), now_ms=time.time_ns() // 1_000_000, limit=limit,
+        )
+    except (OSError, sqlite3.Error, ValueError, ArithmeticError):
+        raise HTTPException(503, "Jurnal posisi live sementara tidak tersedia.") from None
 
 
 @app.get("/api/trading/live/decisions", dependencies=[Depends(require_login)])

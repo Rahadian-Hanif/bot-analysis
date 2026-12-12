@@ -5,7 +5,9 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from bot.config import Settings
-from bot.training_strategy import BAR_MS, HORIZONS, HOUR_MS, TrainingBar, features_for_buy_signal, replay_training, training_samples
+from bot.training_strategy import (
+    BAR_MS, HORIZONS, HOUR_MS, TrainingBar, buy_signal_inputs, features_for_buy_signal, replay_training, training_samples,
+)
 
 
 def candles() -> list[TrainingBar]:
@@ -52,6 +54,12 @@ class TrainingStrategyTests(unittest.TestCase):
         self.assertEqual(at_end.horizon_returns_bps, {})
         self.assertIsNone(at_end.policy_return_bps)
         self.assertIsNone(at_end.policy_exit_ms)
+
+    def test_feature_only_inputs_use_training_features_without_calculating_labels(self):
+        expected = [(sample.entry_ms, sample.features) for sample in training_samples(self.bars, self.settings)]
+        self.assertTrue(expected)
+        with patch("bot.training_strategy._sample_labels", side_effect=AssertionError("Unexpected label calculation")):
+            self.assertEqual(list(buy_signal_inputs(self.bars, self.settings).items()), expected)
 
     def test_forward_features_match_training_at_exact_signal_close(self):
         sample = training_samples(self.bars, self.settings)[0]

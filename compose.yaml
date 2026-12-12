@@ -133,6 +133,18 @@ services:
       - research-data:/app/research
     command: ["python", "-m", "bot.execution_stress_report"]
 
+  break-even-filter:
+    <<: *python-service
+    profiles: [research]
+    restart: "no"
+    network_mode: none
+    environment:
+      <<: *paper-environment
+      RESEARCH_DIR: /app/research
+    volumes:
+      - research-data:/app/research
+    command: ["python", "-m", "bot.breakeven_report"]
+
   training-observer:
     <<: *python-service
     profiles: [research]

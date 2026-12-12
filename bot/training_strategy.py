@@ -157,31 +157,50 @@ def _sample_labels(bars: Sequence[TrainingBar], entry: int, bearish_times: set[i
     return horizon_returns, policy_return, policy_exit
 
 
-def training_samples(bars: Sequence[TrainingBar], settings: Settings) -> list[Sample]:
-    """Create samples without letting the entry candle or future prices enter the features."""
+def _signal_inputs(
+    bars: Sequence[TrainingBar], settings: Settings,
+) -> tuple[dict[int, tuple[float, ...]], set[int]]:
     _validate_bars(bars)
     quarters = _completed_groups(bars, SIGNAL_MS)
     hours = _completed_groups(bars, HOUR_MS)
     if not quarters or not hours:
-        return []
+        return {}, set()
     histories = _signal_history(quarters, settings.slow_ma)
-    analyses = {time: analyze(history, settings.fast_ma, settings.slow_ma) for time, history in histories.items()}
-    bearish_times = {time for time, analysis in analyses.items() if analysis.signal == "SELL"}
-    neutral = (Decimal(1),) * (settings.slow_ma + 1)
-    samples = []
     first_quarter, first_hour = quarters[0].open_ms, hours[0].open_ms
-    first_bar, last_bar = bars[0].open_ms, bars[-1].open_ms
-    for time, analysis in analyses.items():
-        if time > last_bar:
+    last_bar = bars[-1].open_ms
+    inputs = {}
+    bearish_times = set()
+    for entry_ms, history in histories.items():
+        analysis = analyze(history, settings.fast_ma, settings.slow_ma)
+        if analysis.signal == "SELL":
+            bearish_times.add(entry_ms)
+        if entry_ms > last_bar:
             continue
-        features = _buy_features(quarters, hours, (time - first_quarter) // SIGNAL_MS,
-                                 (time - first_hour) // HOUR_MS, analysis)
-        if features is None:
-            continue
-        horizons, policy_return, policy_exit = _sample_labels(
-            bars, (time - first_bar) // BAR_MS, bearish_times, settings, neutral,
+        features = _buy_features(
+            quarters, hours, (entry_ms - first_quarter) // SIGNAL_MS, (entry_ms - first_hour) // HOUR_MS, analysis,
         )
-        samples.append(Sample(time - 1, time, features, horizons, policy_return, policy_exit))
+        if features is not None:
+            inputs[entry_ms] = features
+    return inputs, bearish_times
+
+
+def buy_signal_inputs(bars: Sequence[TrainingBar], settings: Settings) -> dict[int, tuple[float, ...]]:
+    """Return chronological BUY features keyed by the next five-minute bar's opening time."""
+    inputs, _ = _signal_inputs(bars, settings)
+    return inputs
+
+
+def training_samples(bars: Sequence[TrainingBar], settings: Settings) -> list[Sample]:
+    """Create samples without letting the entry candle or future prices enter the features."""
+    inputs, bearish_times = _signal_inputs(bars, settings)
+    neutral = (Decimal(1),) * (settings.slow_ma + 1)
+    first_bar = bars[0].open_ms
+    samples = []
+    for entry_ms, features in inputs.items():
+        horizons, policy_return, policy_exit = _sample_labels(
+            bars, (entry_ms - first_bar) // BAR_MS, bearish_times, settings, neutral,
+        )
+        samples.append(Sample(entry_ms - 1, entry_ms, features, horizons, policy_return, policy_exit))
     return samples
 
 

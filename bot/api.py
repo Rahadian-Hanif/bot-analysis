@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field, SecretStr
 from .account import AccountConnectionError, spot_account
 from .auth import SESSION_TTL_SECONDS, AuthSettings, client_key, normalize_username, validate_origin
 from .auth_store import AuthStore
+from .breakeven_report import read_breakeven_report
 from .config import Settings, database_path, is_recent
 from .evaluate import dashboard_evaluation
 from .execution_stress_report import read_stress_report
@@ -288,6 +289,14 @@ def execution_stress_report() -> dict:
         return {"report": read_stress_report()}
     except (OSError, ValueError):
         raise HTTPException(503, "Laporan uji ketahanan eksekusi sementara tidak tersedia.") from None
+
+
+@app.get("/api/research/break-even-filter", dependencies=[Depends(require_login)])
+def break_even_filter_report() -> dict:
+    try:
+        return {"report": read_breakeven_report()}
+    except (OSError, ValueError):
+        raise HTTPException(503, "Laporan penyaring biaya impas sementara tidak tersedia.") from None
 
 
 @asynccontextmanager

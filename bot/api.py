@@ -32,6 +32,7 @@ from .live_journal import JournalFill, position_journal
 from .live_pnl_attribution import attribution_report
 from .live_reconciliation_source import load_reconciliation
 from .live_store import LiveSettingsConflict, LiveStore, live_database_path
+from .meme_paper import read_meme_paper_report
 from .order_market import MarketRulesError
 from .order_preview import preview_spot_order
 from .policy_paper import read_policy_report
@@ -315,6 +316,14 @@ def policy_paper_report() -> dict:
         return {"report": read_policy_report()}
     except (OSError, ValueError):
         raise HTTPException(503, "Laporan paper peluang impas sementara tidak tersedia.") from None
+
+
+@app.get("/api/research/meme-paper", dependencies=[Depends(require_login)])
+def meme_paper_report() -> dict:
+    try:
+        return {"report": read_meme_paper_report()}
+    except (OSError, ValueError):
+        raise HTTPException(503, "Laporan paper DOGE dan PEPE sementara tidak tersedia.") from None
 
 
 @asynccontextmanager

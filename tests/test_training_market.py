@@ -28,14 +28,14 @@ class TrainingMarketTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name) / "training-cache.db"
 
-    def _feed(self, rows):
+    def _feed(self, rows, symbol="BTCUSDT"):
         def handle(request):
             self.assertEqual(request.method, "GET")
             self.assertNotIn("X-MBX-APIKEY", request.headers)
             if request.url.path.endswith("/time"):
                 return httpx.Response(200, json={"code": 0, "timestamp": END})
             self.assertEqual(dict(request.url.params), {
-                "symbol": "BTCUSDT", "interval": "5m", "limit": "12",
+                "symbol": symbol, "interval": "5m", "limit": "12",
                 "startTime": str(START), "endTime": str(END - 1),
             })
             return httpx.Response(200, json=rows)
@@ -53,6 +53,13 @@ class TrainingMarketTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bars[0].volume, Decimal("0.25"))
         async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: self.fail("Unexpected HTTP"))) as client:
             self.assertEqual(await load_training_bars(client, self.path, START, END), bars)
+
+    async def test_non_btc_market_uses_its_public_symbol(self):
+        for symbol in ("DOGEUSDT", "PEPEUSDT"):
+            async with httpx.AsyncClient(transport=self._feed(_sample(), symbol)) as client:
+                cache = self.path.with_name(f"{symbol}.db")
+                bars = await load_training_bars(client, cache, START, END, symbol=symbol)
+            self.assertEqual(len(bars), 12)
 
     async def test_incomplete_page_is_rejected_without_caching_partial_rows(self):
         async with httpx.AsyncClient(transport=self._feed(_sample()[:-1])) as client:

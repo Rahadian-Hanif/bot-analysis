@@ -1,7 +1,8 @@
-"""Load finalized public BTC/USDT bars into a dedicated training cache."""
+"""Load finalized public bars into a cache dedicated to one market."""
 
 import asyncio
 import logging
+import re
 import sqlite3
 import time
 from contextlib import closing
@@ -104,9 +105,11 @@ def _save_page(path: Path, start_ms: int, end_ms: int, page: dict[int, TrainingB
 
 
 async def load_training_bars(
-    client: httpx.AsyncClient, cache_path: Path, start_ms: int, end_ms: int,
+    client: httpx.AsyncClient, cache_path: Path, start_ms: int, end_ms: int, *, symbol: str = "BTCUSDT",
 ) -> list[TrainingBar]:
     """Read an hour-aligned, end-exclusive range with no missing or provisional bars."""
+    if not isinstance(symbol, str) or not re.fullmatch(r"[A-Z0-9]{5,30}", symbol):
+        raise ValueError("Training history requires a valid exchange symbol")
     if (
         type(start_ms) is not int or type(end_ms) is not int
         or not 0 < start_ms < end_ms <= time.time_ns() // 1_000_000
@@ -131,7 +134,7 @@ async def load_training_bars(
         if all(opened in known for opened in timestamps):
             continue
         payload = await _download(
-            client, _KLINES_URL, symbol="BTCUSDT", interval="5m", limit=len(timestamps),
+            client, _KLINES_URL, symbol=symbol, interval="5m", limit=len(timestamps),
             startTime=page_start, endTime=page_end - 1,
         )
         rows = payload.get("data") if isinstance(payload, dict) else payload

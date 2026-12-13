@@ -13,6 +13,7 @@
   <script src="/static/training.js?v=1" defer></script>
   <script src="/static/break_even_filter.js?v=2" defer></script>
   <script src="/static/policy_paper.js?v=1" defer></script>
+  <script src="/static/meme_paper.js?v=1" defer></script>
   <script src="/static/two_hour_paper.js?v=1" defer></script>
   <script src="/static/execution_stress.js?v=1" defer></script>
   <script src="/static/forward_paper.js?v=4" defer></script>
@@ -219,6 +220,38 @@
           </div>
         </section>
       </div>
+
+      <section id="meme-paper" class="panel history-panel historical-backtest" aria-labelledby="meme-paper-title" aria-busy="false">
+        <div class="panel-heading">
+          <div>
+            <h2 id="meme-paper-title">Uji paper DOGE dan PEPE</h2>
+            <p class="subtle">Setiap sinyal BUY SMA 9/21 disimulasikan terpisah dengan hasil setelah 15 dan 45 menit.</p>
+          </div>
+          <button id="meme-paper-refresh" class="button" type="button" aria-label="Segarkan hasil paper DOGE dan PEPE">Segarkan</button>
+        </div>
+        <p id="meme-paper-status" class="subtle signal-context" role="status" hidden></p>
+        <div id="meme-paper-report" hidden>
+          <dl class="evaluation-periods">
+            <div><dt>Periode uji (WIB)</dt><dd id="meme-paper-period">—</dd></div>
+            <div><dt>Cakupan data hingga (WIB)</dt><dd id="meme-paper-observed">—</dd></div>
+            <div><dt>Dana per BUY</dt><dd id="meme-paper-budget">—</dd></div>
+            <div><dt>Asumsi biaya</dt><dd id="meme-paper-costs">—</dd></div>
+          </dl>
+          <div class="table-scroll historical-table" tabindex="0" role="region" aria-label="Perbandingan hasil bersih DOGE/USDT dan PEPE/USDT">
+            <table class="evaluation-table">
+              <thead><tr><th scope="col">Metrik</th><th scope="col" class="number">DOGE/USDT</th><th scope="col" class="number">PEPE/USDT</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">Spread simulasi</th><td id="meme-paper-doge-spread" class="number">—</td><td id="meme-paper-pepe-spread" class="number">—</td></tr>
+                <tr><th scope="row">Kenaikan untuk impas</th><td id="meme-paper-doge-breakeven" class="number">—</td><td id="meme-paper-pepe-breakeven" class="number">—</td></tr>
+                <tr><th scope="row">Sinyal BUY</th><td id="meme-paper-doge-signals" class="number">—</td><td id="meme-paper-pepe-signals" class="number">—</td></tr>
+                <tr><th scope="row">15 menit</th><td id="meme-paper-doge-15" class="number">—</td><td id="meme-paper-pepe-15" class="number">—</td></tr>
+                <tr><th scope="row">45 menit</th><td id="meme-paper-doge-45" class="number">—</td><td id="meme-paper-pepe-45" class="number">—</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="subtle signal-context">Kedua horizon memakai sinyal yang sama setelah data 45 menitnya lengkap.</p>
+        </div>
+      </section>
 
       <section id="historical-backtest" class="panel history-panel historical-backtest" aria-labelledby="historical-backtest-title" aria-busy="false">
         <div class="panel-heading">

@@ -73,3 +73,24 @@ class BuyHorizonAuditTests(unittest.TestCase):
             audit_buy_horizons(self.bars[:10] + self.bars[11:], self.settings, self.start, self.end)
         with self.assertRaisesRegex(ValueError, "completed candles"):
             audit_buy_horizons(self.bars, self.settings, _START, self.end)
+
+    def test_matched_horizons_wait_for_the_same_outcome_and_bound_new_entries(self):
+        report = audit_buy_horizons(
+            self.bars, self.settings, self.start, _START + 24 * BAR_MS,
+            horizons_minutes=(15, 45), matched_signals=True,
+        )
+        self.assertEqual(report["buy_signals"], 2)
+        self.assertEqual([row["eligible_signals"] for row in report["horizons"]], [1, 1])
+
+        report = audit_buy_horizons(
+            self.bars, self.settings, self.start, _START + 25 * BAR_MS,
+            horizons_minutes=(15, 45), entry_end_ms=_START + 18 * BAR_MS, matched_signals=True,
+        )
+        self.assertEqual(report["buy_signals"], 2)
+        self.assertEqual([row["eligible_signals"] for row in report["horizons"]], [2, 2])
+
+        bounded = audit_buy_horizons(
+            self.bars, self.settings, self.start, _START + 25 * BAR_MS,
+            horizons_minutes=(15, 45), entry_end_ms=_START + 15 * BAR_MS, matched_signals=True,
+        )
+        self.assertEqual(bounded["buy_signals"], 1)

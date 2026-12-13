@@ -39,6 +39,7 @@ from .signal_quality import signal_quality
 from .store import read_decisions, read_status
 from .training import read_training_report
 from .training_observer import observation_summary
+from .two_hour_paper import read_two_hour_report
 
 
 logger = logging.getLogger(__name__)
@@ -297,6 +298,14 @@ def break_even_filter_report() -> dict:
         return {"report": read_breakeven_report()}
     except (OSError, ValueError):
         raise HTTPException(503, "Laporan penyaring biaya impas sementara tidak tersedia.") from None
+
+
+@app.get("/api/research/two-hour-paper", dependencies=[Depends(require_login)])
+def two_hour_paper_report() -> dict:
+    try:
+        return {"report": read_two_hour_report()}
+    except (OSError, ValueError):
+        raise HTTPException(503, "Laporan paper horizon 2 jam sementara tidak tersedia.") from None
 
 
 @asynccontextmanager

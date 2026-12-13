@@ -12,6 +12,7 @@
   <script src="/static/historical_backtest.js?v=1" defer></script>
   <script src="/static/training.js?v=1" defer></script>
   <script src="/static/break_even_filter.js?v=2" defer></script>
+  <script src="/static/two_hour_paper.js?v=1" defer></script>
   <script src="/static/execution_stress.js?v=1" defer></script>
   <script src="/static/forward_paper.js?v=4" defer></script>
   <script src="/static/signal_quality.js?v=1" defer></script>
@@ -338,6 +339,39 @@
               </table>
             </div>
           </section>
+        </div>
+      </section>
+
+      <section id="two-hour-paper" class="panel history-panel historical-backtest" aria-labelledby="two-hour-paper-title" aria-busy="false">
+        <div class="panel-heading">
+          <div>
+            <h2 id="two-hour-paper-title">Uji paper BUY horizon 2 jam</h2>
+            <p class="subtle">Uji dimulai setelah periode audit sebelumnya. Kandidat membuka posisi saat perkiraan kenaikan 2 jam mencapai biaya impas. Kedua strategi memakai biaya dan aturan keluar yang sama.</p>
+          </div>
+          <button id="two-hour-paper-refresh" class="button" type="button" aria-label="Segarkan uji paper BUY horizon 2 jam">Segarkan</button>
+        </div>
+        <p id="two-hour-paper-status" class="subtle signal-context" role="status" hidden></p>
+        <div id="two-hour-paper-report" hidden>
+          <dl class="evaluation-periods">
+            <div><dt>Pasar dan interval sinyal</dt><dd id="two-hour-paper-market">—</dd></div>
+            <div><dt>Periode uji (WIB)</dt><dd id="two-hour-paper-period">—</dd></div>
+            <div><dt>Cakupan data hingga (WIB)</dt><dd id="two-hour-paper-observed">—</dd></div>
+            <div><dt>Laporan diperbarui (WIB)</dt><dd id="two-hour-paper-generated">—</dd></div>
+            <div><dt>Kenaikan untuk impas</dt><dd id="two-hour-paper-threshold">—</dd></div>
+            <div><dt>Asumsi biaya</dt><dd id="two-hour-paper-costs">—</dd></div>
+          </dl>
+          <p id="two-hour-paper-samples" class="subtle signal-context"></p>
+          <div id="two-hour-paper-results" class="table-scroll historical-table" tabindex="0" role="region" aria-label="Perbandingan hasil SMA 9/21 dan penyaring BUY horizon 2 jam" hidden>
+            <table class="evaluation-table">
+              <thead><tr><th scope="col">Hasil periode uji</th><th scope="col" class="number">SMA 9/21</th><th scope="col" class="number">SMA 9/21 dengan penyaring 2 jam</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">P&amp;L bersih</th><td id="two-hour-paper-baseline-net" class="number">—</td><td id="two-hour-paper-candidate-net" class="number">—</td></tr>
+                <tr><th scope="row">Drawdown maksimum</th><td id="two-hour-paper-baseline-drawdown" class="number">—</td><td id="two-hour-paper-candidate-drawdown" class="number">—</td></tr>
+                <tr><th scope="row">Transaksi selesai</th><td id="two-hour-paper-baseline-trades" class="number">—</td><td id="two-hour-paper-candidate-trades" class="number">—</td></tr>
+                <tr><th scope="row">Order BUY terisi</th><td id="two-hour-paper-baseline-buys" class="number">—</td><td id="two-hour-paper-candidate-buys" class="number">—</td></tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </section>
 

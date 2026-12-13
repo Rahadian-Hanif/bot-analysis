@@ -3,6 +3,7 @@
 import json
 import sqlite3
 import time
+from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import replace
 from decimal import Decimal
@@ -56,12 +57,13 @@ def _cached_bars(path: Path, start_ms: int, end_ms: int) -> list[TrainingBar]:
 
 
 def _training_examples(
-    bars: list[TrainingBar], inputs: dict[int, tuple[float, ...]], fit_end_ms: int,
+    bars: Sequence[TrainingBar], inputs: dict[int, tuple[float, ...]], fit_end_ms: int,
+    *, horizon_ms: int = _HORIZON_MS,
 ) -> list[AnalogExample]:
     first = bars[0].open_ms
     examples = []
     for entry_ms, features in inputs.items():
-        target = entry_ms + _HORIZON_MS
+        target = entry_ms + horizon_ms
         if not first <= entry_ms < target < fit_end_ms:
             continue
         entry = bars[(entry_ms - first) // BAR_MS].open_price
@@ -80,7 +82,7 @@ def _break_even_bps(fee_rate: Decimal, price_adjustment: Decimal) -> Decimal:
 
 
 def _evaluate_period(
-    bars: list[TrainingBar], settings: Settings, inputs: dict[int, tuple[float, ...]], model: MoveEstimator,
+    bars: Sequence[TrainingBar], settings: Settings, inputs: dict[int, tuple[float, ...]], model: MoveEstimator,
     threshold: Decimal, start_ms: int, end_ms: int,
 ) -> dict:
     estimates = {entry - 1: model.estimate(features) for entry, features in inputs.items() if start_ms <= entry < end_ms}

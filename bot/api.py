@@ -34,6 +34,7 @@ from .live_reconciliation_source import load_reconciliation
 from .live_store import LiveSettingsConflict, LiveStore, live_database_path
 from .order_market import MarketRulesError
 from .order_preview import preview_spot_order
+from .policy_paper import read_policy_report
 from .research import research_dashboard, research_directory
 from .signal_quality import signal_quality
 from .store import read_decisions, read_status
@@ -306,6 +307,14 @@ def two_hour_paper_report() -> dict:
         return {"report": read_two_hour_report()}
     except (OSError, ValueError):
         raise HTTPException(503, "Laporan paper horizon 2 jam sementara tidak tersedia.") from None
+
+
+@app.get("/api/research/policy-paper", dependencies=[Depends(require_login)])
+def policy_paper_report() -> dict:
+    try:
+        return {"report": read_policy_report()}
+    except (OSError, ValueError):
+        raise HTTPException(503, "Laporan paper peluang impas sementara tidak tersedia.") from None
 
 
 @asynccontextmanager

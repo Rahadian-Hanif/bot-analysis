@@ -12,6 +12,7 @@
   <script src="/static/historical_backtest.js?v=1" defer></script>
   <script src="/static/training.js?v=1" defer></script>
   <script src="/static/break_even_filter.js?v=2" defer></script>
+  <script src="/static/policy_paper.js?v=1" defer></script>
   <script src="/static/two_hour_paper.js?v=1" defer></script>
   <script src="/static/execution_stress.js?v=1" defer></script>
   <script src="/static/forward_paper.js?v=4" defer></script>
@@ -339,6 +340,49 @@
               </table>
             </div>
           </section>
+        </div>
+      </section>
+
+      <section id="policy-paper" class="panel history-panel historical-backtest" aria-labelledby="policy-paper-title" aria-busy="false">
+        <div class="panel-heading">
+          <div>
+            <h2 id="policy-paper-title">Uji paper BUY dengan aturan SELL dan stop-loss</h2>
+            <p class="subtle">Kedua strategi memakai aturan keluar dan biaya simulasi yang sama.</p>
+          </div>
+          <button id="policy-paper-refresh" class="button" type="button" aria-label="Segarkan uji paper BUY dengan aturan SELL dan stop-loss">Segarkan</button>
+        </div>
+        <p id="policy-paper-status" class="subtle signal-context" role="status" hidden></p>
+        <div id="policy-paper-report" hidden>
+          <dl class="evaluation-periods">
+            <div><dt>Pasar dan interval sinyal</dt><dd id="policy-paper-market">—</dd></div>
+            <div><dt>Periode uji (WIB)</dt><dd id="policy-paper-period">—</dd></div>
+            <div><dt>Cakupan data hingga (WIB)</dt><dd id="policy-paper-observed">—</dd></div>
+            <div><dt>Batas per BUY</dt><dd id="policy-paper-budget">—</dd></div>
+            <div><dt>Stop-loss</dt><dd><span id="policy-paper-stop">—</span><small id="policy-paper-stop-check" class="execution"></small></dd></div>
+            <div><dt>Asumsi biaya</dt><dd id="policy-paper-costs">—</dd></div>
+          </dl>
+          <p id="policy-paper-rule" class="subtle signal-context"></p>
+          <p id="policy-paper-samples" class="subtle signal-context"></p>
+          <div id="policy-paper-results" class="table-scroll historical-table" tabindex="0" role="region" aria-label="Perbandingan portofolio SMA 9/21 dan penyaring BUY" hidden>
+            <table class="evaluation-table">
+              <thead><tr><th scope="col">Hasil portofolio paper</th><th scope="col" class="number">SMA 9/21</th><th scope="col" class="number">SMA 9/21 dengan penyaring</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">P&amp;L bersih</th><td id="policy-paper-baseline-net" class="number">—</td><td id="policy-paper-candidate-net" class="number">—</td></tr>
+                <tr><th scope="row">Drawdown maksimum</th><td id="policy-paper-baseline-drawdown" class="number">—</td><td id="policy-paper-candidate-drawdown" class="number">—</td></tr>
+                <tr><th scope="row">Transaksi selesai</th><td id="policy-paper-baseline-trades" class="number">—</td><td id="policy-paper-candidate-trades" class="number">—</td></tr>
+                <tr><th scope="row">Order BUY terisi</th><td id="policy-paper-baseline-buys" class="number">—</td><td id="policy-paper-candidate-buys" class="number">—</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <h3 id="policy-paper-signals-title" class="historical-period-title">Rincian per sinyal BUY</h3>
+          <p id="policy-paper-empty" class="subtle signal-context">Belum ada sinyal BUY pada periode uji.</p>
+          <p id="policy-paper-signals-note" class="subtle signal-context" hidden>Setiap sinyal disimulasikan sebagai satu posisi tersendiri. P&amp;L teramati memakai harga pada saat aturan keluar terpenuhi, termasuk untuk sinyal yang dilewati portofolio.</p>
+          <div id="policy-paper-signals" class="table-scroll historical-table" tabindex="0" role="region" aria-labelledby="policy-paper-signals-title" aria-describedby="policy-paper-signals-note" hidden>
+            <table>
+              <thead><tr><th scope="col">Waktu masuk (WIB)</th><th scope="col" class="number">Pembanding impas atau untung</th><th scope="col" class="number">Peluang impas</th><th scope="col" class="number">Estimasi P&amp;L bersih</th><th scope="col">Keputusan penyaring</th><th scope="col" class="number">P&amp;L teramati</th><th scope="col">Keluar (WIB)</th></tr></thead>
+              <tbody id="policy-paper-rows"></tbody>
+            </table>
+          </div>
         </div>
       </section>
 

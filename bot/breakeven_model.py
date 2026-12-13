@@ -37,13 +37,15 @@ class MoveEstimator:
     normalized_examples: tuple[AnalogExample, ...]
     neighbors: int
 
-    def estimate(self, features: Sequence[float]) -> Decimal:
+    def nearest_examples(self, features: Sequence[float]) -> list[AnalogExample]:
         normalized = _standardize(_feature_vector(features), self.centers, self.scales)
-        nearest = nsmallest(
+        return nsmallest(
             self.neighbors, self.normalized_examples,
             key=lambda example: (dist(normalized, example.features), example.signal_ms),
         )
-        return median(example.move_bps for example in nearest)
+
+    def estimate(self, features: Sequence[float]) -> Decimal:
+        return median(example.move_bps for example in self.nearest_examples(features))
 
 
 def fit_move_estimator(examples: Sequence[AnalogExample], *, neighbors: int = 25) -> MoveEstimator:

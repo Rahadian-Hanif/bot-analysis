@@ -155,6 +155,16 @@ services:
       - research-data:/app/research
     command: ["python", "-m", "bot.two_hour_paper"]
 
+  policy-paper:
+    <<: *python-service
+    profiles: [research]
+    environment:
+      <<: *paper-environment
+      RESEARCH_DIR: /app/research
+    volumes:
+      - research-data:/app/research
+    command: ["python", "-m", "bot.policy_paper"]
+
   training-observer:
     <<: *python-service
     profiles: [research]

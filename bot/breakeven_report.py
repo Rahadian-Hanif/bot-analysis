@@ -10,6 +10,7 @@ from pathlib import Path
 from statistics import median
 
 from .breakeven_model import AnalogExample, MoveEstimator, fit_move_estimator
+from .buy_horizon_audit import audit_buy_horizons
 from .config import Settings
 from .execution_stress_inputs import _split
 from .execution_stress_report import _settings as replay_settings
@@ -117,7 +118,7 @@ def run_breakeven_report(directory: Path | None = None) -> dict:
         "train_samples": len(examples), "features": FEATURE_NAMES, "break_even_bps": threshold,
         "fee_bps": settings.fee_rate * BPS, "spread_bps": _SPREAD_BPS, "slippage_bps": source_settings.slippage * BPS,
         "order_limit_usdt": settings.trade_quote, "initial_cash_usdt": settings.initial_quote,
-        "validation": validation_result, **test_result,
+        "validation": validation_result, "buy_audit": audit_buy_horizons(bars, settings, test, end), **test_result,
     }
     with _replace_file(directory / _REPORT) as destination:
         json.dump(report, destination, ensure_ascii=False, default=str, allow_nan=False, indent=2)

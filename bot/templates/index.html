@@ -11,7 +11,7 @@
   <script src="/static/evaluation.js?v=3" defer></script>
   <script src="/static/historical_backtest.js?v=1" defer></script>
   <script src="/static/training.js?v=1" defer></script>
-  <script src="/static/break_even_filter.js?v=1" defer></script>
+  <script src="/static/break_even_filter.js?v=2" defer></script>
   <script src="/static/execution_stress.js?v=1" defer></script>
   <script src="/static/forward_paper.js?v=4" defer></script>
   <script src="/static/signal_quality.js?v=1" defer></script>
@@ -327,6 +327,17 @@
               </tbody>
             </table>
           </div>
+          <section aria-labelledby="break-even-filter-audit-title">
+            <h3 id="break-even-filter-audit-title" class="historical-period-title">Audit BUY per horizon</h3>
+            <p class="subtle signal-context">Setiap sinyal BUY SMA 9/21 diuji dengan harga pembukaan candle 5 menit saat masuk dan tepat di akhir horizon, memakai asumsi biaya di atas.</p>
+            <p id="break-even-filter-audit-samples" class="subtle signal-context">Audit BUY per horizon belum tersedia.</p>
+            <div id="break-even-filter-audit-table" class="table-scroll historical-table" tabindex="0" role="region" aria-label="Hasil audit BUY per horizon" hidden>
+              <table class="evaluation-table">
+                <thead><tr><th scope="col">Horizon</th><th scope="col" class="number">Impas atau untung / dinilai</th><th scope="col" class="number">Persentase</th><th scope="col" class="number">Median hasil bersih</th></tr></thead>
+                <tbody id="break-even-filter-audit-rows"></tbody>
+              </table>
+            </div>
+          </section>
         </div>
       </section>
 

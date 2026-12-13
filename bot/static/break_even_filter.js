@@ -8,6 +8,7 @@
   const count = new Intl.NumberFormat("id-ID");
   const amount = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 4 });
   const signed = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 4, signDisplay: "exceptZero" });
+  const horizonLabels = { 45: "45 menit", 120: "2 jam", 240: "4 jam" };
   const dateFormat = new Intl.DateTimeFormat("id-ID", {
     timeZone: "Asia/Jakarta", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
   });
@@ -37,6 +38,32 @@
     field(`${side}-buys`).textContent = format(metrics.buy_entries, count);
   }
 
+  function buyAudit(audit) {
+    const horizons = audit?.horizons ?? [];
+    field("audit-table").hidden = !horizons.length;
+    field("audit-samples").textContent = horizons.length
+      ? `${format(audit.buy_signals, count)} sinyal BUY. Sinyal dinilai jika akhir horizon masih dalam periode uji.`
+      : "Audit BUY per horizon belum tersedia.";
+    const rows = horizons.map((horizon) => {
+      const row = document.createElement("tr");
+      const label = document.createElement("th");
+      label.scope = "row";
+      label.textContent = horizonLabels[horizon.minutes];
+      row.append(label);
+      for (const value of [
+        `${format(horizon.breakeven_count, count)} / ${format(horizon.eligible_signals, count)}`,
+        format(horizon.breakeven_pct, amount, "%"),
+        format(horizon.median_net_usdt, signed, " USDT"),
+      ]) {
+        const cell = row.insertCell();
+        cell.className = "number";
+        cell.textContent = value;
+      }
+      return row;
+    });
+    field("audit-rows").replaceChildren(...rows);
+  }
+
   function render(report) {
     const available = Boolean(report?.baseline && report?.candidate);
     field("report").hidden = !available;
@@ -60,6 +87,7 @@
     ].join(" · ");
     results("baseline", report.baseline);
     results("candidate", report.candidate);
+    buyAudit(report.buy_audit);
     status("");
   }
 

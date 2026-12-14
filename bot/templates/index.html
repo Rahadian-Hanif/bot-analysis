@@ -13,6 +13,7 @@
   <script src="/static/training.js?v=1" defer></script>
   <script src="/static/break_even_filter.js?v=2" defer></script>
   <script src="/static/policy_paper.js?v=1" defer></script>
+  <script src="/static/scalping_paper.js?v=1" defer></script>
   <script src="/static/live_learning_paper.js?v=1" defer></script>
   <script src="/static/quote_paper.js?v=1" defer></script>
   <script src="/static/timed_exit_paper.js?v=1" defer></script>
@@ -224,6 +225,35 @@
           </div>
         </section>
       </div>
+
+      <section id="scalping-paper" class="panel history-panel historical-backtest" aria-labelledby="scalping-paper-title" aria-busy="false">
+        <div class="panel-heading">
+          <div>
+            <h2 id="scalping-paper-title">Uji paper scalping BTC/USDT</h2>
+            <p class="subtle">Scalping memakai sinyal candle 5 menit, filter tren 15 menit, dan batas pegang 15 menit. Pembandingnya SMA 9/21 pada candle 15 menit.</p>
+          </div>
+          <button id="scalping-paper-refresh" class="button" type="button" aria-label="Segarkan uji paper scalping BTC">Segarkan</button>
+        </div>
+        <p id="scalping-paper-status" class="subtle signal-context" role="status" hidden></p>
+        <div id="scalping-paper-report" hidden>
+          <dl class="evaluation-periods">
+            <div><dt>Periode uji (WIB)</dt><dd id="scalping-paper-period">—</dd></div>
+            <div><dt>Kutipan terakhir (WIB)</dt><dd id="scalping-paper-observed">—</dd></div>
+            <div><dt>Batas per BUY dan fee</dt><dd id="scalping-paper-costs">—</dd></div>
+            <div><dt>Stop-loss dan ambang rugi harian</dt><dd id="scalping-paper-risk">—</dd></div>
+          </dl>
+          <div class="table-scroll historical-table" tabindex="0" role="region" aria-label="Perbandingan hasil paper scalping BTC dan SMA 9/21">
+            <table>
+              <thead>
+                <tr><th scope="col">Periode (WIB)</th><th scope="col" class="number">SMA 9/21</th><th scope="col" class="number">Scalping</th><th scope="col">Kutipan dan sinyal BUY</th></tr>
+              </thead>
+              <tbody id="scalping-paper-rows"></tbody>
+            </table>
+          </div>
+          <p id="scalping-paper-rule" class="subtle signal-context"></p>
+          <p class="subtle signal-context">Simulasi BUY memakai ask dan SELL memakai bid jika volume tersedia. P&amp;L bersih menilai posisi terbuka pada bid terakhir setelah biaya jual.</p>
+        </div>
+      </section>
 
       <section id="live-learning-paper" class="panel history-panel historical-backtest" aria-labelledby="live-learning-paper-title" aria-busy="false">
         <div class="panel-heading">

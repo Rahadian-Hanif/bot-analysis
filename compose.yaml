@@ -192,6 +192,15 @@ services:
       - research-data:/app/research
     command: ["python", "-m", "bot.timed_exit_paper"]
 
+  scalping-paper:
+    <<: *python-service
+    profiles: [research]
+    environment:
+      RESEARCH_DIR: /app/research
+    volumes:
+      - research-data:/app/research
+    command: ["python", "-m", "bot.scalping_paper"]
+
   live-learning-paper:
     <<: *python-service
     profiles: [research]

@@ -183,6 +183,15 @@ services:
       - research-data:/app/research
     command: ["python", "-m", "bot.quote_paper"]
 
+  timed-exit-paper:
+    <<: *python-service
+    profiles: [research]
+    environment:
+      RESEARCH_DIR: /app/research
+    volumes:
+      - research-data:/app/research
+    command: ["python", "-m", "bot.timed_exit_paper"]
+
   sell-timing:
     <<: *python-service
     profiles: [research]

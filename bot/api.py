@@ -41,6 +41,7 @@ from .research import research_dashboard, research_directory
 from .sell_timing import read_sell_timing_report
 from .signal_quality import signal_quality
 from .store import read_decisions, read_status
+from .timed_exit_paper import read_timed_exit_paper_report
 from .training import read_training_report
 from .training_observer import observation_summary
 from .two_hour_paper import read_two_hour_report
@@ -334,6 +335,14 @@ def quote_paper_report() -> dict:
         return {"report": read_quote_paper_report()}
     except (OSError, ValueError, sqlite3.Error):
         raise HTTPException(503, "Laporan paper bid/ask BTC sementara tidak tersedia.") from None
+
+
+@app.get("/api/research/timed-exit-paper", dependencies=[Depends(require_login)])
+def timed_exit_paper_report() -> dict:
+    try:
+        return {"report": read_timed_exit_paper_report()}
+    except (OSError, ValueError, sqlite3.Error, ArithmeticError):
+        raise HTTPException(503, "Laporan uji batas waktu keluar BTC sementara tidak tersedia.") from None
 
 
 @asynccontextmanager

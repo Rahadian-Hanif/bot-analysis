@@ -14,6 +14,7 @@
   <script src="/static/break_even_filter.js?v=2" defer></script>
   <script src="/static/policy_paper.js?v=1" defer></script>
   <script src="/static/quote_paper.js?v=1" defer></script>
+  <script src="/static/timed_exit_paper.js?v=1" defer></script>
   <script src="/static/meme_paper.js?v=1" defer></script>
   <script src="/static/two_hour_paper.js?v=1" defer></script>
   <script src="/static/execution_stress.js?v=1" defer></script>
@@ -249,6 +250,35 @@
             </table>
           </div>
           <p id="quote-paper-note" class="subtle signal-context" hidden></p>
+        </div>
+      </section>
+
+      <section id="timed-exit-paper" class="panel history-panel historical-backtest" aria-labelledby="timed-exit-paper-title" aria-busy="false">
+        <div class="panel-heading">
+          <div>
+            <h2 id="timed-exit-paper-title">Uji paper batas waktu keluar BTC</h2>
+            <p class="subtle">Tiga skenario memakai sinyal BUY SMA 9/21, bid/ask Tokocrypto, dan stop-loss yang sama. Batas waktu memicu SELL jika posisi masih rugi setelah biaya.</p>
+          </div>
+          <button id="timed-exit-paper-refresh" class="button" type="button" aria-label="Segarkan uji paper batas waktu keluar BTC">Segarkan</button>
+        </div>
+        <p id="timed-exit-paper-status" class="subtle signal-context" role="status" hidden></p>
+        <div id="timed-exit-paper-report" hidden>
+          <dl class="evaluation-periods">
+            <div><dt>Periode uji (WIB)</dt><dd id="timed-exit-paper-period">—</dd></div>
+            <div><dt>Kutipan terakhir (WIB)</dt><dd id="timed-exit-paper-observed">—</dd></div>
+            <div><dt>Batas per BUY dan fee</dt><dd id="timed-exit-paper-costs">—</dd></div>
+            <div><dt>Stop-loss dan batas rugi harian</dt><dd id="timed-exit-paper-risk">—</dd></div>
+          </dl>
+          <div class="table-scroll historical-table" tabindex="0" role="region" aria-label="Perbandingan hasil bersih BTC per periode">
+            <table>
+              <thead>
+                <tr><th scope="col">Periode (WIB)</th><th scope="col" class="number">SMA 9/21</th><th scope="col" class="number">SMA 9/21 + 45 menit</th><th scope="col" class="number">SMA 9/21 + 90 menit</th><th scope="col">Cakupan bid/ask</th></tr>
+              </thead>
+              <tbody id="timed-exit-paper-rows"></tbody>
+            </table>
+          </div>
+          <p id="timed-exit-paper-rule" class="subtle signal-context"></p>
+          <p class="subtle signal-context">Untuk setiap SELL karena waktu, hasil pembanding berasal dari SELL SMA 9/21 atas sinyal BUY yang sama. P&amp;L bersih menilai posisi terbuka pada bid terakhir setelah biaya jual.</p>
         </div>
       </section>
 

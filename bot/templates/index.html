@@ -13,6 +13,7 @@
   <script src="/static/training.js?v=1" defer></script>
   <script src="/static/break_even_filter.js?v=2" defer></script>
   <script src="/static/policy_paper.js?v=1" defer></script>
+  <script src="/static/quote_paper.js?v=1" defer></script>
   <script src="/static/meme_paper.js?v=1" defer></script>
   <script src="/static/two_hour_paper.js?v=1" defer></script>
   <script src="/static/execution_stress.js?v=1" defer></script>
@@ -220,6 +221,35 @@
           </div>
         </section>
       </div>
+
+      <section id="quote-paper" class="panel history-panel historical-backtest" aria-labelledby="quote-paper-title" aria-busy="false">
+        <div class="panel-heading">
+          <div>
+            <h2 id="quote-paper-title">Uji BTC/USDT dengan bid/ask Tokocrypto</h2>
+            <p class="subtle">Sinyal dari candle 15 menit. Simulasi BUY pada ask dan SELL pada bid dari order book, dengan biaya pada kedua sisi.</p>
+          </div>
+          <button id="quote-paper-refresh" class="button" type="button" aria-label="Segarkan uji paper BTC dengan bid/ask">Segarkan</button>
+        </div>
+        <p id="quote-paper-status" class="subtle signal-context" role="status" hidden></p>
+        <div id="quote-paper-report" hidden>
+          <dl class="evaluation-periods">
+            <div><dt>Periode uji (WIB)</dt><dd id="quote-paper-period">—</dd></div>
+            <div><dt>Batas per BUY dan fee</dt><dd id="quote-paper-costs">—</dd></div>
+            <div><dt>Kutipan terakhir (WIB)</dt><dd id="quote-paper-observed">—</dd></div>
+            <div><dt>Bid / ask terakhir</dt><dd id="quote-paper-book">—</dd></div>
+          </dl>
+          <p id="quote-paper-rule" class="subtle signal-context"></p>
+          <div class="table-scroll historical-table" tabindex="0" role="region" aria-label="Perbandingan per periode SMA 9/21 dan penyaring BUY pada bid/ask">
+            <table>
+              <thead>
+                <tr><th scope="col">Periode (WIB)</th><th scope="col" class="number">SMA 9/21</th><th scope="col" class="number">SMA 9/21 dengan penyaring</th><th scope="col">Cakupan dan sinyal BUY</th></tr>
+              </thead>
+              <tbody id="quote-paper-rows"></tbody>
+            </table>
+          </div>
+          <p id="quote-paper-note" class="subtle signal-context" hidden></p>
+        </div>
+      </section>
 
       <section id="meme-paper" class="panel history-panel historical-backtest" aria-labelledby="meme-paper-title" aria-busy="false">
         <div class="panel-heading">

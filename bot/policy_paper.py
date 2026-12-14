@@ -83,24 +83,28 @@ def _settings(stored: dict) -> Settings:
     return Settings(**{key: Decimal(value) if key in _DECIMAL_SETTINGS else value for key, value in stored.items()})
 
 
+def _decode_trial(stored: dict) -> _Trial:
+    model = stored["model"]
+    return _Trial(
+        frozen_ms=stored["frozen_ms"], start_ms=stored["start_ms"], end_ms=stored["end_ms"],
+        fit_start_ms=stored["fit_start_ms"], fit_end_ms=stored["fit_end_ms"],
+        spread_bps=Decimal(stored["spread_bps"]), slippage_bps=Decimal(stored["slippage_bps"]),
+        min_breakeven_pct=Decimal(stored["min_breakeven_pct"]), settings=_settings(stored["settings"]),
+        model=MoveEstimator(
+            centers=tuple(model["centers"]), scales=tuple(model["scales"]), neighbors=model["neighbors"],
+            normalized_examples=tuple(
+                AnalogExample(row["signal_ms"], tuple(row["features"]), Decimal(row["move_bps"]))
+                for row in model["normalized_examples"]
+            ),
+        ),
+    )
+
+
 def _load_trial(directory: Path) -> _Trial:
     path = directory / _TRIAL_FILE
     stored = _read_json(path)
     if stored is not None:
-        model = stored["model"]
-        return _Trial(
-            frozen_ms=stored["frozen_ms"], start_ms=stored["start_ms"], end_ms=stored["end_ms"],
-            fit_start_ms=stored["fit_start_ms"], fit_end_ms=stored["fit_end_ms"],
-            spread_bps=Decimal(stored["spread_bps"]), slippage_bps=Decimal(stored["slippage_bps"]),
-            min_breakeven_pct=Decimal(stored["min_breakeven_pct"]), settings=_settings(stored["settings"]),
-            model=MoveEstimator(
-                centers=tuple(model["centers"]), scales=tuple(model["scales"]), neighbors=model["neighbors"],
-                normalized_examples=tuple(
-                    AnalogExample(row["signal_ms"], tuple(row["features"]), Decimal(row["move_bps"]))
-                    for row in model["normalized_examples"]
-                ),
-            ),
-        )
+        return _decode_trial(stored)
 
     source = _read_source(directory / _SOURCE_TRIAL)
     if source is None:

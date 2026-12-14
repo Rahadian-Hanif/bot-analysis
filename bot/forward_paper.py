@@ -114,7 +114,7 @@ class ForwardConfig:
     max_position: Decimal
     max_rise_bps: Decimal
     cutoff: float
-    model: BuyScore
+    model: BuyScore | None
     slippage: Decimal = Decimal("0.001")
 
     def __post_init__(self) -> None:
@@ -131,7 +131,7 @@ class ForwardConfig:
             or not isfinite(self.cutoff) or not 0 <= self.cutoff <= 1
         ):
             raise ValueError("Forward experiment risk, fee, or cutoff is invalid")
-        if (
+        if self.model is not None and (
             not self.model.weights or len(self.model.means) != len(self.model.weights)
             or len(self.model.scales) != len(self.model.weights)
             or any(not isfinite(value) for value in (*self.model.means, *self.model.scales, *self.model.weights,
@@ -180,7 +180,7 @@ def _read_configuration(payload: str) -> ForwardConfig:
     frozen = values.pop("model")
     model = BuyScore(
         tuple(frozen["means"]), tuple(frozen["scales"]), tuple(frozen["weights"]), frozen["intercept"],
-    )
+    ) if frozen is not None else None
     return ForwardConfig(model=model, **values)
 
 
@@ -210,6 +210,7 @@ def _advance(
     portfolio: _Portfolio, config: ForwardConfig, market: MarketSnapshot,
     arm: str, observed_ms: int, signal_ms: int | None, signal: str, score: float | None,
     entry_cost: LiveEntryCost | None,
+    candidate_rejection: str | None = None,
 ) -> tuple[_Portfolio, tuple | None, _BuyDecision | None]:
     day = datetime.fromtimestamp(observed_ms / 1000, JAKARTA).date().isoformat()
     conservative = portfolio.realized + portfolio.btc * market.bid * (1 - FEE_RESERVE) - portfolio.cost
@@ -229,8 +230,8 @@ def _advance(
         elif arm == "candidate" and score is None:
             decision = _BuyDecision("score_missing", "Data untuk menghitung skor BUY tidak tersedia.", order.quantity)
             order = None
-        elif arm == "candidate" and score < config.cutoff:
-            decision = _BuyDecision("below_cutoff", "Skor BUY di bawah ambang.", order.quantity)
+        elif arm == "candidate" and (candidate_rejection is not None or score < config.cutoff):
+            decision = _BuyDecision("below_cutoff", candidate_rejection or "Skor BUY di bawah ambang.", order.quantity)
             order = None
         elif not entry_cost.within_limit:
             decision = _BuyDecision("cost_limit", "Kenaikan harga untuk impas melebihi batas biaya BUY.", order.quantity)
@@ -291,9 +292,9 @@ def _report_portfolio(portfolio: _Portfolio) -> dict:
     }
 
 
-def _buy_report(connection: sqlite3.Connection) -> tuple[list[dict], dict[str, int]]:
+def _buy_report(connection: sqlite3.Connection) -> tuple[list[dict], dict[str, int], dict[str, int]]:
     if connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'forward_buy_decisions'").fetchone() is None:
-        return [], outcome_counts(())
+        return [], outcome_counts(()), {"buy_signals": 0, "filtered_buys": 0}
     decisions = [dict(row) for row in connection.execute(
         """
         SELECT decision.observed_ms, decision.signal_ms, decision.arm, decision.score, decision.cutoff,
@@ -313,7 +314,13 @@ def _buy_report(connection: sqlite3.Connection) -> tuple[list[dict], dict[str, i
         WHERE candidate.arm = 'candidate' AND candidate.code = 'below_cutoff' AND baseline.code = 'filled'
         """
     )
-    return decisions, outcome_counts(row[0] for row in outcomes)
+    counts = dict(connection.execute(
+        """
+        SELECT COUNT(*) AS buy_signals, COUNT(CASE WHEN code = 'below_cutoff' THEN 1 END) AS filtered_buys
+        FROM forward_buy_decisions WHERE arm = 'candidate'
+        """
+    ).fetchone())
+    return decisions, outcome_counts(row[0] for row in outcomes), counts
 
 
 def _has_position(connection: sqlite3.Connection) -> bool:
@@ -436,7 +443,7 @@ class ForwardStore:
 
     def apply_market(
         self, market: MarketSnapshot, observed_ms: int, signal_ms: int | None = None,
-        signal: str = "HOLD", score: float | None = None,
+        signal: str = "HOLD", score: float | None = None, *, candidate_rejection: str | None = None,
     ) -> None:
         if (
             type(observed_ms) is not int or not 0 < observed_ms < 2**63
@@ -445,6 +452,7 @@ class ForwardStore:
                    for size in (market.bid_quantity, market.ask_quantity))
             or signal not in ("BUY", "SELL", "HOLD")
             or score is not None and (not isfinite(score) or not 0 <= score <= 1)
+            or candidate_rejection is not None and (signal != "BUY" or score is None or not candidate_rejection)
         ):
             raise ValueError("Forward paper requires valid timestamps, quote, signal and score")
         if market.quote_expires_ms is not None and observed_ms >= market.quote_expires_ms:
@@ -479,7 +487,9 @@ class ForwardStore:
             for row in rows:
                 arm = row["arm"]
                 previous = _Portfolio(**_decode(row["state_json"], _PORTFOLIO_DECIMALS))
-                state, fill, decision = _advance(previous, config, market, arm, observed_ms, signal_ms, signal, score, entry_cost)
+                state, fill, decision = _advance(
+                    previous, config, market, arm, observed_ms, signal_ms, signal, score, entry_cost, candidate_rejection,
+                )
                 connection.execute("UPDATE forward_portfolios SET state_json = ? WHERE arm = ?", (_json(state), arm))
                 if weekly_tracking is not None:
                     record_weekly_mark(
@@ -544,7 +554,7 @@ class ForwardStore:
                 FROM forward_fills ORDER BY id DESC LIMIT 20
                 """
             )]
-            decisions, filtered_outcomes = _buy_report(connection)
+            decisions, filtered_outcomes, buy_counts = _buy_report(connection)
             now_ms = time.time_ns() // 1_000_000
             health = _health_report(
                 connection, now_ms=now_ms, ends_ms=config.ends_ms, quote_ms=run["last_observed_ms"],
@@ -553,7 +563,7 @@ class ForwardStore:
             weekly = weekly_report(
                 connection, experiment_start_ms=config.started_ms, experiment_end_ms=config.ends_ms,
                 now_ms=now_ms, alert_path=self.path.with_name("forward-alerts.db"),
-            )
+            ) if config.model is not None else None
         status = "ended" if now_ms >= config.ends_ms else (
             "running" if run["last_observed_ms"] is not None else "waiting"
         )
@@ -565,5 +575,5 @@ class ForwardStore:
             "last_bid": run["last_bid"], "last_ask": run["last_ask"], "order_limit_usdt": str(config.order_limit),
             "arms": arms, "recent_fills": fills,
             "recent_buy_decisions": decisions, "filtered_outcomes": filtered_outcomes,
-            "health": health, "weekly": weekly,
+            "health": health, "weekly": weekly, **buy_counts,
         }

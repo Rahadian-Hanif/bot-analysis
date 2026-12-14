@@ -38,6 +38,7 @@ from .order_preview import preview_spot_order
 from .policy_paper import read_policy_report
 from .quote_paper import read_quote_paper_report
 from .research import research_dashboard, research_directory
+from .sell_timing import read_sell_timing_report
 from .signal_quality import signal_quality
 from .store import read_decisions, read_status
 from .training import read_training_report
@@ -449,6 +450,14 @@ def live_pnl_attribution(limit: Annotated[int, Query(ge=1, le=100)] = 20) -> dic
         )
     except (OSError, sqlite3.Error, ValueError, ArithmeticError):
         raise HTTPException(503, "Analisis P&L live sementara tidak tersedia.") from None
+
+
+@app.get("/api/trading/live/sell-timing", dependencies=[Depends(require_login)])
+def live_sell_timing() -> dict | None:
+    try:
+        return read_sell_timing_report()
+    except (OSError, sqlite3.Error, ValueError, ArithmeticError):
+        raise HTTPException(503, "Audit waktu jual BTC sementara tidak tersedia.") from None
 
 
 @app.get("/api/trading/live/decisions", dependencies=[Depends(require_login)])

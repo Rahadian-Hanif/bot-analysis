@@ -25,6 +25,7 @@
   <script src="/static/live_reconciliation.js?v=1" defer></script>
   <script src="/static/live_journal.js?v=1" defer></script>
   <script src="/static/live_pnl_attribution.js?v=1" defer></script>
+  <script src="/static/live_sell_audit.js?v=1" defer></script>
   <script src="/static/live_report.js?v=3" defer></script>
 </head>
 <body>
@@ -826,6 +827,24 @@
             <table>
               <thead><tr><th scope="col">Waktu SELL (WIB)</th><th scope="col" class="number">Terisi</th><th scope="col" class="number">Harga rata-rata</th><th scope="col" class="number">Spread BUY</th><th scope="col" class="number">P&amp;L sebelum biaya</th><th scope="col" class="number">Biaya</th><th scope="col" class="number">P&amp;L bersih</th><th scope="col">Alasan keluar</th></tr></thead>
               <tbody id="live-pnl-attribution-sales"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="live-sell-audit" class="panel history-panel live-report" aria-labelledby="live-sell-audit-title" aria-busy="false">
+        <div class="panel-heading">
+          <h2 id="live-sell-audit-title">Audit waktu jual BTC</h2>
+          <button class="button" id="live-sell-audit-refresh" type="button" aria-label="Segarkan audit waktu jual BTC">Segarkan</button>
+        </div>
+        <p id="live-sell-audit-message" class="subtle live-report-note" role="status">Menunggu data audit…</p>
+        <div id="live-sell-audit-report" hidden>
+          <p id="live-sell-audit-coverage" class="subtle live-report-note"></p>
+          <p class="subtle live-report-note">Audit memakai bid dengan volume yang cukup sejak perubahan terakhir posisi hingga sebelum order SELL dibuat. Puncak dan hasil aktual dibandingkan untuk kuantitas yang sama setelah biaya. Untuk posisi terbuka, simulasi memakai estimasi fee jual 0,4044%.</p>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="Puncak laba bersih BTC dibanding hasil SELL aktual">
+            <table>
+              <thead><tr><th scope="col">Posisi (WIB)</th><th scope="col" class="number">Puncak P&amp;L bersih</th><th scope="col" class="number">P&amp;L SELL aktual</th><th scope="col" class="number">Puncak − aktual</th><th scope="col">Cakupan kutipan</th></tr></thead>
+              <tbody id="live-sell-audit-positions"></tbody>
             </table>
           </div>
         </div>

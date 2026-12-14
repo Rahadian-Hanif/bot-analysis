@@ -1,15 +1,31 @@
+from __future__ import annotations
+
 import json
 import os
 import sqlite3
+from time import time_ns
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from .live_entry_cost import LiveEntryCost
 from .live_execution import EXECUTION_SCHEMA, record_submission
+
+if TYPE_CHECKING:
+    from .scalping_ai_live_data import ScalpingFeatures, ScalpingOpenBuy
+
+
+SCALPING_PILOT_MAX_ORDER = Decimal("8")
+SCALPING_PILOT_MAX_DAILY_BUYS = 2
+SCALPING_PILOT_MAX_DAILY_LOSS = Decimal("1")
+SCALPING_DUST_FRACTION = Decimal("0.10")
+SCALPING_DUST_MAX_USDT = Decimal("0.80")
+_SCALPING_PILOT_FEE_RESERVE = Decimal("0.01")
+_SCALPING_PILOT_SIGNAL_AGE_MS = 60_000
 
 
 _STATE_SCHEMA = """
@@ -381,6 +397,30 @@ def _daily_buy_orders(connection: sqlite3.Connection, now_ms: int) -> int:
     return sum(Decimal(row["executed_qty"]) > _ZERO for row in rows)
 
 
+def _pilot_buy_allowed(
+    connection: sqlite3.Connection, state: LiveState, price: Decimal, quantity: Decimal,
+    signal_ms: int, observed_ms: int, fee_reserve: Decimal,
+) -> bool:
+    from .scalping_ai_live_data import latest_scalping_entry
+
+    # Both reservation and the final send authorization recheck these limits.
+    if (
+        state.day != datetime.fromtimestamp(observed_ms / 1000, _JAKARTA).date().isoformat()
+        or not 0 <= observed_ms - signal_ms <= _SCALPING_PILOT_SIGNAL_AGE_MS
+        or price * quantity * (1 + max(fee_reserve, _SCALPING_PILOT_FEE_RESERVE)) > SCALPING_PILOT_MAX_ORDER
+        or _daily_buy_orders(connection, observed_ms) >= SCALPING_PILOT_MAX_DAILY_BUYS
+    ):
+        return False
+    if not state.quantity:
+        return True
+    owner = latest_scalping_entry(connection)
+    if owner is None:
+        return state.quantity * price <= SCALPING_DUST_MAX_USDT and state.entry_cost <= SCALPING_DUST_MAX_USDT
+    return owner.has_sell and owner.remaining_qty <= owner.executed_qty * SCALPING_DUST_FRACTION and (
+        owner.remaining_qty * price <= SCALPING_DUST_MAX_USDT
+    )
+
+
 def _read_order(row: sqlite3.Row | dict) -> LiveOrder:
     values = dict(row)
     for field in ("price", "quantity", *_FILL_AMOUNT_FIELDS):
@@ -542,6 +582,8 @@ class LiveStore:
             yield connection
 
     def initialize(self) -> None:
+        from .scalping_ai_live_data import SCALPING_ORDER_SCHEMA
+
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._write() as connection:
             connection.execute(_STATE_SCHEMA)
@@ -562,6 +604,7 @@ class LiveStore:
             connection.execute(_BUY_GATE_FENCE)
             connection.execute(_SETTINGS_AUDIT_SCHEMA)
             connection.execute(EXECUTION_SCHEMA)
+            connection.execute(SCALPING_ORDER_SCHEMA)
             connection.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS one_pending_order ON live_orders(status) WHERE status = 'pending'"
             )
@@ -579,6 +622,13 @@ class LiveStore:
     def snapshot(self) -> LiveState:
         with closing(self._connect(read_only=True)) as connection:
             return _read_state(connection)
+
+    def scalping_entry(self) -> ScalpingOpenBuy | None:
+        from .scalping_ai_live_data import latest_scalping_entry
+
+        with closing(self._connect(read_only=True)) as connection, connection:
+            connection.execute("BEGIN")
+            return latest_scalping_entry(connection)
 
     def reconciliation_snapshot(self, *, fee_reserve: Decimal) -> tuple[LiveState, tuple[LiveOrder, ...], Decimal | None]:
         """Read position and unresolved orders from the same SQLite snapshot."""
@@ -869,13 +919,21 @@ class LiveStore:
         stop_trigger_price: Decimal | None = None,
         deferred_buy_id: str | None = None,
         fee_reserve: Decimal | None = None,
+        scalping_features: ScalpingFeatures | None = None,
     ) -> LiveOrder | None:
+        from .scalping_ai_live_data import latest_scalping_entry, record_scalping_order
+
         if side not in {"BUY", "SELL"} or not 0 < candle_close <= created_ms:
             raise ValueError("An order requires a supported side and a closed candle")
         if any(not amount.is_finite() or amount <= _ZERO for amount in (price, quantity)):
             raise ValueError("The order price and quantity must be positive and finite")
         if decision is not None and (decision.candle_close, decision.action) != (candle_close, side):
             raise ValueError("The decision must match the reserved order")
+        if scalping_features is not None and (
+            side != "BUY" or decision is None or decision.signal != "BUY" or expected_position is None
+            or scalping_features.signal_ms != candle_close or not candle_close <= scalping_features.observed_ms <= created_ms
+        ):
+            raise ValueError("Scalping features require a reserved automatic BUY and a valid observation time")
         if stop_trigger_price is not None and (
             side != "SELL" or candle_close != created_ms or expected_position is None or decision is not None
             or not stop_trigger_price.is_finite() or stop_trigger_price <= _ZERO
@@ -924,6 +982,10 @@ class LiveStore:
                 and _daily_buy_orders(connection, created_ms) >= state.max_daily_buy_orders
             ):
                 return None
+            if scalping_features is not None and not _pilot_buy_allowed(
+                connection, state, price, quantity, candle_close, created_ms, _SCALPING_PILOT_FEE_RESERVE,
+            ):
+                return None
             if stop_trigger_price is not None and connection.execute(
                 """
                 SELECT 1 FROM live_stop_orders AS stop JOIN live_orders AS orders USING (client_id)
@@ -952,6 +1014,12 @@ class LiveStore:
                     "INSERT INTO live_stop_orders (client_id, stop_trigger_price) VALUES (?, ?)",
                     (client_id, str(stop_trigger_price)),
                 )
+            if scalping_features is not None:
+                record_scalping_order(connection, client_id=client_id, buy_client_id=None, features=scalping_features)
+            elif side == "SELL":
+                scalp = latest_scalping_entry(connection)
+                if scalp is not None and scalp.remaining_qty > _ZERO:
+                    record_scalping_order(connection, client_id=client_id, buy_client_id=scalp.client_id, features=None)
             return _get_order(connection, client_id)
 
     def authorize_submission(
@@ -992,6 +1060,12 @@ class LiveStore:
                     or (state.max_daily_buy_orders is not None
                         and _daily_buy_orders(connection, now_ms) >= state.max_daily_buy_orders)
                 )
+                if not blocked and connection.execute(
+                    "SELECT 1 FROM live_scalping_orders WHERE client_id = ?", (saved.client_id,),
+                ).fetchone():
+                    blocked = not _pilot_buy_allowed(
+                        connection, state, saved.price, saved.quantity, saved.candle_close, now_ms, fee_reserve,
+                    )
             if blocked:
                 connection.execute("UPDATE live_orders SET status = 'rejected' WHERE client_id = ?", (saved.client_id,))
                 return "blocked"
@@ -1161,8 +1235,11 @@ class LiveStore:
         executed_quote: Decimal,
         commission_base: Decimal,
         commission_quote: Decimal,
+        last_fill_ms: int | None = None,
     ) -> None:
         """Book the confirmed BUY and its protective SELL fills in execution order exactly once."""
+        from .scalping_ai_live_data import record_scalping_settlement
+
         fees = (commission_base, commission_quote)
         if any(not fee.is_finite() or fee < _ZERO for fee in fees):
             raise ValueError("Final BUY fees must be finite and nonnegative")
@@ -1202,6 +1279,7 @@ class LiveStore:
                 "UPDATE live_state SET quantity = ?, entry_cost = ?, realized_pnl = ? WHERE id = 1",
                 (str(state.quantity), str(state.entry_cost), str(state.realized_pnl)),
             )
+            record_scalping_settlement(connection, client_id, time_ns() // 1_000_000, last_fill_ms=last_fill_ms)
 
     def settle_order(
         self,
@@ -1213,7 +1291,10 @@ class LiveStore:
         executed_quote: Decimal,
         commission_base: Decimal,
         commission_quote: Decimal,
+        last_fill_ms: int | None = None,
     ) -> None:
+        from .scalping_ai_live_data import record_scalping_settlement
+
         amounts = (executed_qty, executed_quote, commission_base, commission_quote)
         if status not in _TERMINAL or any(not value.is_finite() or value < _ZERO for value in amounts):
             raise ValueError("Settlement requires a terminal order status and nonnegative amounts")
@@ -1247,6 +1328,7 @@ class LiveStore:
                 """,
                 (order_id or order.order_id, status, *(str(value) for value in amounts), client_id),
             )
+            record_scalping_settlement(connection, client_id, time_ns() // 1_000_000, last_fill_ms=last_fill_ms)
 
     def reconcile_filled_buy_fees(
         self,
@@ -1263,6 +1345,8 @@ class LiveStore:
         reconciled_ms: int,
     ) -> bool:
         """Apply confirmed additional fees on the latest filled buy once, preserving the original amounts."""
+        from .scalping_ai_live_data import record_scalping_settlement
+
         previous = (previous_commission_base, previous_commission_quote)
         corrected = (commission_base, commission_quote)
         if (
@@ -1327,6 +1411,7 @@ class LiveStore:
                 """,
                 (client_id, reconciled_ms, *(str(amount) for amount in (*previous, *corrected))),
             )
+            record_scalping_settlement(connection, client_id, reconciled_ms)
             return True
 
     def orders_after(

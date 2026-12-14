@@ -39,6 +39,7 @@ from .order_preview import preview_spot_order
 from .policy_paper import read_policy_report
 from .quote_paper import read_quote_paper_report
 from .research import research_dashboard, research_directory
+from .scalping_ai import read_scalping_ai_report
 from .scalping_paper import read_scalping_paper_report
 from .sell_timing import read_sell_timing_report
 from .signal_quality import signal_quality
@@ -361,6 +362,14 @@ def scalping_paper_report() -> dict:
         return {"report": read_scalping_paper_report()}
     except (OSError, sqlite3.Error, ValueError, ArithmeticError):
         raise HTTPException(503, "Laporan uji scalping BTC sementara tidak tersedia.") from None
+
+
+@app.get("/api/research/scalping-ai", dependencies=[Depends(require_login)])
+def scalping_ai_report() -> dict:
+    try:
+        return {"report": read_scalping_ai_report()}
+    except (OSError, sqlite3.Error, ValueError, ArithmeticError):
+        raise HTTPException(503, "Laporan model scalping BTC sementara tidak tersedia.") from None
 
 
 @asynccontextmanager

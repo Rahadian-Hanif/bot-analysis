@@ -45,6 +45,7 @@ services:
       <<: *paper-environment
       LIVE_DB_PATH: /app/live/live.db
       LIVE_INTRABAR_STOP_MODE: "${LIVE_INTRABAR_STOP_MODE:-shadow}"
+      LIVE_SCALPING_PILOT: "${LIVE_SCALPING_PILOT:-off}"
       TOKOCRYPTO_TRADE_API_KEY: "${TOKOCRYPTO_TRADE_API_KEY:-}"
       TOKOCRYPTO_TRADE_API_SECRET: "${TOKOCRYPTO_TRADE_API_SECRET:-}"
     volumes:
@@ -58,6 +59,7 @@ services:
     environment:
       <<: *paper-environment
       LIVE_DB_PATH: /app/live/live.db
+      LIVE_SCALPING_PILOT: "${LIVE_SCALPING_PILOT:-off}"
       RESEARCH_DIR: /app/research
       APP_BIND: "${APP_BIND:-127.0.0.1}"
       DB_CONNECTION: "${DB_CONNECTION:-pgsql}"

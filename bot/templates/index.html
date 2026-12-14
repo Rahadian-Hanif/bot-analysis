@@ -14,6 +14,7 @@
   <script src="/static/break_even_filter.js?v=2" defer></script>
   <script src="/static/policy_paper.js?v=1" defer></script>
   <script src="/static/scalping_paper.js?v=1" defer></script>
+  <script src="/static/scalping_ai.js?v=1" defer></script>
   <script src="/static/live_learning_paper.js?v=1" defer></script>
   <script src="/static/quote_paper.js?v=1" defer></script>
   <script src="/static/timed_exit_paper.js?v=1" defer></script>
@@ -225,6 +226,38 @@
           </div>
         </section>
       </div>
+
+      <section id="scalping-ai" class="panel history-panel historical-backtest" aria-labelledby="scalping-ai-title" aria-busy="false">
+        <div class="panel-heading">
+          <div>
+            <h2 id="scalping-ai-title">Pilot live dan AI scalping BTC/USDT</h2>
+            <p class="subtle">Model lokal belajar dari posisi scalping yang sudah ditutup dan biaya aktualnya sudah tercatat.</p>
+          </div>
+          <button id="scalping-ai-refresh" class="button" type="button" aria-label="Segarkan laporan AI scalping BTC">Segarkan</button>
+        </div>
+        <p id="scalping-ai-message" class="subtle signal-context" role="status" hidden></p>
+        <div id="scalping-ai-report" hidden>
+          <dl class="evaluation-periods">
+            <div><dt>Status pilot live</dt><dd id="scalping-ai-mode">—</dd></div>
+            <div><dt>Status model</dt><dd id="scalping-ai-model">—</dd></div>
+            <div><dt>Data pelatihan hingga (WIB)</dt><dd id="scalping-ai-cutoff">—</dd></div>
+            <div><dt>Laporan diperbarui (WIB)</dt><dd id="scalping-ai-generated">—</dd></div>
+            <div><dt>Posisi dalam sampel pelatihan</dt><dd id="scalping-ai-examples">—</dd></div>
+            <div><dt>Posisi pilot tertutup</dt><dd id="scalping-ai-closed">—</dd></div>
+            <div><dt>Hasil bersih posisi tertutup</dt><dd id="scalping-ai-net">—</dd></div>
+            <div><dt>Rugi posisi tertutup</dt><dd id="scalping-ai-risk">—</dd></div>
+          </dl>
+          <p id="scalping-ai-readiness" class="subtle signal-context" hidden></p>
+          <div id="scalping-ai-evaluation" class="table-scroll historical-table" tabindex="0" role="region" aria-label="Hasil evaluasi model AI scalping" hidden>
+            <table>
+              <thead><tr><th scope="col">Posisi dinilai</th><th scope="col">Saran model</th><th scope="col">Dampak jika dilewatkan</th><th scope="col">Hasil bersih</th><th scope="col">Rugi terbesar</th></tr></thead>
+              <tbody><tr><td id="scalping-ai-scored">—</td><td id="scalping-ai-actions">—</td><td id="scalping-ai-outcomes">—</td><td id="scalping-ai-comparison">—</td><td id="scalping-ai-worst">—</td></tr></tbody>
+            </table>
+          </div>
+          <p class="subtle signal-context">Aturan pilot memakai sinyal 5 menit dan tren 15 menit. Bot mencoba SELL saat posisi mencapai 15 menit jika bid mencukupi. Maksimal 8 USDT per BUY, 2 BUY terisi per hari WIB, dan ambang rugi harian 1 USDT.</p>
+          <p class="subtle signal-context">Skor AI dicatat untuk evaluasi. Keputusan order pilot mengikuti aturan scalping dan batas risiko.</p>
+        </div>
+      </section>
 
       <section id="scalping-paper" class="panel history-panel historical-backtest" aria-labelledby="scalping-paper-title" aria-busy="false">
         <div class="panel-heading">

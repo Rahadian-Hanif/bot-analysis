@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -133,6 +134,12 @@ class LiveWorker:
         self.settings = settings
         self.last_checked: tuple[int, int] | None = None
 
+    def poll_delay(self) -> float:
+        return self.settings.poll_seconds
+
+    def protective_quantity(self, state: LiveState, market: MarketSnapshot) -> Decimal:
+        return state.quantity
+
     def activity(self, status: str, message: str) -> None:
         self.store.update_activity(status, message, now_ms())
 
@@ -172,6 +179,7 @@ class LiveWorker:
             order.client_id, order_id=report.order_id, status=report.status,
             executed_qty=report.executed_qty, executed_quote=report.executed_quote,
             commission_base=report.commission_base, commission_quote=report.commission_quote,
+            last_fill_ms=report.last_fill_ms,
         )
         if report.last_fill_ms is not None:
             self.execution_result(order, last_fill_ms=report.last_fill_ms)
@@ -310,7 +318,7 @@ class LiveWorker:
             self.activity("error", reason)
             return True
 
-        quantity = _size(state.quantity / (1 + FEE_RESERVE), market.bid, market)
+        quantity = _size(self.protective_quantity(state, market) / (1 + FEE_RESERVE), market.bid, market)
         if not quantity:
             self.stop_activity("dust", "Posisi tersisa belum memenuhi ukuran minimum jual.", **prices)
             return False
@@ -366,6 +374,7 @@ class LiveWorker:
                 order.client_id, order_id=report.order_id, status=report.status,
                 executed_qty=report.executed_qty, executed_quote=report.executed_quote,
                 commission_base=report.commission_base, commission_quote=report.commission_quote,
+                last_fill_ms=report.last_fill_ms,
             )
             if report.last_fill_ms is not None:
                 self.execution_result(order, last_fill_ms=report.last_fill_ms)
@@ -527,15 +536,24 @@ class LiveWorker:
 async def run() -> None:
     store = LiveStore(live_database_path())
     store.initialize()
-    worker = LiveWorker(store, Settings.from_env())
+    settings = Settings.from_env()
+    pilot_mode = os.getenv("LIVE_SCALPING_PILOT", "off").strip().lower()
+    if pilot_mode not in {"off", "collect"}:
+        raise ValueError("LIVE_SCALPING_PILOT must be off or collect")
+    if pilot_mode == "collect" or store.scalping_entry() is not None:
+        from .live_scalping import ScalpingLiveWorker
+
+        worker = ScalpingLiveWorker(store, settings, collect=pilot_mode == "collect")
+    else:
+        worker = LiveWorker(store, settings)
     try:
         async with httpx.AsyncClient(timeout=8, trust_env=False, follow_redirects=False) as client:
             while True:
-                delay = worker.settings.poll_seconds
+                retry_after = 0
                 try:
                     await worker.tick(client)
                 except VenueError as error:
-                    delay = max(delay, error.retry_after or 0)
+                    retry_after = error.retry_after or 0
                     if store.pending_order() is not None:
                         worker.activity("pending", "Menunggu Tokocrypto untuk memastikan status order tertunda.")
                     else:
@@ -544,7 +562,7 @@ async def run() -> None:
                     error_code = getattr(error, "sqlite_errorname", None) or type(error).__name__
                     logger.error("Live worker paused this cycle (%s)", error_code)
                     worker.activity("error", "Pemeriksaan live terhenti. Periksa catatan worker.")
-                await asyncio.sleep(delay)
+                await asyncio.sleep(max(retry_after, worker.poll_delay()))
     finally:
         worker.activity("offline", "Worker live berhenti.")
 

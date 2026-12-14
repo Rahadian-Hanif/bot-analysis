@@ -47,6 +47,7 @@ class _Execution:
     fill_ms: int | None = None
     correction_ms: int | None = None
     fees_were_deferred: bool = False
+    scalping_pilot: bool = False
 
     def has_strategy_decision(self) -> bool:
         order = self.order
@@ -89,6 +90,8 @@ def _small_remainder(quantity: Decimal, bought: Decimal, price: Decimal) -> bool
 
 def _exclusion(execution: _Execution, cutoff_ms: int) -> str | None:
     order = execution.order
+    if execution.scalping_pilot:
+        return "scalping_pilot"
     if not execution.has_strategy_decision():
         return "non_strategy_buy" if order.side == "BUY" else "non_strategy_sell"
     if order.fee_accounting_pending:
@@ -210,6 +213,11 @@ def read_live_outcomes(store: LiveStore, *, cutoff_ms: int) -> LiveOutcomeBatch:
     with closing(store._connect(read_only=True)) as connection:
         connection.execute("BEGIN")
         state = _read_state(connection)
+        tagged_scalps = set()
+        if connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'live_scalping_orders'",
+        ).fetchone():
+            tagged_scalps = {row[0] for row in connection.execute("SELECT client_id FROM live_scalping_orders")}
         rows = connection.execute(
             f"""
             SELECT tracked.*, decisions.signal AS decision_signal, decisions.action AS decision_action,
@@ -232,5 +240,6 @@ def read_live_outcomes(store: LiveStore, *, cutoff_ms: int) -> LiveOutcomeBatch:
                 "decision_signal", "decision_action", "decision_reason", "trace_signal_ms",
                 "sent_ms", "fill_ms", "correction_ms", "fees_were_deferred",
             )}
+            metadata["scalping_pilot"] = values["client_id"] in tagged_scalps
             executions.append(_Execution(_read_order(values), **metadata))
     return _replay(state, executions, cutoff_ms)

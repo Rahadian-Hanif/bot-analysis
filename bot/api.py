@@ -19,6 +19,7 @@ from psycopg import Error as PostgresError
 from pydantic import BaseModel, Field, SecretStr
 
 from .account import AccountConnectionError, spot_account
+from .aggressive_paper import read_aggressive_paper_report
 from .auth import SESSION_TTL_SECONDS, AuthSettings, client_key, normalize_username, validate_origin
 from .auth_store import AuthStore
 from .breakeven_report import read_breakeven_report
@@ -370,6 +371,14 @@ def scalping_ai_report() -> dict:
         return {"report": read_scalping_ai_report()}
     except (OSError, sqlite3.Error, ValueError, ArithmeticError):
         raise HTTPException(503, "Laporan model scalping BTC sementara tidak tersedia.") from None
+
+
+@app.get("/api/research/aggressive-paper", dependencies=[Depends(require_login)])
+def aggressive_paper_report() -> dict:
+    try:
+        return {"report": read_aggressive_paper_report()}
+    except (OSError, sqlite3.Error, ValueError, ArithmeticError):
+        raise HTTPException(503, "Laporan perbandingan varian agresif sementara tidak tersedia.") from None
 
 
 @asynccontextmanager

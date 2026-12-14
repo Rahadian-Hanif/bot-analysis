@@ -4,6 +4,7 @@ import asyncio
 import logging
 import sqlite3
 import time
+from collections.abc import Callable
 from decimal import Decimal
 from itertools import pairwise
 from pathlib import Path
@@ -127,8 +128,10 @@ def _candle_signal(candles: list[Candle], settings: Settings, expected_ms: int) 
     return analyze([item.close for item in candles], settings.fast_ma, settings.slow_ma).signal
 
 
-async def _observe_once(
-    client: httpx.AsyncClient, store: ForwardStore, config: ForwardConfig, policy: PolicyTrial, last_checked_ms: int,
+async def observe_paper_market(
+    client: httpx.AsyncClient, store: ForwardStore, config: ForwardConfig, settings: Settings, last_checked_ms: int,
+    score_buy: Callable[[tuple[float, ...] | None], tuple[float | None, str | None]] | None,
+    *, feature_timeout: float | None = None,
 ) -> int:
     now = _now_ms()
     expected = now // SIGNAL_MS * SIGNAL_MS - 1
@@ -138,8 +141,8 @@ async def _observe_once(
     # A candle from before this period cannot open a position in its new portfolios.
     if config.started_ms <= expected and last_checked_ms < expected and now - expected <= _MAX_SIGNAL_AGE_MS:
         try:
-            candles = await fetch_candles(client, _MARKET, _INTERVAL, policy.settings.slow_ma + 1)
-            confirmed = _candle_signal(candles, policy.settings, expected)
+            candles = await fetch_candles(client, _MARKET, _INTERVAL, settings.slow_ma + 1)
+            confirmed = _candle_signal(candles, settings, expected)
             if confirmed is not None:
                 signal, checked = confirmed, expected
         except (httpx.HTTPError, MarketDataError) as error:
@@ -148,20 +151,15 @@ async def _observe_once(
                 raise VenueError("Public candles are throttled", retry_after=retry_after) from None
             logger.warning("BTC paper candle check postponed (%s)", type(error).__name__)
 
-    if signal == "BUY":
+    if signal == "BUY" and score_buy is not None:
         try:
-            features = await public_buy_features(client, checked, policy.settings)
-        except (ValueError, ArithmeticError, httpx.HTTPError) as error:
+            features = await asyncio.wait_for(public_buy_features(client, checked, settings), timeout=feature_timeout)
+            score, rejection = score_buy(features)
+        except (TimeoutError, ValueError, ArithmeticError, httpx.HTTPError) as error:
             retry_after = _backoff(error.response) if isinstance(error, httpx.HTTPStatusError) else None
-            if retry_after:
+            if retry_after and feature_timeout is None:
                 raise VenueError("Public BUY features are throttled", retry_after=retry_after) from None
             logger.warning("BTC BUY features unavailable (%s)", type(error).__name__)
-        else:
-            decision = _score_buy(policy.model, features, config.order_limit, policy.min_breakeven_pct)
-            probability = decision["break_even_probability_pct"]
-            if probability is not None:
-                score = float(probability / 100)
-                rejection = _REASONS.get(decision["reason"])
 
     try:
         market = await read_public_market(client)
@@ -189,6 +187,17 @@ async def _observe_once(
     )
     await asyncio.to_thread(store.record_heartbeat, observed, last_candle_ms=checked or None)
     return checked
+
+
+async def _observe_once(
+    client: httpx.AsyncClient, store: ForwardStore, config: ForwardConfig, policy: PolicyTrial, last_checked_ms: int,
+) -> int:
+    def score_buy(features: tuple[float, ...] | None) -> tuple[float | None, str | None]:
+        decision = _score_buy(policy.model, features, config.order_limit, policy.min_breakeven_pct)
+        hit_rate = decision["break_even_probability_pct"]
+        return (float(hit_rate / 100), _REASONS.get(decision["reason"])) if hit_rate is not None else (None, None)
+
+    return await observe_paper_market(client, store, config, policy.settings, last_checked_ms, score_buy)
 
 
 async def run() -> None:

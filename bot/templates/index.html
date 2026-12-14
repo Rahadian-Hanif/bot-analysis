@@ -13,6 +13,7 @@
   <script src="/static/training.js?v=1" defer></script>
   <script src="/static/break_even_filter.js?v=2" defer></script>
   <script src="/static/policy_paper.js?v=1" defer></script>
+  <script src="/static/live_learning_paper.js?v=1" defer></script>
   <script src="/static/quote_paper.js?v=1" defer></script>
   <script src="/static/timed_exit_paper.js?v=1" defer></script>
   <script src="/static/meme_paper.js?v=1" defer></script>
@@ -223,6 +224,35 @@
           </div>
         </section>
       </div>
+
+      <section id="live-learning-paper" class="panel history-panel historical-backtest" aria-labelledby="live-learning-paper-title" aria-busy="false">
+        <div class="panel-heading">
+          <div>
+            <h2 id="live-learning-paper-title">Uji paper penyaring BUY dari hasil SELL live</h2>
+            <p class="subtle">Penyaring BTC menggunakan hasil bersih posisi live yang sudah selesai. Kedua simulasi memakai sinyal SMA 9/21, bid/ask Tokocrypto, dan aturan SELL yang sama.</p>
+          </div>
+          <button id="live-learning-paper-refresh" class="button" type="button" aria-label="Segarkan uji penyaring BUY dari hasil SELL live">Segarkan</button>
+        </div>
+        <p id="live-learning-paper-status" class="subtle signal-context" role="status" hidden></p>
+        <div id="live-learning-paper-report" hidden>
+          <dl class="evaluation-periods">
+            <div><dt>Periode uji (WIB)</dt><dd id="live-learning-paper-period">—</dd></div>
+            <div><dt>Batas per BUY dan fee</dt><dd id="live-learning-paper-costs">—</dd></div>
+            <div><dt>Kutipan terakhir (WIB)</dt><dd id="live-learning-paper-observed">—</dd></div>
+            <div><dt>Stop-loss dan batas rugi harian</dt><dd id="live-learning-paper-risk">—</dd></div>
+          </dl>
+          <p id="live-learning-paper-rule" class="subtle signal-context" hidden></p>
+          <div class="table-scroll historical-table" tabindex="0" role="region" aria-label="Perbandingan hasil paper SMA 9/21 dan penyaring yang dilatih dari SELL live">
+            <table>
+              <thead>
+                <tr><th scope="col">Periode (WIB)</th><th scope="col">Data pelatihan live</th><th scope="col" class="number">SMA 9/21</th><th scope="col" class="number">Dengan penyaring</th><th scope="col">Cakupan dan sinyal BUY</th></tr>
+              </thead>
+              <tbody id="live-learning-paper-rows"></tbody>
+            </table>
+          </div>
+          <p class="subtle signal-context">Model memakai data yang tersedia saat periode dimulai. BUY yang ditolak dibandingkan dengan hasil SELL SMA 9/21 untuk sinyal yang sama. Posisi paper terbuka dinilai dari bid terakhir setelah biaya jual.</p>
+        </div>
+      </section>
 
       <section id="quote-paper" class="panel history-panel historical-backtest" aria-labelledby="quote-paper-title" aria-busy="false">
         <div class="panel-heading">

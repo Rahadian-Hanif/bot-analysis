@@ -192,6 +192,17 @@ services:
       - research-data:/app/research
     command: ["python", "-m", "bot.timed_exit_paper"]
 
+  live-learning-paper:
+    <<: *python-service
+    profiles: [research]
+    environment:
+      LIVE_DB_PATH: /app/live/live.db
+      RESEARCH_DIR: /app/research
+    volumes:
+      - live-data:/app/live:ro
+      - research-data:/app/research
+    command: ["python", "-m", "bot.live_learning_paper"]
+
   sell-timing:
     <<: *python-service
     profiles: [research]

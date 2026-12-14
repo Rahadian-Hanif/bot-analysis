@@ -29,6 +29,7 @@ from .forward_paper import ForwardStore
 from .live_evaluation import live_evaluation
 from .live_execution import execution_report
 from .live_journal import JournalFill, position_journal
+from .live_learning_paper import read_live_learning_report
 from .live_pnl_attribution import attribution_report
 from .live_reconciliation_source import load_reconciliation
 from .live_store import LiveSettingsConflict, LiveStore, live_database_path
@@ -343,6 +344,14 @@ def timed_exit_paper_report() -> dict:
         return {"report": read_timed_exit_paper_report()}
     except (OSError, ValueError, sqlite3.Error, ArithmeticError):
         raise HTTPException(503, "Laporan uji batas waktu keluar BTC sementara tidak tersedia.") from None
+
+
+@app.get("/api/research/live-learning-paper", dependencies=[Depends(require_login)])
+def live_learning_paper_report() -> dict:
+    try:
+        return {"report": read_live_learning_report()}
+    except (OSError, sqlite3.Error, ValueError, ArithmeticError):
+        raise HTTPException(503, "Laporan uji paper dari SELL live BTC sementara tidak tersedia.") from None
 
 
 @asynccontextmanager

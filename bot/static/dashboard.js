@@ -271,17 +271,35 @@ function svgNode(tag, attributes, text) {
   return node;
 }
 
-function pathFor(candles, field, x, y, interval) {
+function chartPaths(candles, field, x, y, interval, bottom) {
+  const lines = [];
+  const areas = [];
+  let points = [];
   let previous = null;
-  const commands = [];
+
+  function finishSegment() {
+    if (!points.length) return;
+    const line = `M${points.map((point) => point.join(" ")).join(" L")}`;
+    lines.push(line);
+    if (points.length > 1) {
+      areas.push(`${line} L${points.at(-1)[0]} ${bottom} L${points[0][0]} ${bottom} Z`);
+    }
+    points = [];
+  }
+
   for (const candle of candles) {
     const value = number(candle[field]);
-    if (value === null) { previous = null; continue; }
-    const continues = previous !== null && candle.candle_close - previous <= interval * 1.05;
-    commands.push(`${continues ? "L" : "M"}${x(candle.candle_close).toFixed(2)} ${y(value).toFixed(2)}`);
+    if (value === null) {
+      finishSegment();
+      previous = null;
+      continue;
+    }
+    if (previous !== null && candle.candle_close - previous > interval * 1.05) finishSegment();
+    points.push([x(candle.candle_close).toFixed(2), y(value).toFixed(2)]);
     previous = candle.candle_close;
   }
-  return commands.join(" ");
+  finishSegment();
+  return { line: lines.join(" "), area: areas.join(" ") };
 }
 
 function renderChart() {
@@ -329,6 +347,25 @@ function renderChart() {
   const x = (time) => start === end ? (left + right) / 2 : left + (time - start) / (end - start) * (right - left);
   const y = (value) => bottom - (value - low) / (high - low) * (bottom - top);
   const graph = svgNode("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": `${equity ? "Ekuitas" : "Harga"} ${state.status.symbol} dari ${candles.length} candle` });
+  const interval = intervalMilliseconds[state.status.interval] ?? Infinity;
+  const plotted = [...series].reverse().map(([field, , kind]) => ({
+    field,
+    kind,
+    ...chartPaths(candles, field, x, y, interval, bottom),
+  }));
+  const primary = plotted.find(({ kind }) => kind === "main");
+  if (primary?.area) {
+    const defs = svgNode("defs", {});
+    const gradient = svgNode("linearGradient", {
+      id: "market-chart-fill", x1: 0, x2: 0, y1: top, y2: bottom, gradientUnits: "userSpaceOnUse",
+    });
+    gradient.append(
+      svgNode("stop", { offset: "0%", "stop-color": "var(--accent)", "stop-opacity": 0.24 }),
+      svgNode("stop", { offset: "100%", "stop-color": "var(--accent)", "stop-opacity": 0.02 }),
+    );
+    defs.append(gradient);
+    graph.append(defs, svgNode("path", { d: primary.area, fill: "url(#market-chart-fill)", class: "chart-area" }));
+  }
 
   for (let tick = 0; tick < 5; tick++) {
     const value = low + (high - low) * tick / 4;
@@ -350,9 +387,8 @@ function renderChart() {
     graph.append(svgNode("text", { x: x(time), y: bottom + 23, "text-anchor": align, class: "chart-label" }, label));
     previousLabel = label;
   }
-  const interval = intervalMilliseconds[state.status.interval] ?? Infinity;
-  for (const [field, , kind] of [...series].reverse()) {
-    graph.append(svgNode("path", { d: pathFor(candles, field, x, y, interval), class: `chart-path series-${kind}` }));
+  for (const { field, kind, line } of plotted) {
+    graph.append(svgNode("path", { d: line, class: `chart-path series-${kind}` }));
     const latest = [...candles].reverse().find((row) => number(row[field]) !== null);
     graph.append(svgNode("circle", { cx: x(latest.candle_close), cy: y(number(latest[field])), r: kind === "main" ? 3.8 : 2.6, class: `chart-point series-${kind}` }));
   }

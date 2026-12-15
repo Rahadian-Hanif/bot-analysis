@@ -6,24 +6,29 @@
   <meta name="color-scheme" content="dark">
   <title>Masuk · Bot Analisis Tokocrypto</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/dashboard.css?v=2">
+  <link rel="stylesheet" href="/static/dashboard.css?v=11">
   <script src="/static/login.js" defer></script>
 </head>
 <body class="login-page">
-  <main class="panel login-card" aria-labelledby="login-title">
+  <main class="panel login-card" aria-labelledby="login-title" aria-describedby="login-description">
     <div class="identity">
       <span class="identity-mark" aria-hidden="true"><i></i><i></i><i></i></span>
       <span>Bot Analisis <span class="market-name">/ Tokocrypto</span></span>
     </div>
     <h1 id="login-title">Masuk ke dashboard</h1>
-    <p class="login-description">Pantau keputusan bot dan hasil simulasi trading.</p>
+    <p id="login-description" class="login-description">Pantau keputusan bot dan hasil simulasi trading.</p>
 
     <form id="login-form" action="/api/auth/login" method="post">
-      <label for="username">Nama pengguna</label>
-      <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
-
-      <label for="password">Kata sandi</label>
-      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <div class="login-fields">
+        <div class="login-field">
+          <label for="username">Nama pengguna</label>
+          <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+        </div>
+        <div class="login-field">
+          <label for="password">Kata sandi</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" required>
+        </div>
+      </div>
 
       <div class="login-feedback">
         <p id="login-message" role="alert" hidden></p>

@@ -5,6 +5,9 @@
   const tabs = [byId("show-overview"), byId("show-evaluation"), byId("show-account"), byId("show-live")];
   const panels = [byId("overview-view"), byId("evaluation-view"), byId("account-view"), byId("live-trading-view")];
   const hashes = ["", "#evaluasi", "#akun", "#live"];
+  const tabList = tabs[0].closest('[role="tablist"]');
+  const compactNavigation = window.matchMedia("(max-width: 900px)");
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const refreshButton = byId("evaluation-refresh");
   const status = byId("evaluation-status");
   const progressBar = byId("evaluation-progress");
@@ -128,9 +131,28 @@
     if (updateHistory && hash !== currentHash && (hash || hashes.includes(currentHash))) {
       window.history.pushState(null, "", hash || window.location.pathname + window.location.search);
     }
+    if (updateHistory && activated) window.scrollTo({ top: 0, behavior: "instant" });
 
     if (index === 1 && !loaded) loadEvaluation();
     if (activated) panels[index].dispatchEvent(new Event("dashboard:tab-activated"));
+  }
+
+  function setTabOrientation() {
+    tabList.setAttribute("aria-orientation", compactNavigation.matches ? "horizontal" : "vertical");
+  }
+
+  function jumpToSection(event) {
+    const button = event.target.closest?.("button[data-dashboard-jump]");
+    if (!button) return;
+    const panel = button.closest('[role="tabpanel"]');
+    const section = byId(button.dataset.dashboardJump);
+    if (!panel || panel.hidden || !section || !panel.contains(section) || section.closest("[hidden]")) return;
+
+    const heading = section.matches("h1, h2, h3") ? section : section.querySelector("h1, h2, h3");
+    const focusTarget = heading ?? section;
+    if (!focusTarget.hasAttribute("tabindex")) focusTarget.tabIndex = -1;
+    focusTarget.focus({ preventScroll: true });
+    section.scrollIntoView({ block: "start", behavior: reducedMotion.matches ? "instant" : "smooth" });
   }
 
   for (const [index, tab] of tabs.entries()) {
@@ -139,6 +161,8 @@
       const target = {
         ArrowLeft: (index + tabs.length - 1) % tabs.length,
         ArrowRight: (index + 1) % tabs.length,
+        ArrowUp: (index + tabs.length - 1) % tabs.length,
+        ArrowDown: (index + 1) % tabs.length,
         Home: 0,
         End: tabs.length - 1,
       }[event.key];
@@ -155,7 +179,10 @@
   }
 
   refreshButton.addEventListener("click", loadEvaluation);
+  compactNavigation.addEventListener("change", setTabOrientation);
+  document.addEventListener("click", jumpToSection);
   window.addEventListener("popstate", showCurrentTab);
   window.addEventListener("hashchange", showCurrentTab);
+  setTabOrientation();
   showCurrentTab();
 })();

@@ -193,6 +193,8 @@
     text("position", amount(data.position_btc, "BTC"));
     text("entry-cost", amount(data.entry_cost_usdt, "USDT"));
     text("realized", amount(data.realized_pnl_usdt, "USDT"));
+    const realized = Number(data.realized_pnl_usdt);
+    field("realized").dataset.pnl = realized > 0 ? "gain" : realized < 0 ? "loss" : "flat";
     text("daily-loss", amount(data.max_daily_loss_usdt, "USDT"));
     const used = countFormat.format(data.daily_buy_orders);
     const limit = data.max_daily_buy_orders === null ? "" : ` / ${countFormat.format(data.max_daily_buy_orders)}`;

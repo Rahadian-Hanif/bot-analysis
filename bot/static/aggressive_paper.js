@@ -63,6 +63,9 @@
   function armCell(row, arm, rule) {
     const cell = row.insertCell();
     const result = document.createElement("strong");
+    const net = Number(arm?.net_usdt);
+    result.className = "pnl-value";
+    result.dataset.pnl = net > 0 ? "gain" : net < 0 ? "loss" : "flat";
     result.textContent = format(arm?.net_usdt, signed, " USDT");
     cell.append(result);
     if (arm) {

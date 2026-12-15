@@ -6,10 +6,10 @@
   <meta name="color-scheme" content="dark">
   <title>Dashboard · Bot Analisis Tokocrypto</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/dashboard.css?v=10">
-  <script src="/static/dashboard.js?v=3" defer></script>
-  <script src="/static/evaluation.js?v=3" defer></script>
-  <script src="/static/aggressive_paper.js?v=1" defer></script>
+  <link rel="stylesheet" href="/static/dashboard.css?v=11">
+  <script src="/static/dashboard.js?v=4" defer></script>
+  <script src="/static/evaluation.js?v=4" defer></script>
+  <script src="/static/aggressive_paper.js?v=2" defer></script>
   <script src="/static/historical_backtest.js?v=1" defer></script>
   <script src="/static/training.js?v=1" defer></script>
   <script src="/static/break_even_filter.js?v=2" defer></script>
@@ -26,20 +26,20 @@
   <script src="/static/signal_quality.js?v=1" defer></script>
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
-  <script src="/static/live.js?v=7" defer></script>
+  <script src="/static/live.js?v=8" defer></script>
   <script src="/static/live_reconciliation.js?v=1" defer></script>
   <script src="/static/live_journal.js?v=1" defer></script>
   <script src="/static/live_pnl_attribution.js?v=1" defer></script>
   <script src="/static/live_sell_audit.js?v=1" defer></script>
   <script src="/static/live_report.js?v=3" defer></script>
 </head>
-<body>
+<body class="dashboard-page">
   <a class="skip-link" href="#main">Ke konten utama</a>
   <header class="masthead">
     <div class="shell masthead-inner">
       <div class="identity">
         <span class="identity-mark" aria-hidden="true"><i></i><i></i><i></i></span>
-        <span>Bot Analisis <span class="market-name">/ Tokocrypto</span></span>
+        <span class="brand-copy"><strong>Bot Analisis</strong><span class="market-name">Tokocrypto</span></span>
       </div>
       <div class="masthead-actions">
         <a class="api-link" href="/docs">Dokumentasi API <span aria-hidden="true">↗</span></a>
@@ -48,16 +48,20 @@
     </div>
   </header>
 
-  <main class="shell main" id="main">
-    <div class="dashboard-tabs" role="tablist" aria-label="Bagian dashboard">
-      <button type="button" id="show-overview" role="tab" aria-controls="overview-view" aria-selected="true" tabindex="0">Ringkasan</button>
-      <button type="button" id="show-evaluation" role="tab" aria-controls="evaluation-view" aria-selected="false" tabindex="-1">Evaluasi Strategi</button>
-      <button type="button" id="show-account" role="tab" aria-controls="account-view" aria-selected="false" tabindex="-1">Koneksi Akun</button>
-      <button type="button" id="show-live" role="tab" aria-controls="live-trading-view" aria-selected="false" tabindex="-1">Trading Live</button>
-    </div>
+  <main class="shell main workspace-layout" id="main">
+    <aside class="workspace-sidebar" aria-label="Navigasi dashboard">
+      <div class="dashboard-tabs" role="tablist" aria-label="Bagian dashboard">
+        <button type="button" id="show-overview" role="tab" aria-controls="overview-view" aria-selected="true" tabindex="0"><span class="nav-icon icon-overview" aria-hidden="true"></span><span>Ringkasan</span></button>
+        <button type="button" id="show-evaluation" role="tab" aria-controls="evaluation-view" aria-selected="false" tabindex="-1"><span class="nav-icon icon-evaluation" aria-hidden="true"></span><span>Evaluasi Strategi</span></button>
+        <button type="button" id="show-account" role="tab" aria-controls="account-view" aria-selected="false" tabindex="-1"><span class="nav-icon icon-account" aria-hidden="true"></span><span>Koneksi Akun</span></button>
+        <button type="button" id="show-live" role="tab" aria-controls="live-trading-view" aria-selected="false" tabindex="-1"><span class="nav-icon icon-live" aria-hidden="true"></span><span>Trading Live</span></button>
+      </div>
+    </aside>
+    <div class="workspace-content">
     <p id="logout-error" class="notice" role="alert" hidden>Gagal keluar dari dashboard. Coba lagi.</p>
 
     <div id="overview-view" role="tabpanel" aria-labelledby="show-overview" tabindex="0">
+    <div class="market-hero">
     <section class="overview" aria-labelledby="overview-title">
       <div>
         <div class="market-context"><span class="mode">Paper trading</span><span id="interval">Spot</span></div>
@@ -72,8 +76,6 @@
       </div>
     </section>
 
-    <p id="notice" class="notice" role="status" hidden></p>
-
     <section class="live-ticker" aria-labelledby="live-title">
       <div class="live-ticker-quote">
         <h2 id="live-title">Harga live Tokocrypto</h2>
@@ -84,6 +86,8 @@
         <span id="live-updated" class="live-updated"></span>
       </div>
     </section>
+    </div>
+    <p id="notice" class="notice" role="status" hidden></p>
 
     <dl class="metrics" aria-label="Ringkasan portofolio simulasi">
       <div class="metric">
@@ -175,60 +179,18 @@
       <header class="evaluation-header">
         <div>
           <h1>Evaluasi Strategi</h1>
-          <p class="subtle">Perbandingan MA pada periode setelah pemilihan kandidat.</p>
+          <p class="subtle">Bandingkan laba setelah biaya, drawdown, dan hasil tiap uji paper.</p>
         </div>
-        <button id="evaluation-refresh" class="button" type="button">Segarkan</button>
       </header>
-      <p id="evaluation-status" class="notice evaluation-status" role="status" hidden></p>
-
-      <section class="panel evaluation-data" aria-labelledby="evaluation-data-title">
-        <div class="panel-heading">
-          <h2 id="evaluation-data-title">Kesiapan data</h2>
-          <span id="evaluation-progress-detail" class="subtle">Memuat jumlah candle…</span>
-        </div>
-        <progress id="evaluation-progress" value="0" max="1" aria-label="Candle berurutan untuk evaluasi" aria-describedby="evaluation-progress-detail"></progress>
-        <p id="evaluation-gap-detail" class="subtle" hidden></p>
-      </section>
-
-      <div id="evaluation-results" class="evaluation-results" hidden>
-        <section class="panel evaluation-period-panel" aria-labelledby="evaluation-period-title">
-          <h2 id="evaluation-period-title">Periode data (WIB)</h2>
-          <dl class="evaluation-periods">
-            <div><dt>Pemilihan kandidat</dt><dd id="evaluation-training">—</dd></div>
-            <div><dt>Uji strategi</dt><dd id="evaluation-held-out">—</dd></div>
-          </dl>
-        </section>
-
-        <section class="panel" aria-labelledby="evaluation-comparison-title">
-          <div class="panel-heading">
-            <div>
-              <h2 id="evaluation-comparison-title">Perbandingan pada periode uji</h2>
-              <p class="subtle">Simulasi memperhitungkan biaya dan selisih harga eksekusi.</p>
-            </div>
-          </div>
-          <p id="evaluation-summary" class="evaluation-summary"></p>
-          <div class="table-scroll" tabindex="0" role="region" aria-label="Tabel perbandingan strategi">
-            <table class="evaluation-table">
-              <thead>
-                <tr>
-                  <th scope="col">Metrik</th>
-                  <th scope="col" class="number">Strategi saat ini<span id="baseline-window" class="subtle"></span></th>
-                  <th scope="col" class="number">Kandidat<span id="candidate-window" class="subtle"></span></th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr><th scope="row">Laba/rugi bersih</th><td id="baseline-net-quote" class="number">—</td><td id="candidate-net-quote" class="number">—</td></tr>
-                <tr><th scope="row">Imbal hasil bersih</th><td id="baseline-return-pct" class="number">—</td><td id="candidate-return-pct" class="number">—</td></tr>
-                <tr><th scope="row">Drawdown maksimum</th><td id="baseline-max-drawdown-pct" class="number">—</td><td id="candidate-max-drawdown-pct" class="number">—</td></tr>
-                <tr><th scope="row">Transaksi selesai</th><td id="baseline-completed-trades" class="number">—</td><td id="candidate-completed-trades" class="number">—</td></tr>
-                <tr><th scope="row">Eksekusi beli/jual</th><td id="baseline-fills" class="number">—</td><td id="candidate-fills" class="number">—</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </div>
-
-      <section id="aggressive-paper" class="panel history-panel historical-backtest" aria-labelledby="aggressive-paper-title" aria-busy="false">
+      <nav class="section-links" aria-label="Bagian evaluasi strategi">
+        <button type="button" data-dashboard-jump="aggressive-paper">Varian agresif</button>
+        <button type="button" data-dashboard-jump="scalping-ai">Pilot dan AI</button>
+        <button type="button" data-dashboard-jump="scalping-paper">Scalping BTC</button>
+        <button type="button" data-dashboard-jump="buy-filter-evaluation">Penyaring BUY</button>
+        <button type="button" data-dashboard-jump="meme-paper">DOGE dan PEPE</button>
+        <button type="button" data-dashboard-jump="evaluation-data">Kesiapan data</button>
+      </nav>
+      <section id="aggressive-paper" class="panel history-panel historical-backtest featured-panel" aria-labelledby="aggressive-paper-title" aria-busy="false">
         <div class="panel-heading">
           <h2 id="aggressive-paper-title">Perbandingan varian agresif di paper</h2>
           <button id="aggressive-paper-refresh" class="button" type="button" aria-label="Segarkan perbandingan varian agresif">Segarkan</button>
@@ -256,7 +218,7 @@
         </div>
       </section>
 
-      <section id="scalping-ai" class="panel history-panel historical-backtest" aria-labelledby="scalping-ai-title" aria-busy="false">
+      <section id="scalping-ai" class="panel history-panel historical-backtest featured-panel" aria-labelledby="scalping-ai-title" aria-busy="false">
         <div class="panel-heading">
           <div>
             <h2 id="scalping-ai-title">Pilot live dan AI scalping BTC/USDT</h2>
@@ -316,6 +278,57 @@
           <p class="subtle signal-context">Simulasi BUY memakai ask dan SELL memakai bid jika volume tersedia. P&amp;L bersih menilai posisi terbuka pada bid terakhir setelah biaya jual.</p>
         </div>
       </section>
+
+      <section id="evaluation-data" class="panel evaluation-data" aria-labelledby="evaluation-data-title">
+        <div class="panel-heading">
+          <div>
+            <h2 id="evaluation-data-title">Kesiapan data MA</h2>
+            <p id="evaluation-progress-detail" class="subtle">Memuat jumlah candle…</p>
+          </div>
+          <button id="evaluation-refresh" class="button" type="button">Segarkan</button>
+        </div>
+        <p id="evaluation-status" class="notice evaluation-status" role="status" hidden></p>
+        <progress id="evaluation-progress" value="0" max="1" aria-label="Candle berurutan untuk evaluasi" aria-describedby="evaluation-progress-detail"></progress>
+        <p id="evaluation-gap-detail" class="subtle" hidden></p>
+      </section>
+
+      <div id="evaluation-results" class="evaluation-results" hidden>
+        <section class="panel evaluation-period-panel" aria-labelledby="evaluation-period-title">
+          <h2 id="evaluation-period-title">Periode data (WIB)</h2>
+          <dl class="evaluation-periods">
+            <div><dt>Pemilihan kandidat</dt><dd id="evaluation-training">—</dd></div>
+            <div><dt>Uji strategi</dt><dd id="evaluation-held-out">—</dd></div>
+          </dl>
+        </section>
+
+        <section class="panel" aria-labelledby="evaluation-comparison-title">
+          <div class="panel-heading">
+            <div>
+              <h2 id="evaluation-comparison-title">Perbandingan pada periode uji</h2>
+              <p class="subtle">Simulasi memperhitungkan biaya dan selisih harga eksekusi.</p>
+            </div>
+          </div>
+          <p id="evaluation-summary" class="evaluation-summary"></p>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="Tabel perbandingan strategi">
+            <table class="evaluation-table">
+              <thead>
+                <tr>
+                  <th scope="col">Metrik</th>
+                  <th scope="col" class="number">Strategi saat ini<span id="baseline-window" class="subtle"></span></th>
+                  <th scope="col" class="number">Kandidat<span id="candidate-window" class="subtle"></span></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row">Laba/rugi bersih</th><td id="baseline-net-quote" class="number">—</td><td id="candidate-net-quote" class="number">—</td></tr>
+                <tr><th scope="row">Imbal hasil bersih</th><td id="baseline-return-pct" class="number">—</td><td id="candidate-return-pct" class="number">—</td></tr>
+                <tr><th scope="row">Drawdown maksimum</th><td id="baseline-max-drawdown-pct" class="number">—</td><td id="candidate-max-drawdown-pct" class="number">—</td></tr>
+                <tr><th scope="row">Transaksi selesai</th><td id="baseline-completed-trades" class="number">—</td><td id="candidate-completed-trades" class="number">—</td></tr>
+                <tr><th scope="row">Eksekusi beli/jual</th><td id="baseline-fills" class="number">—</td><td id="candidate-fills" class="number">—</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
 
       <section id="live-learning-paper" class="panel history-panel historical-backtest" aria-labelledby="live-learning-paper-title" aria-busy="false">
         <div class="panel-heading">
@@ -865,13 +878,36 @@
           <p class="subtle">Order otomatis BTC/USDT memakai saldo spot Tokocrypto.</p>
         </div>
       </header>
+      <nav class="section-links" aria-label="Bagian trading live">
+        <button type="button" data-dashboard-jump="trading-controls">Pengaturan</button>
+        <button type="button" data-dashboard-jump="live-journal">Jurnal posisi</button>
+        <button type="button" data-dashboard-jump="live-pnl-attribution">Analisis P&amp;L</button>
+        <button type="button" data-dashboard-jump="live-sell-audit">Audit SELL</button>
+        <button type="button" data-dashboard-jump="live-report-execution">Eksekusi</button>
+      </nav>
 
       <p id="trading-flash" class="notice trading-flash" role="status" hidden></p>
-      <section class="panel" aria-labelledby="trading-settings-title">
+      <section id="trading-controls" class="panel trading-controls featured-panel" aria-labelledby="trading-settings-title">
         <div class="panel-heading trading-settings-heading">
           <h2 id="trading-settings-title">Pengaturan order riil</h2>
           <span id="trading-mode" class="health" role="status">Memuat pengaturan</span>
         </div>
+        <div class="trading-worker" role="status">
+          <p id="trading-buy-toggle-note" class="subtle" hidden>Jeda BUY menghentikan pembelian baru. Proteksi SELL tetap berjalan. Order yang sudah dikirim tetap diperiksa.</p>
+          <p id="trading-buy-paused" hidden>BUY dijeda.</p>
+          <p id="trading-worker-message" class="subtle"></p>
+          <p id="trading-pending" class="subtle" hidden>Menunggu konfirmasi status order terakhir dari Tokocrypto.</p>
+          <p id="trading-daily-halt" class="subtle" hidden>Batas rugi harian tercapai. Pembelian dijeda.</p>
+          <p id="trading-heartbeat" class="subtle" hidden></p>
+        </div>
+        <dl class="order-preview-values" aria-label="Posisi dan risiko live">
+          <div><dt>Posisi bot</dt><dd id="trading-position">—</dd></div>
+          <div><dt>Modal dalam posisi</dt><dd id="trading-entry-cost">—</dd></div>
+          <div><dt>Laba/rugi terealisasi</dt><dd id="trading-realized" class="pnl-value">—</dd></div>
+          <div><dt>Batas rugi harian (WIB)</dt><dd id="trading-daily-loss">—</dd></div>
+          <div><dt>Pembelian hari ini (WIB)</dt><dd id="trading-daily-buys">—</dd></div>
+          <div><dt>Stop loss</dt><dd id="trading-stop-loss">—</dd></div>
+        </dl>
         <form id="trading-settings" class="trading-settings">
           <div class="trading-limit">
             <label for="trading-cap">Maksimum per pembelian (USDT)</label>
@@ -896,22 +932,6 @@
             <button id="trading-pause" class="button" type="button" hidden>Jeda semua</button>
           </div>
         </form>
-        <div class="trading-worker" role="status">
-          <p id="trading-buy-toggle-note" class="subtle" hidden>Jeda BUY menghentikan pembelian baru. Proteksi SELL tetap berjalan. Order yang sudah dikirim tetap diperiksa.</p>
-          <p id="trading-buy-paused" hidden>BUY dijeda.</p>
-          <p id="trading-worker-message" class="subtle"></p>
-          <p id="trading-pending" class="subtle" hidden>Menunggu konfirmasi status order terakhir dari Tokocrypto.</p>
-          <p id="trading-daily-halt" class="subtle" hidden>Batas rugi harian tercapai. Pembelian dijeda.</p>
-          <p id="trading-heartbeat" class="subtle" hidden></p>
-        </div>
-        <dl class="order-preview-values" aria-label="Posisi dan risiko live">
-          <div><dt>Posisi bot</dt><dd id="trading-position">—</dd></div>
-          <div><dt>Modal dalam posisi</dt><dd id="trading-entry-cost">—</dd></div>
-          <div><dt>Laba/rugi terealisasi</dt><dd id="trading-realized">—</dd></div>
-          <div><dt>Batas rugi harian (WIB)</dt><dd id="trading-daily-loss">—</dd></div>
-          <div><dt>Pembelian hari ini (WIB)</dt><dd id="trading-daily-buys">—</dd></div>
-          <div><dt>Stop loss</dt><dd id="trading-stop-loss">—</dd></div>
-        </dl>
       </section>
 
       <section id="live-reconciliation" class="panel history-panel live-report" aria-labelledby="live-reconciliation-title" aria-busy="false">
@@ -1096,6 +1116,7 @@
         </form>
       </dialog>
     </section>
+    </div>
   </main>
 </body>
 </html>

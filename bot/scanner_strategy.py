@@ -11,6 +11,7 @@ from .live_exchange import MarketSnapshot
 from .live_worker import FEE_RESERVE, _size
 from .market import Candle
 from .scalping_paper import _expected_close
+from .scanner_activity import measure
 from .scanner_feed import MARKETS
 
 
@@ -95,6 +96,38 @@ class Scanner:
                 if block:
                     row.update(admitted=False, reason=block)
         return fresh, sorted(rows, key=_rank)
+
+    def scan_pair(
+        self, books: dict[str, MarketSnapshot], candles: dict[str, list[Candle]], now: int,
+    ) -> tuple[dict[str, MarketSnapshot], list[dict], list[dict]]:
+        """Share the original scan. Only re-evaluate HOLD on a fresh upward breakout."""
+        fresh, rows = self.scan(books, candles, now)
+        enhanced = []
+        for original in rows:
+            name = original["market"]
+            history = candles.get(name, []) if original.get("signal_ms") is not None else []
+            row = dict(original, **measure(history), early=False)
+            enhanced.append(row)
+            if row["status"] != "ready" or row["signal"] != "HOLD" or not row["spike"]:
+                continue
+            if history[-1].close <= history[-2].high:
+                row["reason"] = "Lonjakan tanpa penutupan di atas harga tertinggi candle sebelumnya."
+                continue
+            if now - row["signal_ms"] > _MAX_SIGNAL_AGE_MS or row["signal_ms"] < self.config.started_ms:
+                row["reason"] = "Sinyal lonjakan sudah lewat."
+                continue
+            book = fresh[name]
+            score = assess(
+                self.models[name], history, self.config, book,
+                scanner_estimator=self.estimators[name], breakout=True,
+            )
+            row.update(score, early=True)
+            if row["admitted"]:
+                block = _depth_block(book, self.config)
+                row.update(admitted=not block, reason=block or "Lonjakan volume dan volatilitas lolos filter AI.")
+            if not row["admitted"]:
+                row["reason"] = "Lonjakan. " + row["reason"]
+        return fresh, rows, sorted(enhanced, key=_rank)
 
 
 def _execute(

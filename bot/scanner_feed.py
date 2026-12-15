@@ -13,6 +13,7 @@ from .live_exchange import MarketSnapshot, VenueError
 from .market import Candle
 from .quote_paper import _now_ms
 from .scalping_paper import _expected_close
+from .scanner_activity import fetch_activity_candles
 from .training_market import load_training_bars
 
 
@@ -64,7 +65,7 @@ class ScannerFeed:
                 if now < self.candle_retry_ms:
                     return
                 try:
-                    await asyncio.wait_for(feed.refresh(client, now), timeout=2)
+                    await asyncio.wait_for(feed.refresh(client, now, fetch=fetch_activity_candles), timeout=2)
                     self.candle_retry_ms = max(self.candle_retry_ms, feed.retry_ms)
                 except _REQUEST_ERRORS as error:
                     logger.warning("Scanner %s candles delayed (%s)", feed.market, type(error).__name__)

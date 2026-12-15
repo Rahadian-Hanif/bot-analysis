@@ -400,6 +400,9 @@ tbody tr:hover { background: #142237; }
 .historical-criteria ul { margin: 8px 0 0; padding-left: 20px; color: var(--muted); font-size: 0.8rem; line-height: 1.7; }
 
 #market-scanner-status, #adaptive-paper-status { white-space: normal; }
+#market-scanner-trials { width: fit-content; max-width: 100%; margin-top: 12px; }
+#market-scanner-trials button { min-height: 36px; font-weight: 600; }
+#market-scanner-trials button[aria-pressed="true"] { color: var(--accent); background: #153538; }
 .scanner-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .scanner-summary div:first-child { background: #10282e; border-color: #285759; }
 .scanner-summary dd.pnl-value { font-size: clamp(1rem, 1.5vw, 1.24rem); letter-spacing: -0.02em; }
@@ -412,6 +415,7 @@ tbody tr:hover { background: #142237; }
 .scanner-markets .subtle { font-size: 0.76rem; margin-top: 2px; }
 .scanner-markets .reason-cell { width: 37%; min-width: 220px; }
 .scanner-markets [data-admitted="true"] { color: var(--accent); }
+.scanner-markets [data-spike="true"], .scanner-markets [data-spike="true"] .subtle { color: var(--fast); font-weight: 650; }
 .adaptive-comparison { table-layout: fixed; }
 .adaptive-comparison th:first-child { width: 39%; }
 .adaptive-comparison th, .adaptive-comparison td.number {

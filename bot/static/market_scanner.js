@@ -5,7 +5,9 @@
   const section = document.getElementById("market-scanner");
   const field = (name) => document.getElementById(`market-scanner-${name}`);
   const views = field("views");
+  const trials = field("trials");
   const amount = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 4 });
+  const ratio = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 2 });
   const price = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 8 });
   const signed = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 4, signDisplay: "exceptZero" });
   const time = new Intl.DateTimeFormat("id-ID", {
@@ -18,14 +20,18 @@
   const marketStates = {
     no_quote: "Menunggu bid/ask", no_candles: "Menunggu candle", insufficient_samples: "Sampel belum cukup",
   };
-  const names = { scanner: "Scanner", btc: "AI Adaptive BTC" };
+  const names = {
+    scanner: "Scanner", btc: "AI Adaptive BTC", baseline: "Scanner awal", surge: "Scanner + lonjakan",
+  };
   const regimes = { bullish: "Naik", bearish: "Turun", sideways: "Mendatar" };
   const columns = {
     signals: ["Koin", "Est. neto (USDT)", "Peluang untung", "Volatilitas", "Penilaian"],
     book: ["Koin", "Bid", "Ask", "Spread", "Kenaikan impas", "Volume bid", "Volume ask"],
     outcomes: ["Koin", "Sinyal BUY", "BUY", "SELL", "Realisasi (USDT)", "Sampel latih"],
+    surge: ["Koin", "Volume", "Volatilitas", "Lonjakan", "Sinyal dini", "Penilaian"],
   };
   let view = "signals";
+  let trial = "surge";
   let report;
   let request;
   let timer;
@@ -75,23 +81,34 @@
     node.append(detail);
   }
 
-  function comparison() {
-    const { scanner, btc } = report.last_observed_ms ? report.arms ?? {} : {};
-    for (const [prefix, arm] of [["", scanner], ["btc-", btc]]) {
+  function comparison(data, surge) {
+    const [variantName, controlName] = surge ? ["surge", "baseline"] : ["scanner", "btc"];
+    const arms = data.last_observed_ms ? data.arms : null;
+    const variant = arms?.[variantName];
+    const control = arms?.[controlName];
+    field("variant").textContent = surge ? names.surge : "Scanner · 8 koin";
+    field("control").textContent = names[controlName];
+    field("variant-heading").textContent = names[variantName];
+    field("control-heading").textContent = names[controlName];
+    for (const [prefix, arm] of [["", variant], ["control-", control]]) {
       pnl(field(prefix + "net"), arm?.net_usdt, " USDT");
       field(prefix + "orders").textContent = !arm ? "Menunggu data"
         : arm.buys ? `${format(arm.buys)} BUY · ${format(arm.sells)} SELL` : "Belum ada BUY";
     }
-    pnl(field("delta"), scanner && btc ? report.delta_net_usdt : null, " USDT");
+    pnl(field("delta"), variant && control ? data.delta_net_usdt : null, " USDT");
+    field("delta-note").textContent = variant && control && !variant.buys && !control.buys
+      ? "Kedua strategi belum bertransaksi"
+      : `${names[variantName]} dikurangi ${names[controlName]}`;
     const metrics = [
       ["Realisasi (USDT)", "realized_usdt"], ["Biaya (USDT)", "fees_usdt"],
+      ["Sinyal BUY", "buy_signals"], ["BUY dilewati", "skipped_buys"],
       ["Drawdown maks.", "drawdown_pct"], ["BUY hari ini", "daily_buys"], ["Posisi", "open_market"],
     ];
-    if (scanner?.daily_loss_halts || btc?.daily_loss_halts) metrics.push(["Hari kena batas rugi", "daily_loss_halts"]);
+    if (variant?.daily_loss_halts || control?.daily_loss_halts) metrics.push(["Hari kena batas rugi", "daily_loss_halts"]);
     field("comparison").replaceChildren(...metrics.map(([label, key]) => {
       const row = document.createElement("tr");
       row.append(header(label, "row"));
-      for (const arm of [btc, scanner]) {
+      for (const arm of [control, variant]) {
         const column = cell(row, "—");
         if (!arm) continue;
         if (key === "realized_usdt") pnl(column, arm[key]);
@@ -105,11 +122,24 @@
     }));
   }
 
-  function marketRow(item) {
+  function marketRow(item, mode) {
     const row = document.createElement("tr");
     const coin = header(item.market.split("/")[0], "row");
     row.append(coin);
-    if (view === "signals") {
+    if (mode === "surge") {
+      note(coin, item.spike ? "Lonjakan" : item.signal ?? "—");
+      coin.dataset.spike = String(item.spike);
+      for (const key of ["volume", "volatility"]) {
+        const value = cell(row, format(item[key + "_ratio"], ratio, "×"));
+        value.dataset.spike = String(item[key + "_spike"]);
+      }
+      cell(row, format(item.spike_count));
+      cell(row, format(item.extra_signals));
+      const reason = cell(row, item.reason || "Menunggu candle lengkap.", "reason-cell");
+      if (item.signal === "BUY") {
+        note(reason, (item.early ? "BUY dini" : "BUY SMA") + (item.admitted ? " · Lolos filter" : ""));
+      }
+    } else if (mode === "signals") {
       note(coin, item.signal ?? "—");
       coin.dataset.admitted = String(item.admitted);
       pnl(cell(row, ""), item.estimated_net_usdt);
@@ -119,7 +149,7 @@
       const explanation = item.reason || marketStates[item.status] || "—";
       const reason = cell(row, explanation, "reason-cell");
       if (item.admitted) note(reason, "Lolos filter BUY");
-    } else if (view === "book") {
+    } else if (mode === "book") {
       cell(row, format(item.bid, price));
       cell(row, format(item.ask, price));
       cell(row, percent(item.spread_bps));
@@ -136,18 +166,29 @@
     return row;
   }
 
-  function renderMarkets() {
-    const markets = report.markets ?? [];
+  function renderMarkets(data, surge) {
+    const markets = data.markets ?? [];
+    const mode = surge ? "surge" : view;
+    views.hidden = surge;
+    field("activity").hidden = !surge || !markets.length;
+    field("markets-title").textContent = surge ? "Volume dan volatilitas · 5 menit" : "Pasar USDT";
     const notes = {
       signals: "Urutan berdasarkan kelayakan BUY dan estimasi neto 15 menit dari 25 periode serupa saat tren naik. Estimasi di luar sinyal BUY hanya sebagai acuan.",
       book: "Harga dan nilai volume pada bid dan ask terbaik dalam USDT. Kenaikan impas mencakup spread, biaya, dan estimasi slippage.",
       outcomes: `Hasil scanner per koin. Model memakai data sebelum ${date(report.cutoff_ms)} WIB.`,
     };
-    field("note").textContent = notes[view];
+    if (surge) {
+      const thresholds = data.thresholds ?? {};
+      const spikes = markets.reduce((sum, item) => sum + (item.spike_count ?? 0), 0);
+      const extra = markets.reduce((sum, item) => sum + (item.extra_signals ?? 0), 0);
+      field("activity").textContent = `Sejak awal uji · ${format(spikes)} lonjakan · ${format(extra)} sinyal dini`;
+      notes.surge = `Candle terakhir harus mencapai kedua ambang terhadap median ${format(thresholds.lookback)} candle sebelumnya. Volume USDT minimal ${format(thresholds.volume_ratio, ratio, "×")} dan volatilitas minimal ${format(thresholds.volatility_ratio, ratio, "×")}. Jika harga ditutup di atas harga tertinggi candle sebelumnya, scanner bisa menilai BUY lebih awal.`;
+    }
+    field("note").textContent = notes[mode];
     field("markets").hidden = !markets.length;
-    field("columns").replaceChildren(...columns[view].map((text, index) =>
+    field("columns").replaceChildren(...columns[mode].map((text, index) =>
       header(text, "col", index > 0 && text !== "Penilaian")));
-    field("rows").replaceChildren(...markets.map(marketRow));
+    field("rows").replaceChildren(...markets.map(item => marketRow(item, mode)));
   }
 
   function decisionRow(item) {
@@ -157,6 +198,7 @@
     cell(row, item.market, "");
     const action = cell(row, item.action, "");
     if (item.price != null) note(action, format(item.price, price, " USDT"));
+    if (item.assessment?.early) note(action, "Sinyal dini");
     cell(row, item.reason, "reason-cell");
     cell(row, probability(item.probability));
     pnl(cell(row, ""), item.estimated_net_usdt);
@@ -165,22 +207,28 @@
   }
 
   function render() {
+    const surge = trial === "surge" && Boolean(report?.surge);
+    const data = surge ? report.surge : report;
     const status = field("status");
-    field("report").hidden = !report;
-    field("period").textContent = report ? `${date(report.started_ms)} – ${date(report.ends_ms)} WIB` : "";
-    status.dataset.state = ["running", "complete"].includes(report?.status) ? "ready" : "waiting";
-    status.textContent = states[report?.status] ?? "Laporan scanner belum tersedia.";
-    if (!report) return;
-    if (report.last_observed_ms) {
-      status.textContent += ` · ${format(report.complete_samples)}/${format(report.quote_samples)} pemindaian lengkap · Terakhir ${date(report.last_observed_ms)} WIB`;
-      if (report.delta_net_usdt == null) status.textContent += " · Nilai terakhir ditampilkan. Selisih menunggu harga lengkap.";
+    trials.hidden = !report?.surge;
+    field("report").hidden = !data;
+    field("period").textContent = data ? `${date(data.started_ms)} – ${date(data.ends_ms)} WIB` : "";
+    status.dataset.state = ["running", "complete"].includes(data?.status) ? "ready" : "waiting";
+    status.textContent = states[data?.status] ?? "Laporan scanner belum tersedia.";
+    if (!data) return;
+    if (data.last_observed_ms) {
+      status.textContent += ` · ${format(data.complete_samples)}/${format(data.quote_samples)} pemindaian lengkap · Terakhir ${date(data.last_observed_ms)} WIB`;
+      if (data.delta_net_usdt == null) status.textContent += " · Nilai terakhir ditampilkan. Selisih menunggu harga lengkap.";
     }
     field("risk").textContent = `Tiap portofolio memakai ${format(report.order_limit_usdt)} USDT per BUY, maksimal ${format(report.max_daily_buys)} BUY dan ambang rugi ${format(report.max_daily_loss_usdt)} USDT per hari WIB. Satu posisi sekaligus, maksimal 15 menit jika bid mencukupi.`;
     field("fee").textContent = `Biaya ${percent(report.fee_bps)} per sisi`;
     field("equity").textContent = `Neto mencakup biaya dan nilai sisa aset pada bid. Drawdown dihitung dari puncak ekuitas dengan saldo awal ${format(report.initial_cash_usdt)} USDT. Kedua strategi diuji pada periode yang sama.`;
-    comparison();
-    renderMarkets();
-    const decisions = report.decisions ?? [];
+    field("policy").textContent = surge
+      ? "Scanner awal menunggu sinyal SMA 9/21. Varian lonjakan juga menilai sinyal dini dengan filter AI, biaya, dan risiko yang sama. Volatilitas diukur dari selisih harga tertinggi dan terendah dibagi harga penutupan sebelumnya."
+      : "Scanner menyaring sinyal SMA 9/21 pada candle 5 menit dengan tren 15 menit. Urutan kandidat mempertimbangkan estimasi laba bersih, peluang untung, likuiditas, dan spread.";
+    comparison(data, surge);
+    renderMarkets(data, surge);
+    const decisions = data.decisions ?? [];
     const latest = decisions[0];
     field("latest").textContent = latest
       ? `${names[latest.arm]} · ${latest.action} ${latest.market} · ${date(latest.observed_ms)} WIB`
@@ -214,7 +262,8 @@
       if (controller.signal.aborted) return;
       report = payload.report;
       render();
-      finished = ["complete", "incomplete"].includes(report?.status);
+      finished = Boolean(report) && [report, report?.surge].every(data =>
+        !data || ["complete", "incomplete"].includes(data.status));
     } catch {
       if (controller.signal.aborted) return;
       field("status").dataset.state = "offline";
@@ -235,13 +284,22 @@
     }
   }
 
+  trials.addEventListener("click", (event) => {
+    const selected = event.target.closest("button[data-trial]");
+    if (!selected || !report?.surge) return;
+    trial = selected.dataset.trial;
+    for (const button of trials.querySelectorAll("button")) button.setAttribute("aria-pressed", String(button === selected));
+    field("markets").scrollLeft = 0;
+    field("history").scrollTop = 0;
+    render();
+  });
   views.addEventListener("click", (event) => {
     const selected = event.target.closest("button[data-view]");
     if (!selected || !report) return;
     view = selected.dataset.view;
     for (const button of views.querySelectorAll("button")) button.setAttribute("aria-pressed", String(button === selected));
     field("markets").scrollLeft = 0;
-    renderMarkets();
+    renderMarkets(report, false);
   });
   field("refresh").addEventListener("click", load);
   panel.addEventListener("dashboard:tab-activated", updateVisibility);

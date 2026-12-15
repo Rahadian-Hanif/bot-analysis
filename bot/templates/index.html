@@ -6,10 +6,10 @@
   <meta name="color-scheme" content="dark">
   <title>Dashboard · Bot Analisis Tokocrypto</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/dashboard.css?v=13">
+  <link rel="stylesheet" href="/static/dashboard.css?v=14">
   <script src="/static/dashboard.js?v=4" defer></script>
   <script src="/static/evaluation.js?v=4" defer></script>
-  <script src="/static/market_scanner.js?v=1" defer></script>
+  <script src="/static/market_scanner.js?v=2" defer></script>
   <script src="/static/adaptive_paper.js?v=1" defer></script>
   <script src="/static/aggressive_paper.js?v=2" defer></script>
   <script src="/static/historical_backtest.js?v=1" defer></script>
@@ -202,31 +202,35 @@
           </div>
           <button id="market-scanner-refresh" class="button" type="button" aria-label="Segarkan AI Market Scanner">Segarkan</button>
         </div>
+        <div class="segmented" id="market-scanner-trials" role="group" aria-label="Perbandingan strategi scanner" hidden>
+          <button type="button" data-trial="surge" aria-pressed="true">Uji lonjakan</button>
+          <button type="button" data-trial="original" aria-pressed="false">Scanner vs BTC</button>
+        </div>
         <p id="market-scanner-status" class="health signal-context" role="status">Menunggu laporan…</p>
         <div id="market-scanner-report" hidden>
-          <dl class="evaluation-periods scanner-summary">
+          <dl class="evaluation-periods scanner-summary" aria-label="Hasil bersih setelah biaya">
             <div>
-              <dt>Scanner · 8 koin</dt>
+              <dt id="market-scanner-variant"></dt>
               <dd class="pnl-value" id="market-scanner-net"></dd>
               <dd class="subtle" id="market-scanner-orders"></dd>
             </div>
             <div>
-              <dt>AI Adaptive BTC</dt>
-              <dd class="pnl-value" id="market-scanner-btc-net"></dd>
-              <dd class="subtle" id="market-scanner-btc-orders"></dd>
+              <dt id="market-scanner-control"></dt>
+              <dd class="pnl-value" id="market-scanner-control-net"></dd>
+              <dd class="subtle" id="market-scanner-control-orders"></dd>
             </div>
             <div>
-              <dt>Selisih bersih</dt>
+              <dt>Selisih setelah biaya</dt>
               <dd class="pnl-value" id="market-scanner-delta"></dd>
-              <dd class="subtle">Scanner dikurangi AI Adaptive BTC</dd>
+              <dd class="subtle" id="market-scanner-delta-note"></dd>
             </div>
           </dl>
           <p class="subtle signal-context" id="market-scanner-risk"></p>
           <details class="adaptive-details">
             <summary>Biaya, posisi, dan risiko <span class="subtle" id="market-scanner-fee"></span></summary>
-            <div class="table-scroll historical-table" tabindex="0" role="region" aria-label="Kinerja scanner dan AI Adaptive Scalping BTC pada periode yang sama">
+            <div class="table-scroll historical-table" tabindex="0" role="region" aria-label="Kinerja kedua strategi pada periode yang sama">
               <table class="adaptive-comparison">
-                <thead><tr><th scope="col">Hasil paper</th><th scope="col" class="number">AI Adaptive BTC</th><th scope="col" class="number">Scanner</th></tr></thead>
+                <thead><tr><th scope="col">Hasil paper</th><th scope="col" class="number" id="market-scanner-control-heading"></th><th scope="col" class="number" id="market-scanner-variant-heading"></th></tr></thead>
                 <tbody id="market-scanner-comparison"></tbody>
               </table>
             </div>
@@ -234,6 +238,7 @@
           </details>
           <div class="adaptive-heading scanner-heading">
             <h3 id="market-scanner-markets-title">Pasar USDT</h3>
+            <span class="subtle" id="market-scanner-activity" hidden></span>
             <div class="segmented" id="market-scanner-views" role="group" aria-label="Tampilan pasar">
               <button type="button" data-view="signals" aria-pressed="true">Sinyal</button>
               <button type="button" data-view="book" aria-pressed="false">Bid/ask</button>
@@ -249,13 +254,13 @@
           </div>
           <details class="adaptive-details">
             <summary>Keputusan terakhir <span class="subtle" id="market-scanner-latest"></span></summary>
-            <div id="market-scanner-history" class="table-scroll historical-table" role="region" tabindex="0" aria-label="Riwayat keputusan scanner dan AI Adaptive BTC" hidden>
+            <div id="market-scanner-history" class="table-scroll historical-table" role="region" tabindex="0" aria-label="Riwayat keputusan kedua strategi" hidden>
               <table>
                 <thead><tr><th scope="col">Waktu (WIB)</th><th scope="col">Strategi</th><th scope="col">Pasar</th><th scope="col">Aksi</th><th scope="col">Alasan</th><th scope="col" class="number">Peluang untung</th><th scope="col" class="number">Estimasi (USDT)</th><th scope="col" class="number">Realisasi (USDT)</th></tr></thead>
                 <tbody id="market-scanner-decisions"></tbody>
               </table>
             </div>
-            <p class="subtle signal-context">Scanner menyaring sinyal SMA 9/21 pada candle 5 menit dengan tren 15 menit. Urutan kandidat mempertimbangkan estimasi laba bersih, peluang untung, likuiditas, dan spread.</p>
+            <p id="market-scanner-policy" class="subtle signal-context"></p>
           </details>
         </div>
       </section>

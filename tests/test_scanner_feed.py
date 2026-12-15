@@ -56,7 +56,7 @@ class ScannerFeedTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("bot.scanner_feed._now_ms", side_effect=lambda: now),
-            patch("bot.adaptive_paper.fetch_candles", candles),
+            patch("bot.scanner_feed.fetch_activity_candles", candles),
             patch("bot.scanner_feed.PaperMarkets.quote", side_effect=quote),
         ):
             await feed.snapshot(None)
@@ -72,7 +72,7 @@ class ScannerFeedTests(unittest.IsolatedAsyncioTestCase):
         feed = ScannerFeed()
         with (
             patch("bot.scanner_feed._now_ms", return_value=_NOW) as clock,
-            patch("bot.adaptive_paper.fetch_candles", AsyncMock(return_value=_candles(_NOW))),
+            patch("bot.scanner_feed.fetch_activity_candles", AsyncMock(return_value=_candles(_NOW))),
             patch("bot.scanner_feed.PaperMarkets.quote", side_effect=VenueError("Throttle", retry_after=60)) as book,
         ):
             await feed.snapshot(None)

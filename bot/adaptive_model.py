@@ -85,7 +85,7 @@ def load_estimator(model: dict) -> MoveEstimator:
 
 def assess(
     model: dict, candles: list[Candle], config: ForwardConfig, market: MarketSnapshot, *,
-    scanner_estimator: MoveEstimator | None = None,
+    scanner_estimator: MoveEstimator | None = None, breakout: bool = False,
 ) -> dict:
     """Only admit fresh BUYs. The scanner also displays indicative forecasts between signals."""
     history = candles[-_HISTORY:]
@@ -121,6 +121,10 @@ def assess(
         "probability": None, "estimated_net_usdt": None, "neighbors": 0, "admitted": False,
     }
     signal = analyze(closes, 9, 21).signal
+    # A verified scanner breakout replaces only the crossover trigger. The
+    # original SELL and every entry gate below take precedence.
+    if breakout and signal == "HOLD":
+        signal = "BUY"
     result["signal"] = signal
     result["trend_up"] = trend_gap > 0
     waiting = None

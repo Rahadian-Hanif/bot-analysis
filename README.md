@@ -47,6 +47,12 @@ Panel harga live mengikuti mini ticker Tokocrypto melalui WebSocket publik dari 
 
 ## Evaluasi strategi
 
+Di **AI Market Scanner → Uji lonjakan**, dua portofolio paper mulai kosong pada pemindaian pertama setelah fitur aktif. Keduanya memakai model, harga bid/ask, kedalaman pasar, dan tanggal akhir uji yang sama. Riwayat sebelumnya tetap tersedia di **Scanner vs BTC**.
+
+Untuk setiap koin, scanner membandingkan candle 5 menit yang sudah ditutup dengan median 20 candle sebelumnya. Volume transaksi dalam USDT harus mencapai 2× median dan rentang harga tertinggi–terendah dibagi penutupan sebelumnya harus mencapai 1,5× median. Keduanya harus terjadi bersamaan. Jika harga ditutup di atas harga tertinggi candle sebelumnya saat SMA memberi HOLD, varian lonjakan menilai satu kandidat BUY tambahan. Sinyal SELL tetap didahulukan. Data tidak lengkap atau median nol menonaktifkan pemicu tambahan.
+
+Kedua strategi memakai filter tren, estimasi laba bersih, biaya dan likuiditas yang sama. Batas per portofolio adalah 8 USDT per BUY, satu posisi, dua BUY per hari WIB, ambang rugi 1 USDT per hari dan waktu pegang 15 menit jika bid mencukupi. Selisih dihitung dari neto varian lonjakan dikurangi neto scanner awal, termasuk biaya dan nilai sisa aset pada bid. Saldo dan riwayat uji berlanjut setelah worker `market-scanner` dimulai ulang.
+
 Di tab **Evaluasi Strategi**, pantau progres candle berurutan. Konfigurasi MA 9/21 membutuhkan 126 candle untuk laporan pertama. Laporan membandingkan strategi saat ini dan kandidat pada periode uji yang tersendiri, dengan metrik laba/rugi bersih simulasi, drawdown, dan jumlah transaksi. Rekomendasi evaluasi dapat ditinjau sebelum mengubah parameter di `.env`.
 
 Laporan juga tersedia dari terminal. Setelah terkumpul cukup keputusan dari candle berurutan, jalankan perintah berikut.

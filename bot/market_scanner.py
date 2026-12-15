@@ -41,8 +41,8 @@ async def _observe_once(
 ) -> int | None:
     books, candles = await feed.snapshot(client)
     now = _now_ms()
-    fresh, rows = await asyncio.to_thread(scanner.scan, books, candles, now)
-    return await asyncio.to_thread(store.observe, scanner.config, now, fresh, rows)
+    fresh, rows, enhanced = await asyncio.to_thread(scanner.scan_pair, books, candles, now)
+    return await asyncio.to_thread(store.observe, scanner.config, now, fresh, rows, enhanced)
 
 
 async def run() -> None:

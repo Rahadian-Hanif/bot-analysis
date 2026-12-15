@@ -4,6 +4,7 @@ import asyncio
 import logging
 import sqlite3
 import time
+from collections.abc import Awaitable, Callable
 from decimal import Decimal
 from pathlib import Path
 
@@ -69,12 +70,16 @@ class AdaptiveFeed:
         self.candles: list[Candle] = []
         self.retry_ms = 0
 
-    async def refresh(self, client: httpx.AsyncClient, now: int) -> None:
+    async def refresh(
+        self, client: httpx.AsyncClient, now: int, *,
+        fetch: Callable[[httpx.AsyncClient, str, str, int], Awaitable[list[Candle]]] | None = None,
+    ) -> None:
         expected = _expected_close(now, "5m")
         if now < self.retry_ms or self.candles and self.candles[-1].close_time == expected:
             return
         try:
-            bars = await asyncio.wait_for(fetch_candles(client, self.market, "5m", 100), timeout=5)
+            load = fetch or fetch_candles
+            bars = await asyncio.wait_for(load(client, self.market, "5m", 100), timeout=5)
             fast = _confirmed_analysis(bars, "5m", expected)
             if fast is None or len(bars) != 100:
                 return

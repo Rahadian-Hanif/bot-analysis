@@ -35,6 +35,7 @@ from .live_learning_paper import read_live_learning_report
 from .live_pnl_attribution import attribution_report
 from .live_reconciliation_source import load_reconciliation
 from .live_store import LiveSettingsConflict, LiveStore, live_database_path
+from .market_scanner import read_scanner_report
 from .meme_paper import read_meme_paper_report
 from .order_market import MarketRulesError
 from .order_preview import preview_spot_order
@@ -372,6 +373,14 @@ def scalping_ai_report() -> dict:
         return {"report": read_scalping_ai_report()}
     except (OSError, sqlite3.Error, ValueError, ArithmeticError):
         raise HTTPException(503, "Laporan model scalping BTC sementara tidak tersedia.") from None
+
+
+@app.get("/api/research/market-scanner", dependencies=[Depends(require_login)])
+def market_scanner_report() -> dict:
+    try:
+        return {"report": read_scanner_report()}
+    except (OSError, sqlite3.Error, ValueError, ArithmeticError):
+        raise HTTPException(503, "Laporan AI Market Scanner sementara tidak tersedia.") from None
 
 
 @app.get("/api/research/adaptive-paper", dependencies=[Depends(require_login)])

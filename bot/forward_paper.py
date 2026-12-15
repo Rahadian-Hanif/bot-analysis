@@ -211,16 +211,21 @@ def _advance(
     arm: str, observed_ms: int, signal_ms: int | None, signal: str, score: float | None,
     entry_cost: LiveEntryCost | None,
     candidate_rejection: str | None = None,
+    *, other_value: Decimal = _ZERO, other_risk_pnl: Decimal = _ZERO,
 ) -> tuple[_Portfolio, tuple | None, _BuyDecision | None]:
     day = datetime.fromtimestamp(observed_ms / 1000, JAKARTA).date().isoformat()
-    conservative = portfolio.realized + portfolio.btc * market.bid * (1 - FEE_RESERVE) - portfolio.cost
+    conservative = portfolio.realized + portfolio.btc * market.bid * (1 - FEE_RESERVE) - portfolio.cost + other_risk_pnl
     if portfolio.day != day:
         portfolio = replace(portfolio, day=day, daily_reference=conservative, daily_halted=False)
     if conservative <= portfolio.daily_reference - config.max_daily_loss:
         portfolio = replace(portfolio, daily_halted=True)
 
     virtual_market = replace(market, free_base=portfolio.btc, free_quote=portfolio.cash)
-    order, reason = propose_order(_live_state(portfolio, config), signal, virtual_market, _settings(config))
+    state = _live_state(portfolio, config)
+    if other_risk_pnl:
+        # Other coins' residuals affect the common daily limit, never the active lot's stop-loss.
+        state = replace(state, day_start_equity=portfolio.daily_reference - other_risk_pnl)
+    order, reason = propose_order(state, signal, virtual_market, _settings(config))
     decision = None
     if entry_cost is not None:
         if order is None:
@@ -275,7 +280,7 @@ def _advance(
         )
     if signal == "BUY" and (order is None or order.side != "BUY"):
         portfolio = replace(portfolio, skipped_buys=portfolio.skipped_buys + 1)
-    equity = portfolio.cash + portfolio.btc * market.bid * (1 - config.fee_rate)
+    equity = portfolio.cash + portfolio.btc * market.bid * (1 - config.fee_rate) + other_value
     peak = max(portfolio.peak, equity)
     drawdown = max(portfolio.drawdown_pct, (peak - equity) / peak * 100)
     return replace(portfolio, equity=equity, peak=peak, drawdown_pct=drawdown), fill, decision

@@ -399,7 +399,19 @@ tbody tr:hover { background: #142237; }
 .historical-criteria summary { color: #eef4fd; cursor: pointer; }
 .historical-criteria ul { margin: 8px 0 0; padding-left: 20px; color: var(--muted); font-size: 0.8rem; line-height: 1.7; }
 
-#adaptive-paper-status { white-space: normal; }
+#market-scanner-status, #adaptive-paper-status { white-space: normal; }
+.scanner-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.scanner-summary div:first-child { background: #10282e; border-color: #285759; }
+.scanner-summary dd.pnl-value { font-size: clamp(1rem, 1.5vw, 1.24rem); letter-spacing: -0.02em; }
+.scanner-summary dd.subtle { font-size: 0.78rem; }
+.adaptive-heading.scanner-heading { align-items: center; gap: 8px; }
+.scanner-markets { margin-top: 10px; }
+.scanner-markets tbody th { color: #e8f0fc; background: var(--surface); }
+.scanner-markets th:first-child { position: sticky; left: 0; }
+.scanner-markets :is(th, td) { padding-block: 8px; }
+.scanner-markets .subtle { font-size: 0.76rem; margin-top: 2px; }
+.scanner-markets .reason-cell { width: 37%; min-width: 220px; }
+.scanner-markets [data-admitted="true"] { color: var(--accent); }
 .adaptive-comparison { table-layout: fixed; }
 .adaptive-comparison th:first-child { width: 39%; }
 .adaptive-comparison th, .adaptive-comparison td.number {
@@ -542,6 +554,12 @@ tbody tr:hover { background: #142237; }
   }
   .section-links button { min-height: 42px; white-space: nowrap; }
   .evaluation-periods { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+  .scanner-summary div:last-child { grid-column: 1 / -1; display: flex; gap: 4px 10px; flex-wrap: wrap; align-items: baseline; justify-content: space-between; }
+  .scanner-summary div:last-child dd { margin-top: 0; }
+  .scanner-summary div:last-child dd.subtle { width: 100%; }
+  .scanner-markets :is(th, td) { padding-inline: 8px; font-size: 0.78rem; }
+  .scanner-markets th:first-child { padding-left: var(--panel-padding); }
+  .scanner-markets td:last-child { padding-right: var(--panel-padding); }
   #aggressive-paper-report .evaluation-periods { grid-template-columns: minmax(0, 1fr); }
   .adaptive-comparison :is(th, td) { padding-inline: 6px; font-size: 0.79rem; }
   .adaptive-comparison :is(th, td):first-child { padding-left: var(--panel-padding); }

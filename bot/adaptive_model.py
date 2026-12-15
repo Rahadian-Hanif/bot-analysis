@@ -1,4 +1,4 @@
-"""Frozen BTC paper model for the net result of holding a pilot BUY for 15 minutes."""
+"""Frozen per-market model for the net result of holding a paper BUY for 15 minutes."""
 
 from dataclasses import asdict
 from decimal import Decimal
@@ -6,7 +6,7 @@ from math import sqrt
 from statistics import fmean
 
 from .aggressive_paper_filters import _validate_model
-from .breakeven_model import AnalogExample, fit_move_estimator
+from .breakeven_model import AnalogExample, MoveEstimator, fit_move_estimator
 from .forward_paper import ForwardConfig
 from .live_entry_cost import estimate_entry_cost
 from .live_exchange import MarketSnapshot
@@ -75,8 +75,19 @@ def train(bars: list[TrainingBar], cutoff_ms: int) -> dict:
     return {**summary, "status": "ready", "estimator": estimator}
 
 
-def assess(model: dict, candles: list[Candle], config: ForwardConfig, market: MarketSnapshot) -> dict:
-    """Score a fresh pilot candidate. Other candles provide market and exit context only."""
+def load_estimator(model: dict) -> MoveEstimator:
+    estimator = _decode_model(model["estimator"])
+    _validate_model(estimator, model["cutoff_ms"] - SIGNAL_MS)
+    if estimator.neighbors != _NEIGHBORS or len(estimator.normalized_examples) != model["samples"]:
+        raise ValueError("The adaptive model does not match its saved sample counts.")
+    return estimator
+
+
+def assess(
+    model: dict, candles: list[Candle], config: ForwardConfig, market: MarketSnapshot, *,
+    scanner_estimator: MoveEstimator | None = None,
+) -> dict:
+    """Only admit fresh BUYs. The scanner also displays indicative forecasts between signals."""
     history = candles[-_HISTORY:]
     if len(history) != _HISTORY or history[0].open_time % BAR_MS or any(
         bar.open_time != history[0].open_time + index * BAR_MS
@@ -84,7 +95,7 @@ def assess(model: dict, candles: list[Candle], config: ForwardConfig, market: Ma
         or not bar.close.is_finite() or bar.close <= 0
         for index, bar in enumerate(history)
     ):
-        raise ValueError("Adaptive scalping needs consecutive finalized BTC five-minute closes.")
+        raise ValueError("Adaptive scalping needs consecutive finalized five-minute closes.")
     if not 0 < model["cutoff_ms"] <= config.started_ms:
         raise ValueError("The adaptive training cutoff must precede the paper period.")
     closes = [bar.close for bar in history]
@@ -109,17 +120,20 @@ def assess(model: dict, candles: list[Candle], config: ForwardConfig, market: Ma
         "required_rise_bps": float(required), "volatility_ok": volatility_ok,
         "probability": None, "estimated_net_usdt": None, "neighbors": 0, "admitted": False,
     }
-    if history[-1].close_time < config.started_ms or analyze(closes, 9, 21).signal != "BUY":
-        return {**result, "reason": "Menunggu sinyal BUY SMA 9/21 lima menit."}
-    if trend_gap <= 0:
-        return {**result, "reason": "Tren SMA 15 menit belum naik."}
+    signal = analyze(closes, 9, 21).signal
+    result["signal"] = signal
+    result["trend_up"] = trend_gap > 0
+    waiting = None
+    if history[-1].close_time < config.started_ms or signal != "BUY":
+        waiting = "Menunggu sinyal BUY SMA 9/21 lima menit."
+    elif trend_gap <= 0:
+        waiting = "Tren SMA 15 menit belum naik."
+    if waiting and scanner_estimator is None:
+        return {**result, "reason": waiting}
     if model["status"] != "ready":
         return {**result, "reason": "Belum ada 25 pembanding historis."}
 
-    estimator = _decode_model(model["estimator"])
-    _validate_model(estimator, model["cutoff_ms"] - SIGNAL_MS)
-    if estimator.neighbors != _NEIGHBORS or len(estimator.normalized_examples) != model["samples"]:
-        raise ValueError("The adaptive model does not match its saved sample counts.")
+    estimator = scanner_estimator or load_estimator(model)
     nearest = estimator.nearest_examples(features)
     # The hurdle includes the current bid/ask, both fees and symmetric slippage.
     # Net return equals (1 + historical move) / (1 + hurdle) - 1.
@@ -131,6 +145,8 @@ def assess(model: dict, candles: list[Candle], config: ForwardConfig, market: Ma
     )
     if not cost.within_limit:
         reason = "Kenaikan untuk impas melewati batas biaya."
+    elif waiting:
+        reason = waiting
     elif regime != "bullish":
         reason = "Tren satu jam mendatar atau turun."
     elif not volatility_ok:

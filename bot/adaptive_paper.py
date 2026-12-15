@@ -48,19 +48,23 @@ async def _prepare(client: httpx.AsyncClient, directory: Path, store: AdaptiveSt
         client, directory / "adaptive-btc-bars.db", cutoff - 90 * _DAY_MS, cutoff,
     )
     model = await asyncio.to_thread(train, bars, cutoff)
-    frozen = _now_ms()
+    return await asyncio.to_thread(store.freeze, trial_config(_now_ms()), model)
+
+
+def trial_config(frozen: int) -> ForwardConfig:
+    """Use identical risk settings and duration for each new adaptive comparison."""
     start = (frozen // _INTERVAL_MS + 1) * _INTERVAL_MS
-    config = ForwardConfig(
+    return ForwardConfig(
         started_ms=start, ends_ms=start + 10 * _DAY_MS, model_generated_ms=frozen,
         order_limit=Decimal(8), max_daily_loss=Decimal(1), max_position=Decimal(250),
         stop_loss=Decimal("0.03"), fee_rate=Decimal("0.004044"), slippage=Decimal("0.001"),
         max_rise_bps=Decimal(120), model=None, cutoff=0.0,
     )
-    return await asyncio.to_thread(store.freeze, config, model)
 
 
 class AdaptiveFeed:
-    def __init__(self):
+    def __init__(self, market: str = _MARKET):
+        self.market = market
         self.pilot = _SignalFeed()
         self.candles: list[Candle] = []
         self.retry_ms = 0
@@ -70,14 +74,14 @@ class AdaptiveFeed:
         if now < self.retry_ms or self.candles and self.candles[-1].close_time == expected:
             return
         try:
-            bars = await asyncio.wait_for(fetch_candles(client, _MARKET, "5m", 100), timeout=5)
+            bars = await asyncio.wait_for(fetch_candles(client, self.market, "5m", 100), timeout=5)
             fast = _confirmed_analysis(bars, "5m", expected)
             if fast is None or len(bars) != 100:
                 return
             width = INTERVAL_MS["5m"]
             if any(bar.open_time != expected + 1 - (100 - i) * width or
                    bar.close_time != bar.open_time + width - 1 for i, bar in enumerate(bars)):
-                raise MarketDataError("Incomplete five-minute BTC history.")
+                raise MarketDataError("Incomplete five-minute history.")
             # Use the last close in each fully completed quarter-hour. A forming
             # 15m candle must not influence either strategy's 5m signal.
             quarter = INTERVAL_MS["15m"]
@@ -97,7 +101,7 @@ class AdaptiveFeed:
                 if retry:
                     self.retry_ms = now + retry * 1000
             # Stop-loss and timed exits still get a quote when history is missing.
-            logger.warning("Adaptive candle feed delayed (%s)", type(error).__name__)
+            logger.warning("Adaptive %s candle feed delayed (%s)", self.market, type(error).__name__)
 
 
 async def _observe_once(

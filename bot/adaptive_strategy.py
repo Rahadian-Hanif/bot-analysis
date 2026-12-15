@@ -127,6 +127,7 @@ def _buy_block(
 def advance(
     state: Arm, name: str, config: ForwardConfig, market: MarketSnapshot, observed: int,
     signal_ms: int | None, signal: str, trend_block: str | None, assessment: dict | None,
+    *, other_value: Decimal = Decimal(0), other_risk_pnl: Decimal = Decimal(0),
 ) -> dict | None:
     """Apply one quote. Automatic loss protection runs even without a new candle."""
     previous = state.portfolio
@@ -160,6 +161,7 @@ def advance(
         action = "BUY"
     portfolio, fill, decision = _advance(
         previous, config, market, "baseline", observed, signal_ms, action, None, entry,
+        other_value=other_value, other_risk_pnl=other_risk_pnl,
     )
     if block:
         portfolio = replace(portfolio, skipped_buys=portfolio.skipped_buys + 1)

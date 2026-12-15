@@ -6,9 +6,10 @@
   <meta name="color-scheme" content="dark">
   <title>Dashboard · Bot Analisis Tokocrypto</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/dashboard.css?v=12">
+  <link rel="stylesheet" href="/static/dashboard.css?v=13">
   <script src="/static/dashboard.js?v=4" defer></script>
   <script src="/static/evaluation.js?v=4" defer></script>
+  <script src="/static/market_scanner.js?v=1" defer></script>
   <script src="/static/adaptive_paper.js?v=1" defer></script>
   <script src="/static/aggressive_paper.js?v=2" defer></script>
   <script src="/static/historical_backtest.js?v=1" defer></script>
@@ -184,6 +185,7 @@
         </div>
       </header>
       <nav class="section-links" aria-label="Bagian evaluasi strategi">
+        <button type="button" data-dashboard-jump="market-scanner">AI Market Scanner</button>
         <button type="button" data-dashboard-jump="adaptive-paper">AI Adaptive Scalping</button>
         <button type="button" data-dashboard-jump="aggressive-paper">Varian agresif</button>
         <button type="button" data-dashboard-jump="scalping-ai">Pilot dan AI</button>
@@ -192,6 +194,72 @@
         <button type="button" data-dashboard-jump="meme-paper">DOGE dan PEPE</button>
         <button type="button" data-dashboard-jump="evaluation-data">Kesiapan data</button>
       </nav>
+      <section id="market-scanner" class="panel history-panel historical-backtest featured-panel" aria-labelledby="market-scanner-title" aria-busy="false">
+        <div class="panel-heading">
+          <div>
+            <h2 id="market-scanner-title">AI Market Scanner · Paper</h2>
+            <p class="subtle" id="market-scanner-period"></p>
+          </div>
+          <button id="market-scanner-refresh" class="button" type="button" aria-label="Segarkan AI Market Scanner">Segarkan</button>
+        </div>
+        <p id="market-scanner-status" class="health signal-context" role="status">Menunggu laporan…</p>
+        <div id="market-scanner-report" hidden>
+          <dl class="evaluation-periods scanner-summary">
+            <div>
+              <dt>Scanner · 8 koin</dt>
+              <dd class="pnl-value" id="market-scanner-net"></dd>
+              <dd class="subtle" id="market-scanner-orders"></dd>
+            </div>
+            <div>
+              <dt>AI Adaptive BTC</dt>
+              <dd class="pnl-value" id="market-scanner-btc-net"></dd>
+              <dd class="subtle" id="market-scanner-btc-orders"></dd>
+            </div>
+            <div>
+              <dt>Selisih bersih</dt>
+              <dd class="pnl-value" id="market-scanner-delta"></dd>
+              <dd class="subtle">Scanner dikurangi AI Adaptive BTC</dd>
+            </div>
+          </dl>
+          <p class="subtle signal-context" id="market-scanner-risk"></p>
+          <details class="adaptive-details">
+            <summary>Biaya, posisi, dan risiko <span class="subtle" id="market-scanner-fee"></span></summary>
+            <div class="table-scroll historical-table" tabindex="0" role="region" aria-label="Kinerja scanner dan AI Adaptive Scalping BTC pada periode yang sama">
+              <table class="adaptive-comparison">
+                <thead><tr><th scope="col">Hasil paper</th><th scope="col" class="number">AI Adaptive BTC</th><th scope="col" class="number">Scanner</th></tr></thead>
+                <tbody id="market-scanner-comparison"></tbody>
+              </table>
+            </div>
+            <p class="signal-context subtle" id="market-scanner-equity"></p>
+          </details>
+          <div class="adaptive-heading scanner-heading">
+            <h3 id="market-scanner-markets-title">Pasar USDT</h3>
+            <div class="segmented" id="market-scanner-views" role="group" aria-label="Tampilan pasar">
+              <button type="button" data-view="signals" aria-pressed="true">Sinyal</button>
+              <button type="button" data-view="book" aria-pressed="false">Bid/ask</button>
+              <button type="button" data-view="outcomes" aria-pressed="false">Hasil</button>
+            </div>
+          </div>
+          <p id="market-scanner-note" class="subtle"></p>
+          <div id="market-scanner-markets" class="table-scroll historical-table scanner-markets" role="region" tabindex="0" aria-labelledby="market-scanner-markets-title">
+            <table>
+              <thead><tr id="market-scanner-columns"></tr></thead>
+              <tbody id="market-scanner-rows"></tbody>
+            </table>
+          </div>
+          <details class="adaptive-details">
+            <summary>Keputusan terakhir <span class="subtle" id="market-scanner-latest"></span></summary>
+            <div id="market-scanner-history" class="table-scroll historical-table" role="region" tabindex="0" aria-label="Riwayat keputusan scanner dan AI Adaptive BTC" hidden>
+              <table>
+                <thead><tr><th scope="col">Waktu (WIB)</th><th scope="col">Strategi</th><th scope="col">Pasar</th><th scope="col">Aksi</th><th scope="col">Alasan</th><th scope="col" class="number">Peluang untung</th><th scope="col" class="number">Estimasi (USDT)</th><th scope="col" class="number">Realisasi (USDT)</th></tr></thead>
+                <tbody id="market-scanner-decisions"></tbody>
+              </table>
+            </div>
+            <p class="subtle signal-context">Scanner menyaring sinyal SMA 9/21 pada candle 5 menit dengan tren 15 menit. Urutan kandidat mempertimbangkan estimasi laba bersih, peluang untung, likuiditas, dan spread.</p>
+          </details>
+        </div>
+      </section>
+
       <section id="adaptive-paper" class="panel history-panel historical-backtest featured-panel" aria-labelledby="adaptive-paper-title" aria-busy="false">
         <div class="panel-heading">
           <div>

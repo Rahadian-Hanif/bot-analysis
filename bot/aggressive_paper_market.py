@@ -15,6 +15,10 @@ from .live_exchange import (
 
 
 MARKETS = ("BTC/USDT", "DOGE/USDT", "PEPE/USDT")
+SCANNER_MARKETS = (
+    "BTC/USDT", "ETH/USDT", "SOL/USDT", "DOGE/USDT",
+    "PEPE/USDT", "SHIB/USDT", "XRP/USDT", "BNB/USDT",
+)
 _PUBLIC = "https://www.tokocrypto.site/api/v3"
 _RULES_TTL_MS = 3_600_000
 _MAX_BOOK_AGE_MS = 10_000
@@ -94,7 +98,7 @@ class PaperMarkets:
     rules: dict[str, tuple[int, MarketSnapshot]] = field(default_factory=dict)
 
     async def quote(self, client: httpx.AsyncClient, market: str) -> MarketSnapshot:
-        if market not in MARKETS:
+        if market not in SCANNER_MARKETS:
             raise ValueError("Unsupported paper market")
         symbol = market.replace("/", "")
         book_request = _get_response(

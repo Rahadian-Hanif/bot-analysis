@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title>Dashboard · Bot Analisis Tokocrypto</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/dashboard.css?v=15">
+  <link rel="stylesheet" href="/static/dashboard.css?v=16">
   <script src="/static/dashboard.js?v=4" defer></script>
   <script src="/static/evaluation.js?v=4" defer></script>
   <script src="/static/market_scanner.js?v=3" defer></script>
@@ -33,6 +33,7 @@
   <script src="/static/live_journal.js?v=1" defer></script>
   <script src="/static/live_pnl_attribution.js?v=1" defer></script>
   <script src="/static/live_sell_audit.js?v=1" defer></script>
+  <script src="/static/live_shadow.js?v=1" defer></script>
   <script src="/static/live_report.js?v=3" defer></script>
 </head>
 <body class="dashboard-page">
@@ -1035,6 +1036,7 @@
         <button type="button" data-dashboard-jump="live-journal">Jurnal posisi</button>
         <button type="button" data-dashboard-jump="live-pnl-attribution">Analisis P&amp;L</button>
         <button type="button" data-dashboard-jump="live-sell-audit">Audit SELL</button>
+        <button type="button" data-dashboard-jump="live-shadow">SELL Shadow &amp; Risiko AI</button>
         <button type="button" data-dashboard-jump="live-report-execution">Eksekusi</button>
       </nav>
 
@@ -1171,6 +1173,56 @@
               <tbody id="live-sell-audit-positions"></tbody>
             </table>
           </div>
+        </div>
+      </section>
+
+      <section id="live-shadow" class="panel history-panel live-report" aria-labelledby="live-shadow-title" aria-busy="false">
+        <div class="panel-heading">
+          <div>
+            <h2 id="live-shadow-title">Pengamatan pilot BTC/USDT</h2>
+            <p class="subtle">Simulasi dan skor AI hanya untuk pemantauan. Keduanya tidak mengirim order atau mengubah aturan live.</p>
+          </div>
+          <button class="button" id="live-shadow-refresh" type="button" aria-label="Segarkan SELL Shadow dan risiko AI">Segarkan</button>
+        </div>
+        <p id="live-shadow-message" class="subtle live-report-note" role="status">Menunggu laporan…</p>
+        <div id="live-shadow-report" hidden>
+          <p id="live-shadow-period" class="subtle live-report-note"></p>
+          <section aria-labelledby="live-shadow-sell-title">
+            <div class="panel-heading">
+              <h3 id="live-shadow-sell-title">Live SELL Shadow</h3>
+              <span id="live-shadow-coverage" class="subtle"></span>
+            </div>
+            <dl class="evaluation-periods" aria-label="Total bersih posisi tertutup dengan jumlah BTC yang sama">
+              <div><dt>SELL aktual</dt><dd id="live-shadow-actual" class="pnl-value">—</dd></div>
+              <div><dt>SELL simulasi</dt><dd id="live-shadow-simulated" class="pnl-value">—</dd></div>
+              <div><dt>Simulasi − aktual</dt><dd id="live-shadow-delta" class="pnl-value">—</dd></div>
+              <div><dt>Lebih baik · Sama · Lebih buruk</dt><dd id="live-shadow-outcomes">—</dd></div>
+            </dl>
+            <p id="live-shadow-rule" class="subtle live-report-note"></p>
+            <p id="live-shadow-sell-empty" class="live-report-note">Menunggu posisi pilot pertama.</p>
+            <div id="live-shadow-sell-table" class="table-scroll" tabindex="0" role="region" aria-label="Hasil per posisi pilot dalam USDT" hidden>
+              <table>
+                <thead><tr><th scope="col">Posisi (WIB)</th><th scope="col">Target simulasi (WIB)</th><th scope="col" class="number">Aktual</th><th scope="col" class="number">Simulasi</th><th scope="col" class="number">Selisih</th><th scope="col" class="number">Dengan slippage</th></tr></thead>
+                <tbody id="live-shadow-positions"></tbody>
+              </table>
+            </div>
+          </section>
+          <section aria-labelledby="live-shadow-risk-title">
+            <div class="panel-heading">
+              <h3 id="live-shadow-risk-title">Live AI Risk Scoring</h3>
+              <span id="live-shadow-scored" class="subtle"></span>
+            </div>
+            <p id="live-shadow-model" class="live-report-note"></p>
+            <progress id="live-shadow-progress" aria-label="Jumlah posisi untuk melatih model" hidden></progress>
+            <p id="live-shadow-training" class="subtle live-report-note"></p>
+            <p id="live-shadow-risk-empty" class="live-report-note">Menunggu sinyal pilot pertama.</p>
+            <div id="live-shadow-risk-table" class="table-scroll" tabindex="0" role="region" aria-label="Skor risiko dan hasil aktual per sinyal pilot" hidden>
+              <table>
+                <thead><tr><th scope="col">Sinyal (WIB)</th><th scope="col">Keputusan live</th><th scope="col">Skor AI</th><th scope="col" class="number">Rugi · Untung</th><th scope="col" class="number">Estimasi bersih</th><th scope="col" class="number">Aktual bersih</th></tr></thead>
+                <tbody id="live-shadow-signals"></tbody>
+              </table>
+            </div>
+          </section>
         </div>
       </section>
 

@@ -384,6 +384,21 @@ tbody tr:hover { background: #142237; }
 .live-report .table-scroll:focus-visible { outline-offset: -2px; }
 .live-report-note { margin-top: 10px; line-height: 1.5; }
 .live-report-note[data-state="error"] { color: var(--sell); }
+#live-shadow-message[data-state="warning"] { color: var(--fast); }
+#live-shadow-report > section { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
+#live-shadow-report h3 { margin: 0; font-size: 1rem; }
+#live-shadow-report .panel-heading { gap: 4px 12px; }
+#live-shadow-report .panel-heading .subtle { margin-top: 0; font-variant-numeric: tabular-nums; }
+#live-shadow-report .live-report-note:not(.subtle) { font-size: 0.86rem; }
+#live-shadow-report .evaluation-periods { grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); }
+#live-shadow-report .evaluation-periods div { display: flex; flex-direction: column; justify-content: space-between; }
+#live-shadow-report .evaluation-periods dd { font-weight: 650; }
+#live-shadow-progress { display: block; width: 100%; margin-top: 8px; height: 6px; accent-color: var(--accent); }
+#live-shadow-sell-table { margin-bottom: 0; }
+#live-shadow-report .table-scroll { max-height: 310px; }
+#live-shadow-report thead { position: sticky; top: 0; }
+#live-shadow-report td { vertical-align: top; }
+#live-shadow-report td:not(.number, :first-child) { min-width: 150px; overflow-wrap: anywhere; }
 .signal-quality .panel-heading, .signal-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .signal-context { margin-block: 10px; line-height: 1.5; }
 .signal-context[data-state="error"] { color: var(--sell); }

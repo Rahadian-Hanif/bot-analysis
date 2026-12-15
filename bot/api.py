@@ -34,6 +34,7 @@ from .live_journal import JournalFill, position_journal
 from .live_learning_paper import read_live_learning_report
 from .live_pnl_attribution import attribution_report
 from .live_reconciliation_source import load_reconciliation
+from .live_shadow import read_shadow_report
 from .live_store import LiveSettingsConflict, LiveStore, live_database_path
 from .market_scanner import read_scanner_report
 from .meme_paper import read_meme_paper_report
@@ -534,6 +535,14 @@ def live_sell_timing() -> dict | None:
         return read_sell_timing_report()
     except (OSError, sqlite3.Error, ValueError, ArithmeticError):
         raise HTTPException(503, "Audit waktu jual BTC sementara tidak tersedia.") from None
+
+
+@app.get("/api/trading/live/shadow", dependencies=[Depends(require_login)])
+def live_shadow() -> dict:
+    try:
+        return {"report": read_shadow_report()}
+    except (OSError, sqlite3.Error, ValueError, ArithmeticError):
+        raise HTTPException(503, "Pengamatan SELL dan risiko BTC sementara tidak tersedia.") from None
 
 
 @app.get("/api/trading/live/decisions", dependencies=[Depends(require_login)])

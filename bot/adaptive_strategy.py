@@ -71,14 +71,14 @@ def liquidation_net(portfolio: _Portfolio, market: MarketSnapshot, fee_rate: Dec
 
 def _exit_reason(
     state: Arm, adaptive: bool, market: MarketSnapshot, config: ForwardConfig,
-    now: int, signal: str, assessment: dict | None,
+    now: int, signal: str, assessment: dict | None, max_hold_minutes: int,
 ) -> str | None:
     if state.opened_ms is None:
         return None
     if state.pending_exit:
         return state.pending_exit
-    if now - state.opened_ms >= HOLD_MS:
-        return "Batas pegang 15 menit."
+    if now - state.opened_ms >= max_hold_minutes * 60_000:
+        return f"Batas pegang {max_hold_minutes} menit."
     if signal == "SELL":
         return "Sinyal SELL SMA 9/21."
     if state.comparison_ms is not None:
@@ -106,7 +106,7 @@ def _exit_reason(
 
 def _buy_block(
     state: Arm, adaptive: bool, config: ForwardConfig, now: int, trend_block: str | None,
-    assessment: dict | None,
+    assessment: dict | None, max_hold_minutes: int,
 ) -> str | None:
     if trend_block:
         return _BLOCKS[trend_block]
@@ -114,7 +114,7 @@ def _buy_block(
         return "Posisi masih terbuka."
     if state.daily_buys >= SCALPING_PILOT_MAX_DAILY_BUYS:
         return "Batas BUY harian tercapai."
-    if now >= config.ends_ms - HOLD_MS - QUOTE_INTERVAL_SECONDS * 1000:
+    if now >= config.ends_ms - max_hold_minutes * 60_000 - QUOTE_INTERVAL_SECONDS * 1000:
         return "Sisa periode kurang dari satu jendela posisi."
     if adaptive:
         if not assessment or assessment["signal_ms"] != state.last_signal_ms:
@@ -128,6 +128,7 @@ def advance(
     state: Arm, name: str, config: ForwardConfig, market: MarketSnapshot, observed: int,
     signal_ms: int | None, signal: str, trend_block: str | None, assessment: dict | None,
     *, other_value: Decimal = Decimal(0), other_risk_pnl: Decimal = Decimal(0),
+    max_hold_minutes: int = MAX_HOLD_MINUTES, entry_rejection: str | None = None,
 ) -> dict | None:
     """Apply one quote. Automatic loss protection runs even without a new candle."""
     previous = state.portfolio
@@ -143,17 +144,21 @@ def advance(
     else:
         state.last_signal_ms = signal_ms
     adaptive = name == "adaptive"
-    exit_reason = _exit_reason(state, adaptive, market, config, observed, signal, assessment)
+    exit_reason = _exit_reason(state, adaptive, market, config, observed, signal, assessment, max_hold_minutes)
     buy_signal = signal == "BUY" or trend_block is not None
     entry = block = None
+    filtered = False
     if buy_signal:
         state.buy_signals += 1
-        block = _buy_block(state, adaptive, config, observed, trend_block, assessment)
+        block = _buy_block(state, adaptive, config, observed, trend_block, assessment, max_hold_minutes)
         if not block and not exit_reason:
             entry = estimate_entry_cost(
                 bid=market.bid, ask=market.ask, fee_rate=config.fee_rate, slippage=config.slippage,
                 max_rise_bps=config.max_rise_bps,
             )
+            # The common cost cap takes precedence over an optional AI rejection.
+            if entry_rejection and entry.within_limit:
+                block, entry, filtered = entry_rejection, None, True
     action = "HOLD"
     if exit_reason:
         action = "SELL"
@@ -195,6 +200,8 @@ def advance(
             return dict(event, action="WAIT", reason=exit_reason + " Menunggu bid dan volume yang cukup.")
         if buy_signal:
             reason = block or _BLOCKS.get(decision.code if decision else "", "Syarat BUY belum terpenuhi.")
+            if filtered:
+                event["block"] = "ai"
             return dict(event, action="SKIP", reason=reason)
         return None
 

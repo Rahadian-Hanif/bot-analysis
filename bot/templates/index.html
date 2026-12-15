@@ -6,10 +6,11 @@
   <meta name="color-scheme" content="dark">
   <title>Dashboard · Bot Analisis Tokocrypto</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/dashboard.css?v=16">
+  <link rel="stylesheet" href="/static/dashboard.css?v=17">
   <script src="/static/dashboard.js?v=4" defer></script>
   <script src="/static/evaluation.js?v=4" defer></script>
   <script src="/static/market_scanner.js?v=3" defer></script>
+  <script src="/static/hold_trial.js?v=1" defer></script>
   <script src="/static/adaptive_paper.js?v=1" defer></script>
   <script src="/static/aggressive_paper.js?v=2" defer></script>
   <script src="/static/historical_backtest.js?v=1" defer></script>
@@ -187,6 +188,7 @@
       </header>
       <nav class="section-links" aria-label="Bagian evaluasi strategi">
         <button type="button" data-dashboard-jump="market-scanner">AI Market Scanner</button>
+        <button type="button" data-dashboard-jump="hold-trial">Durasi &amp; volatilitas BTC</button>
         <button type="button" data-dashboard-jump="adaptive-paper">AI Adaptive Scalping</button>
         <button type="button" data-dashboard-jump="aggressive-paper">Varian agresif</button>
         <button type="button" data-dashboard-jump="scalping-ai">Pilot dan AI</button>
@@ -276,6 +278,75 @@
               <p id="market-scanner-policy" class="subtle signal-context"></p>
             </details>
           </div>
+        </div>
+      </section>
+
+      <section id="hold-trial" class="panel history-panel historical-backtest featured-panel" aria-labelledby="hold-trial-title" aria-busy="false">
+        <div class="panel-heading">
+          <div>
+            <h2 id="hold-trial-title">Durasi, tren dan AI volatilitas BTC/USDT · Paper</h2>
+            <p class="subtle" id="hold-trial-period"></p>
+          </div>
+          <button id="hold-trial-refresh" class="button" type="button" aria-label="Segarkan uji durasi dan volatilitas BTC">Segarkan</button>
+        </div>
+        <p id="hold-trial-status" class="health signal-context" role="status">Menunggu laporan…</p>
+        <div id="hold-trial-report" hidden>
+          <p class="subtle" id="hold-trial-risk"></p>
+          <div class="adaptive-heading">
+            <h3 id="hold-trial-results">Perbandingan 16 strategi</h3>
+            <label class="filter">Tampilkan
+              <select id="hold-trial-metric" aria-controls="hold-trial-rows">
+                <option value="net">Neto dan selisih (USDT)</option>
+                <option value="realized">Realisasi dan biaya (USDT)</option>
+                <option value="mean">Neto per posisi (USDT)</option>
+                <option value="risk">Drawdown maksimum</option>
+                <option value="orders">BUY dan posisi selesai</option>
+                <option value="blocks">Alasan BUY dilewati</option>
+              </select>
+            </label>
+          </div>
+          <p class="subtle signal-context" id="hold-trial-reference">Acuan scalping memakai tren 15 menit standar, tanpa AI dan batas pegang 15 menit. <span class="hold-scroll-tip">Geser tabel ke kiri untuk melihat kedua kolom AI.</span></p>
+          <div class="table-scroll historical-table scanner-markets" tabindex="0" role="region" aria-labelledby="hold-trial-results">
+            <table aria-describedby="hold-trial-reference hold-trial-note">
+              <thead><tr>
+                <th scope="col">Maks. pegang</th>
+                <th scope="col" class="number">Standar</th>
+                <th scope="col" class="number">Dinamis</th>
+                <th scope="col" class="number">Standar + AI</th>
+                <th scope="col" class="number">Dinamis + AI</th>
+              </tr></thead>
+              <tbody id="hold-trial-rows"></tbody>
+            </table>
+          </div>
+          <p id="hold-trial-note" class="subtle signal-context"></p>
+          <p id="hold-trial-signals" class="signal-context"></p>
+          <details id="hold-trial-history" class="adaptive-details" hidden>
+            <summary>Keputusan per sinyal BUY <span class="subtle" id="hold-trial-latest"></span></summary>
+            <div class="adaptive-heading">
+              <label class="filter">Sinyal (WIB) <select id="hold-trial-picker"></select></label>
+              <span class="subtle" id="hold-trial-gap"></span>
+            </div>
+            <p class="signal-context" id="hold-trial-action"></p>
+            <p class="subtle" id="hold-trial-counts"></p>
+            <div class="table-scroll historical-table" tabindex="0" role="region" aria-label="Penilaian AI per durasi, sebelum filter tren dan risiko">
+              <table>
+                <thead><tr>
+                  <th scope="col">Maks. pegang</th>
+                  <th scope="col" class="number">Volatilitas</th>
+                  <th scope="col" class="number">Peluang untung</th>
+                  <th scope="col" class="number">Estimasi neto (USDT)</th>
+                  <th scope="col">Penilaian AI</th>
+                </tr></thead>
+                <tbody id="hold-trial-scores"></tbody>
+              </table>
+            </div>
+          </details>
+          <details class="adaptive-details">
+            <summary>Aturan uji dan data latih <span class="subtle" id="hold-trial-model"></span></summary>
+            <p class="subtle signal-context">Semua strategi memakai persilangan SMA 9/21 pada candle 5 menit. Simulasi membeli di ask dan menjual di bid saat volume cukup. Spread sudah tercermin pada harga tersebut. Slippage hanya dipakai untuk menilai kelayakan BUY. Sinyal SELL, stop-loss atau batas rugi harian dapat memicu penjualan lebih awal. Dua jam terakhir disediakan untuk menutup posisi.</p>
+            <p class="subtle signal-context">Tren standar mensyaratkan SMA 9 di atas SMA 21 pada candle 15 menit terakhir. Tren dinamis juga menerima pemulihan jika selisih membaik dua candle berturut-turut, SMA 9 naik dan harga penutupan di atas SMA 9.</p>
+            <p class="subtle signal-context" id="hold-trial-training"></p>
+          </details>
         </div>
       </section>
 

@@ -28,6 +28,7 @@ from .config import Settings, database_path, is_recent
 from .evaluate import dashboard_evaluation
 from .execution_stress_report import read_stress_report
 from .forward_paper import ForwardStore
+from .hold_trial import read_hold_report
 from .live_evaluation import live_evaluation
 from .live_execution import execution_report
 from .live_journal import JournalFill, position_journal
@@ -382,6 +383,14 @@ def market_scanner_report() -> dict:
         return {"report": read_scanner_report()}
     except (OSError, sqlite3.Error, ValueError, ArithmeticError):
         raise HTTPException(503, "Laporan AI Market Scanner sementara tidak tersedia.") from None
+
+
+@app.get("/api/research/hold-trial", dependencies=[Depends(require_login)])
+def hold_trial_report() -> dict:
+    try:
+        return {"report": read_hold_report()}
+    except (OSError, sqlite3.Error, ValueError, ArithmeticError):
+        raise HTTPException(503, "Laporan durasi dan filter BTC sementara tidak tersedia.") from None
 
 
 @app.get("/api/research/adaptive-paper", dependencies=[Depends(require_login)])

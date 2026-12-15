@@ -414,7 +414,23 @@ tbody tr:hover { background: #142237; }
 .historical-criteria summary { color: #eef4fd; cursor: pointer; }
 .historical-criteria ul { margin: 8px 0 0; padding-left: 20px; color: var(--muted); font-size: 0.8rem; line-height: 1.7; }
 
-#market-scanner-status, #adaptive-paper-status { white-space: normal; }
+#market-scanner-status, #adaptive-paper-status, #hold-trial-status { white-space: normal; }
+#hold-trial .adaptive-heading { align-items: center; gap: 8px; }
+#hold-trial .filter { flex-wrap: wrap; justify-content: start; max-width: 100%; }
+#hold-trial select { max-width: 100%; }
+#hold-trial .scanner-markets table { min-width: 610px; table-layout: fixed; }
+#hold-trial .scanner-markets th:first-child { width: 105px; white-space: normal; }
+#hold-trial-rows td { vertical-align: middle; }
+#hold-trial-rows .hold-control { background: #102c31; box-shadow: inset 0 0 0 1px #286056; }
+#hold-trial-rows .hold-control .subtle { color: var(--accent); }
+#hold-trial-rows .hold-open { color: var(--fast); }
+#hold-trial-signals, #hold-trial-action { font-size: 0.86rem; }
+#hold-trial-scores [data-admitted="true"] { color: var(--accent); }
+.hold-scroll-tip { display: none; }
+@media (max-width: 680px) {
+  .hold-scroll-tip { display: block; color: var(--accent); }
+  #hold-trial .scanner-markets th:first-child { position: sticky; left: 0; z-index: 1; background: #142237; }
+}
 #market-scanner-trials { width: fit-content; max-width: 100%; margin-top: 12px; }
 #market-scanner-trials button { min-height: 36px; font-weight: 600; }
 #market-scanner-trials button[aria-pressed="true"] { color: var(--accent); background: #153538; }

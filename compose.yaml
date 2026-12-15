@@ -221,6 +221,15 @@ services:
       - research-data:/app/research
     command: ["python", "-m", "bot.adaptive_paper"]
 
+  hold-trial:
+    <<: *python-service
+    profiles: [research]
+    environment:
+      RESEARCH_DIR: /app/research
+    volumes:
+      - research-data:/app/research
+    command: ["python", "-m", "bot.hold_trial"]
+
   aggressive-paper:
     <<: *python-service
     profiles: [research]

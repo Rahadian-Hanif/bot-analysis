@@ -6,9 +6,10 @@
   <meta name="color-scheme" content="dark">
   <title>Dashboard · Bot Analisis Tokocrypto</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/dashboard.css?v=11">
+  <link rel="stylesheet" href="/static/dashboard.css?v=12">
   <script src="/static/dashboard.js?v=4" defer></script>
   <script src="/static/evaluation.js?v=4" defer></script>
+  <script src="/static/adaptive_paper.js?v=1" defer></script>
   <script src="/static/aggressive_paper.js?v=2" defer></script>
   <script src="/static/historical_backtest.js?v=1" defer></script>
   <script src="/static/training.js?v=1" defer></script>
@@ -183,6 +184,7 @@
         </div>
       </header>
       <nav class="section-links" aria-label="Bagian evaluasi strategi">
+        <button type="button" data-dashboard-jump="adaptive-paper">AI Adaptive Scalping</button>
         <button type="button" data-dashboard-jump="aggressive-paper">Varian agresif</button>
         <button type="button" data-dashboard-jump="scalping-ai">Pilot dan AI</button>
         <button type="button" data-dashboard-jump="scalping-paper">Scalping BTC</button>
@@ -190,6 +192,70 @@
         <button type="button" data-dashboard-jump="meme-paper">DOGE dan PEPE</button>
         <button type="button" data-dashboard-jump="evaluation-data">Kesiapan data</button>
       </nav>
+      <section id="adaptive-paper" class="panel history-panel historical-backtest featured-panel" aria-labelledby="adaptive-paper-title" aria-busy="false">
+        <div class="panel-heading">
+          <div>
+            <h2 id="adaptive-paper-title">AI Adaptive Scalping BTC/USDT · Paper</h2>
+            <p class="subtle" id="adaptive-paper-period"></p>
+          </div>
+          <button id="adaptive-paper-refresh" class="button" type="button" aria-label="Segarkan uji paper AI Adaptive Scalping">Segarkan</button>
+        </div>
+        <p id="adaptive-paper-status" class="health signal-context" role="status">Menunggu laporan…</p>
+        <div id="adaptive-paper-report" hidden>
+          <p id="adaptive-paper-risk" class="subtle"></p>
+          <div class="table-scroll historical-table" tabindex="0" role="region" aria-label="Perbandingan dua strategi scalping paper">
+            <table class="adaptive-comparison">
+              <thead><tr><th scope="col">Hasil paper</th><th scope="col" class="number">Aturan pilot</th><th scope="col" class="number">AI adaptif</th></tr></thead>
+              <tbody id="adaptive-paper-rows"></tbody>
+            </table>
+          </div>
+          <p class="signal-context adaptive-delta" id="adaptive-paper-delta" hidden>Selisih AI terhadap pilot <strong class="pnl-value" id="adaptive-paper-difference"></strong></p>
+          <p class="subtle signal-context">Kedua strategi memakai bid/ask yang sama. Neto mencakup biaya dan sisa BTC pada harga bid. Drawdown dihitung dari puncak ekuitas simulasi dengan saldo awal <span id="adaptive-paper-capital"></span> USDT.</p>
+          <div class="adaptive-heading">
+            <h3>Prediksi setelah biaya · 15 menit</h3>
+            <span id="adaptive-paper-candle" class="subtle"></span>
+          </div>
+          <p id="adaptive-paper-model" class="subtle"></p>
+          <p class="subtle">AI memakai 25 periode serupa saat tren 15 menit naik dan estimasi slippage 0,1% per sisi. Filter lolos jika 2× volatilitas 15 menit mencapai kenaikan untuk impas.</p>
+          <div id="adaptive-paper-assessment" hidden>
+            <dl class="evaluation-periods">
+              <div><dt>Kondisi pasar</dt><dd id="adaptive-paper-regime"></dd><dd id="adaptive-paper-momentum" class="subtle"></dd></div>
+              <div><dt>Volatilitas 15 menit</dt><dd id="adaptive-paper-volatility"></dd><dd id="adaptive-paper-filter" class="subtle"></dd></div>
+              <div><dt>Peluang untung</dt><dd id="adaptive-paper-probability"></dd><dd id="adaptive-paper-neighbors" class="subtle"></dd></div>
+              <div><dt>Estimasi bersih</dt><dd id="adaptive-paper-expected" class="pnl-value"></dd><dd id="adaptive-paper-required" class="subtle"></dd></div>
+            </dl>
+            <p id="adaptive-paper-reason" class="evaluation-summary"></p>
+          </div>
+          <details class="adaptive-details">
+            <summary>Keputusan terakhir <span class="subtle" id="adaptive-paper-latest"></span></summary>
+            <div id="adaptive-paper-history" class="table-scroll historical-table" tabindex="0" role="region" aria-label="Keputusan per strategi paper" hidden>
+              <table>
+                <thead><tr><th scope="col">Waktu (WIB)</th><th scope="col">Strategi</th><th scope="col">Aksi</th><th scope="col">Alasan</th><th scope="col" class="number">Peluang untung</th><th scope="col" class="number">Estimasi (USDT)</th><th scope="col" class="number">Realisasi (USDT)</th></tr></thead>
+                <tbody id="adaptive-paper-decisions"></tbody>
+              </table>
+            </div>
+            <p class="signal-context subtle">Aturan pilot memakai SMA 9/21 di 5 menit dan tren 15 menit. AI juga menyaring BUY serta memantau momentum dan penurunan laba dari puncak untuk SELL lebih awal. Batas pegang 15 menit jika bid mencukupi.</p>
+          </details>
+          <details id="adaptive-paper-replay" class="adaptive-details">
+            <summary>Replay posisi <span class="subtle" id="adaptive-paper-count"></span></summary>
+            <div id="adaptive-paper-picker" hidden>
+              <label for="adaptive-paper-trade" class="subtle">Pilih posisi berdasarkan waktu BUY (WIB)</label>
+              <select id="adaptive-paper-trade" class="button"></select>
+              <p id="adaptive-paper-trade-summary" class="subtle signal-context"></p>
+              <p id="adaptive-paper-exit-comparison" class="evaluation-summary" hidden></p>
+              <p id="adaptive-paper-replay-status" class="subtle signal-context" role="status" hidden></p>
+              <div id="adaptive-paper-quotes" class="table-scroll historical-table" tabindex="0" role="region" aria-label="Bid, ask, dan estimasi hasil SELL per kutipan" hidden>
+                <table>
+                  <thead><tr><th scope="col">Waktu (WIB)</th><th scope="col" class="number">Bid (USDT)</th><th scope="col" class="number">Volume bid (BTC)</th><th scope="col" class="number">Ask (USDT)</th><th scope="col" class="number">Volume ask (BTC)</th><th scope="col" class="number">Bersih jika SELL (USDT)</th></tr></thead>
+                  <tbody id="adaptive-paper-quote-rows"></tbody>
+                </table>
+              </div>
+            </div>
+            <p class="subtle signal-context">Estimasi SELL memakai bid dan volume tersedia setelah biaya.</p>
+          </details>
+        </div>
+      </section>
+
       <section id="aggressive-paper" class="panel history-panel historical-backtest featured-panel" aria-labelledby="aggressive-paper-title" aria-busy="false">
         <div class="panel-heading">
           <h2 id="aggressive-paper-title">Perbandingan varian agresif di paper</h2>

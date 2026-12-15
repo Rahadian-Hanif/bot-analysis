@@ -19,6 +19,7 @@ from psycopg import Error as PostgresError
 from pydantic import BaseModel, Field, SecretStr
 
 from .account import AccountConnectionError, spot_account
+from .adaptive_paper import read_adaptive_replay, read_adaptive_report
 from .aggressive_paper import read_aggressive_paper_report
 from .auth import SESSION_TTL_SECONDS, AuthSettings, client_key, normalize_username, validate_origin
 from .auth_store import AuthStore
@@ -371,6 +372,27 @@ def scalping_ai_report() -> dict:
         return {"report": read_scalping_ai_report()}
     except (OSError, sqlite3.Error, ValueError, ArithmeticError):
         raise HTTPException(503, "Laporan model scalping BTC sementara tidak tersedia.") from None
+
+
+@app.get("/api/research/adaptive-paper", dependencies=[Depends(require_login)])
+def adaptive_paper_report() -> dict:
+    try:
+        return {"report": read_adaptive_report()}
+    except (OSError, sqlite3.Error, ValueError, ArithmeticError):
+        raise HTTPException(503, "Laporan AI Adaptive Scalping sementara tidak tersedia.") from None
+
+
+@app.get("/api/research/adaptive-paper/replay/{trade_id}", dependencies=[Depends(require_login)])
+def adaptive_paper_replay(trade_id: int) -> dict:
+    if not 0 < trade_id < 2**63:
+        raise HTTPException(404, "Posisi paper tidak ditemukan.")
+    try:
+        quotes = read_adaptive_replay(trade_id)
+    except (OSError, sqlite3.Error, ValueError, ArithmeticError):
+        raise HTTPException(503, "Riwayat posisi paper sementara tidak tersedia.") from None
+    if not quotes:
+        raise HTTPException(404, "Posisi paper tidak ditemukan.")
+    return {"quotes": quotes}
 
 
 @app.get("/api/research/aggressive-paper", dependencies=[Depends(require_login)])

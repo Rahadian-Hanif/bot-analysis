@@ -13,6 +13,10 @@
   const time = new Intl.DateTimeFormat("id-ID", {
     timeZone: "Asia/Jakarta", dateStyle: "medium", timeStyle: "short",
   });
+  const tradeTime = new Intl.DateTimeFormat("id-ID", {
+    timeZone: "Asia/Jakarta", day: "numeric", month: "short",
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
   const states = {
     waiting: "Menunggu awal uji", running: "Berjalan", partial: "Data sebagian",
     stale: "Kutipan terlambat", complete: "Selesai", incomplete: "Selesai dengan data parsial",
@@ -31,7 +35,7 @@
     surge: ["Koin", "Volume", "Volatilitas", "Lonjakan", "Sinyal dini", "Penilaian"],
   };
   let view = "signals";
-  let trial = "surge";
+  let trial = "exits";
   let report;
   let request;
   let timer;
@@ -79,6 +83,76 @@
     detail.className = "subtle";
     detail.textContent = text;
     node.append(detail);
+  }
+
+  function duration(seconds) {
+    if (seconds == null) return "—";
+    const total = Math.round(seconds);
+    return total < 60 ? `${total} dtk` : `${Math.floor(total / 60)} mnt ${total % 60} dtk`;
+  }
+
+  function exitRow(trade) {
+    const row = document.createElement("li");
+    const heading = document.createElement("div");
+    heading.className = "scanner-exit-heading";
+    const buy = document.createElement("strong");
+    buy.textContent = `${trade.market} · BUY ${tradeTime.format(trade.opened_ms)} WIB`;
+    note(buy, `${format(trade.quantity, price)} ${trade.market.split("/")[0]} × ${format(trade.buy_price, price, " USDT")}`);
+    const delta = document.createElement("span");
+    if (trade.delta_net_usdt != null) {
+      pnl(delta, trade.delta_net_usdt, " USDT");
+      delta.prepend("Selisih ");
+    } else {
+      delta.className = "subtle";
+      delta.textContent = trade.fast_ms != null && trade.current_ms != null ? "Jumlah terjual berbeda" : "Belum selesai";
+    }
+    heading.append(buy, delta);
+    row.append(heading);
+    for (const [key, name] of [["fast", "SELL cepat"], ["current", "SELL saat ini"]]) {
+      const side = document.createElement("div");
+      const ms = trade[key + "_ms"];
+      const result = document.createElement("strong");
+      side.append(name, result);
+      if (ms == null) {
+        note(side, "Belum terjual");
+      } else {
+        pnl(result, trade[key + "_net_usdt"], " USDT");
+        note(side, `${tradeTime.format(ms)} WIB · ${format(trade[key + "_price"], price, " USDT")}`);
+      }
+      if (trade[key + "_reason"]) note(side, trade[key + "_reason"]);
+      row.append(side);
+    }
+    return row;
+  }
+
+  function renderExits(data) {
+    const done = data.completed > 0;
+    field("variant").textContent = "SELL cepat";
+    field("control").textContent = "SELL saat ini";
+    for (const [prefix, arm] of [["", data.fast], ["control-", data.current]]) {
+      pnl(field(prefix + "net"), done ? arm.net_usdt : null, " USDT");
+      field(prefix + "orders").textContent = done
+        ? `${format(arm.wins)} untung · rata-rata pegang ${duration(arm.avg_hold_seconds)}`
+        : "Belum ada perbandingan";
+    }
+    pnl(field("delta"), done ? data.delta_net_usdt : null, " USDT");
+    field("delta-note").textContent = "SELL cepat dikurangi SELL saat ini";
+    field("exit-target").textContent = format(data.target_usdt, amount, " USDT");
+    field("exit-counts").textContent = `${format(data.buy_signals)} sinyal BUY · ${format(data.buys)} BUY terisi · ${format(data.completed)} pasangan selesai`;
+    let result = "Belum ada sinyal BUY sejak awal uji SELL.";
+    if (done) {
+      result = `SELL cepat keluar lebih awal ${format(data.early_exits)} kali. Hasil bersih lebih tinggi pada ${format(data.better)} posisi, sama pada ${format(data.tied)}, dan lebih rendah pada ${format(data.worse)}.`;
+    } else if (data.buys) {
+      result = "Perbandingan memerlukan dua SELL pada jumlah aset yang sama.";
+    } else if (data.buy_signals) {
+      result = "Belum ada sinyal yang menghasilkan BUY pada Scanner + lonjakan.";
+    }
+    if (data.unmatched > 0) result += ` ${format(data.unmatched)} posisi dikecualikan karena jumlah terjual berbeda.`;
+    field("exit-result").textContent = result;
+    const trades = data.trades ?? [];
+    field("exit-list").hidden = !trades.length;
+    field("exit-list").replaceChildren(...trades.map(exitRow));
+    field("exit-basis").textContent = `Kedua strategi mengikuti BUY yang sama dari Scanner + lonjakan. SELL cepat tidak memicu BUY baru. Total hanya mencakup pasangan selesai, setelah biaya ${percent(report.fee_bps)} per sisi dan tanpa sisa aset yang belum terjual.`;
   }
 
   function comparison(data, surge) {
@@ -207,20 +281,31 @@
   }
 
   function render() {
-    const surge = trial === "surge" && Boolean(report?.surge);
-    const data = surge ? report.surge : report;
+    const exits = report?.surge?.exits;
+    const selected = trial === "exits" && !exits ? "surge" : trial;
+    const surge = selected === "surge" && Boolean(report?.surge);
+    const selling = selected === "exits";
+    const data = selling ? exits : surge ? report.surge : report;
     const status = field("status");
     trials.hidden = !report?.surge;
+    for (const button of trials.querySelectorAll("button")) {
+      button.hidden = button.dataset.trial === "exits" && !exits;
+      button.setAttribute("aria-pressed", String(button.dataset.trial === selected));
+    }
     field("report").hidden = !data;
+    field("exits").hidden = !selling;
+    field("entries").hidden = selling;
     field("period").textContent = data ? `${date(data.started_ms)} – ${date(data.ends_ms)} WIB` : "";
     status.dataset.state = ["running", "complete"].includes(data?.status) ? "ready" : "waiting";
     status.textContent = states[data?.status] ?? "Laporan scanner belum tersedia.";
     if (!data) return;
     if (data.last_observed_ms) {
-      status.textContent += ` · ${format(data.complete_samples)}/${format(data.quote_samples)} pemindaian lengkap · Terakhir ${date(data.last_observed_ms)} WIB`;
-      if (data.delta_net_usdt == null) status.textContent += " · Nilai terakhir ditampilkan. Selisih menunggu harga lengkap.";
+      if (!selling) status.textContent += ` · ${format(data.complete_samples)}/${format(data.quote_samples)} pemindaian lengkap`;
+      status.textContent += ` · Terakhir ${date(data.last_observed_ms)} WIB`;
+      if (!selling && data.delta_net_usdt == null) status.textContent += " · Nilai terakhir ditampilkan. Selisih menunggu harga lengkap.";
     }
     field("risk").textContent = `Tiap portofolio memakai ${format(report.order_limit_usdt)} USDT per BUY, maksimal ${format(report.max_daily_buys)} BUY dan ambang rugi ${format(report.max_daily_loss_usdt)} USDT per hari WIB. Satu posisi sekaligus, maksimal 15 menit jika bid mencukupi.`;
+    if (selling) return renderExits(data);
     field("fee").textContent = `Biaya ${percent(report.fee_bps)} per sisi`;
     field("equity").textContent = `Neto mencakup biaya dan nilai sisa aset pada bid. Drawdown dihitung dari puncak ekuitas dengan saldo awal ${format(report.initial_cash_usdt)} USDT. Kedua strategi diuji pada periode yang sama.`;
     field("policy").textContent = surge
@@ -262,7 +347,7 @@
       if (controller.signal.aborted) return;
       report = payload.report;
       render();
-      finished = Boolean(report) && [report, report?.surge].every(data =>
+      finished = Boolean(report) && [report, report?.surge, report?.surge?.exits].every(data =>
         !data || ["complete", "incomplete"].includes(data.status));
     } catch {
       if (controller.signal.aborted) return;
@@ -288,7 +373,7 @@
     const selected = event.target.closest("button[data-trial]");
     if (!selected || !report?.surge) return;
     trial = selected.dataset.trial;
-    for (const button of trials.querySelectorAll("button")) button.setAttribute("aria-pressed", String(button === selected));
+    field("exit-list").scrollTop = 0;
     field("markets").scrollLeft = 0;
     field("history").scrollTop = 0;
     render();

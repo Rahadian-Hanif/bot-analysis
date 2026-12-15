@@ -6,10 +6,10 @@
   <meta name="color-scheme" content="dark">
   <title>Dashboard · Bot Analisis Tokocrypto</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/dashboard.css?v=14">
+  <link rel="stylesheet" href="/static/dashboard.css?v=15">
   <script src="/static/dashboard.js?v=4" defer></script>
   <script src="/static/evaluation.js?v=4" defer></script>
-  <script src="/static/market_scanner.js?v=2" defer></script>
+  <script src="/static/market_scanner.js?v=3" defer></script>
   <script src="/static/adaptive_paper.js?v=1" defer></script>
   <script src="/static/aggressive_paper.js?v=2" defer></script>
   <script src="/static/historical_backtest.js?v=1" defer></script>
@@ -203,7 +203,8 @@
           <button id="market-scanner-refresh" class="button" type="button" aria-label="Segarkan AI Market Scanner">Segarkan</button>
         </div>
         <div class="segmented" id="market-scanner-trials" role="group" aria-label="Perbandingan strategi scanner" hidden>
-          <button type="button" data-trial="surge" aria-pressed="true">Uji lonjakan</button>
+          <button type="button" data-trial="exits" aria-pressed="true" hidden>Uji SELL cepat</button>
+          <button type="button" data-trial="surge" aria-pressed="false">Uji lonjakan</button>
           <button type="button" data-trial="original" aria-pressed="false">Scanner vs BTC</button>
         </div>
         <p id="market-scanner-status" class="health signal-context" role="status">Menunggu laporan…</p>
@@ -225,43 +226,55 @@
               <dd class="subtle" id="market-scanner-delta-note"></dd>
             </div>
           </dl>
+          <div id="market-scanner-exits" hidden>
+            <p class="signal-context" id="market-scanner-exit-rule">SELL cepat mengambil bid pertama dengan volume cukup dan laba bersih minimal <strong id="market-scanner-exit-target"></strong>. Jika target belum tercapai, aturan SELL saat ini tetap berlaku.</p>
+            <div class="adaptive-heading scanner-heading">
+              <h3 id="market-scanner-exit-title">Perbandingan per BUY</h3>
+              <span class="subtle" id="market-scanner-exit-counts"></span>
+            </div>
+            <p class="subtle" id="market-scanner-exit-result"></p>
+            <ol id="market-scanner-exit-list" tabindex="0" aria-labelledby="market-scanner-exit-title" hidden></ol>
+            <p class="subtle signal-context" id="market-scanner-exit-basis"></p>
+          </div>
           <p class="subtle signal-context" id="market-scanner-risk"></p>
-          <details class="adaptive-details">
-            <summary>Biaya, posisi, dan risiko <span class="subtle" id="market-scanner-fee"></span></summary>
-            <div class="table-scroll historical-table" tabindex="0" role="region" aria-label="Kinerja kedua strategi pada periode yang sama">
-              <table class="adaptive-comparison">
-                <thead><tr><th scope="col">Hasil paper</th><th scope="col" class="number" id="market-scanner-control-heading"></th><th scope="col" class="number" id="market-scanner-variant-heading"></th></tr></thead>
-                <tbody id="market-scanner-comparison"></tbody>
-              </table>
+          <div id="market-scanner-entries">
+            <details class="adaptive-details">
+              <summary>Biaya, posisi, dan risiko <span class="subtle" id="market-scanner-fee"></span></summary>
+              <div class="table-scroll historical-table" tabindex="0" role="region" aria-label="Kinerja kedua strategi pada periode yang sama">
+                <table class="adaptive-comparison">
+                  <thead><tr><th scope="col">Hasil paper</th><th scope="col" class="number" id="market-scanner-control-heading"></th><th scope="col" class="number" id="market-scanner-variant-heading"></th></tr></thead>
+                  <tbody id="market-scanner-comparison"></tbody>
+                </table>
+              </div>
+              <p class="signal-context subtle" id="market-scanner-equity"></p>
+            </details>
+            <div class="adaptive-heading scanner-heading">
+              <h3 id="market-scanner-markets-title">Pasar USDT</h3>
+              <span class="subtle" id="market-scanner-activity" hidden></span>
+              <div class="segmented" id="market-scanner-views" role="group" aria-label="Tampilan pasar">
+                <button type="button" data-view="signals" aria-pressed="true">Sinyal</button>
+                <button type="button" data-view="book" aria-pressed="false">Bid/ask</button>
+                <button type="button" data-view="outcomes" aria-pressed="false">Hasil</button>
+              </div>
             </div>
-            <p class="signal-context subtle" id="market-scanner-equity"></p>
-          </details>
-          <div class="adaptive-heading scanner-heading">
-            <h3 id="market-scanner-markets-title">Pasar USDT</h3>
-            <span class="subtle" id="market-scanner-activity" hidden></span>
-            <div class="segmented" id="market-scanner-views" role="group" aria-label="Tampilan pasar">
-              <button type="button" data-view="signals" aria-pressed="true">Sinyal</button>
-              <button type="button" data-view="book" aria-pressed="false">Bid/ask</button>
-              <button type="button" data-view="outcomes" aria-pressed="false">Hasil</button>
-            </div>
-          </div>
-          <p id="market-scanner-note" class="subtle"></p>
-          <div id="market-scanner-markets" class="table-scroll historical-table scanner-markets" role="region" tabindex="0" aria-labelledby="market-scanner-markets-title">
-            <table>
-              <thead><tr id="market-scanner-columns"></tr></thead>
-              <tbody id="market-scanner-rows"></tbody>
-            </table>
-          </div>
-          <details class="adaptive-details">
-            <summary>Keputusan terakhir <span class="subtle" id="market-scanner-latest"></span></summary>
-            <div id="market-scanner-history" class="table-scroll historical-table" role="region" tabindex="0" aria-label="Riwayat keputusan kedua strategi" hidden>
+            <p id="market-scanner-note" class="subtle"></p>
+            <div id="market-scanner-markets" class="table-scroll historical-table scanner-markets" role="region" tabindex="0" aria-labelledby="market-scanner-markets-title">
               <table>
-                <thead><tr><th scope="col">Waktu (WIB)</th><th scope="col">Strategi</th><th scope="col">Pasar</th><th scope="col">Aksi</th><th scope="col">Alasan</th><th scope="col" class="number">Peluang untung</th><th scope="col" class="number">Estimasi (USDT)</th><th scope="col" class="number">Realisasi (USDT)</th></tr></thead>
-                <tbody id="market-scanner-decisions"></tbody>
+                <thead><tr id="market-scanner-columns"></tr></thead>
+                <tbody id="market-scanner-rows"></tbody>
               </table>
             </div>
-            <p id="market-scanner-policy" class="subtle signal-context"></p>
-          </details>
+            <details class="adaptive-details">
+              <summary>Keputusan terakhir <span class="subtle" id="market-scanner-latest"></span></summary>
+              <div id="market-scanner-history" class="table-scroll historical-table" role="region" tabindex="0" aria-label="Riwayat keputusan kedua strategi" hidden>
+                <table>
+                  <thead><tr><th scope="col">Waktu (WIB)</th><th scope="col">Strategi</th><th scope="col">Pasar</th><th scope="col">Aksi</th><th scope="col">Alasan</th><th scope="col" class="number">Peluang untung</th><th scope="col" class="number">Estimasi (USDT)</th><th scope="col" class="number">Realisasi (USDT)</th></tr></thead>
+                  <tbody id="market-scanner-decisions"></tbody>
+                </table>
+              </div>
+              <p id="market-scanner-policy" class="subtle signal-context"></p>
+            </details>
+          </div>
         </div>
       </section>
 

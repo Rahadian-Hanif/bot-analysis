@@ -10,6 +10,7 @@ from .forward_paper import ForwardConfig, _json
 from .live_exchange import MarketSnapshot
 from .scalping_store import QUOTE_INTERVAL_SECONDS
 from .scanner_activity import THRESHOLDS
+from .scanner_exits import SCHEMA as EXIT_SCHEMA, exit_report, observe_exits
 from .scanner_strategy import Portfolio
 
 
@@ -25,7 +26,7 @@ CREATE TABLE IF NOT EXISTS surge_progress (
     markets TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS surge_decisions (id INTEGER PRIMARY KEY, event TEXT NOT NULL);
-"""
+""" + EXIT_SCHEMA
 _INTERVAL = QUOTE_INTERVAL_SECONDS * 1000
 
 
@@ -75,7 +76,11 @@ def observe_pair(
     deadlines = []
     for name, candidates in (("baseline", baseline_rows), ("surge", enhanced)):
         wallet = Portfolio.decode(previous[name]) if previous else Portfolio()
-        for event in wallet.step(config, books, candidates, now):
+        previous_signals = wallet.arm.buy_signals
+        events = wallet.step(config, books, candidates, now)
+        if name == "surge":
+            observe_exits(db, config, now, books, wallet, previous_signals, events)
+        for event in events:
             event["arm"] = name
             db.execute("INSERT INTO surge_decisions(event) VALUES(?)", (json.dumps(event, allow_nan=False),))
         wallets[name] = _json(wallet)
@@ -119,5 +124,6 @@ def pair_report(db: sqlite3.Connection, config: ForwardConfig, now: int) -> dict
         "last_observed_ms": state["observed_ms"], "quote_samples": state["samples"],
         "complete_samples": state["complete_samples"], "thresholds": THRESHOLDS,
         "arms": arms, "markets": rows, "delta_net_usdt": None if outdated else str(delta),
+        "exits": exit_report(db, config, state["observed_ms"], status, arms["surge"]["buy_signals"]),
         "decisions": [json.loads(r[0]) for r in db.execute("SELECT event FROM surge_decisions ORDER BY id DESC LIMIT 48")],
     }

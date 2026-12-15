@@ -403,6 +403,42 @@ tbody tr:hover { background: #142237; }
 #market-scanner-trials { width: fit-content; max-width: 100%; margin-top: 12px; }
 #market-scanner-trials button { min-height: 36px; font-weight: 600; }
 #market-scanner-trials button[aria-pressed="true"] { color: var(--accent); background: #153538; }
+#market-scanner-exit-rule { font-size: 0.87rem; }
+#market-scanner-exit-rule strong { color: var(--accent); white-space: nowrap; }
+#market-scanner-exit-basis { padding-top: 10px; border-top: 1px solid var(--border); }
+#market-scanner-exit-list {
+  display: grid;
+  gap: 10px;
+  max-height: 420px;
+  margin: 12px 0 0;
+  padding: 0;
+  overflow: auto;
+  scrollbar-color: #3c5672 var(--surface-inset);
+}
+#market-scanner-exit-list li {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 20px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-inset);
+  font-size: 0.84rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+#market-scanner-exit-list .subtle { display: block; margin-top: 2px; font-weight: 450; }
+#market-scanner-exit-list div:not(.scanner-exit-heading) strong { display: block; margin-top: 3px; }
+.scanner-exit-heading {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
 .scanner-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .scanner-summary div:first-child { background: #10282e; border-color: #285759; }
 .scanner-summary dd.pnl-value { font-size: clamp(1rem, 1.5vw, 1.24rem); letter-spacing: -0.02em; }
@@ -561,6 +597,8 @@ tbody tr:hover { background: #142237; }
   .scanner-summary div:last-child { grid-column: 1 / -1; display: flex; gap: 4px 10px; flex-wrap: wrap; align-items: baseline; justify-content: space-between; }
   .scanner-summary div:last-child dd { margin-top: 0; }
   .scanner-summary div:last-child dd.subtle { width: 100%; }
+  #market-scanner-trials button { padding-inline: 5px; min-width: 0; overflow-wrap: anywhere; }
+  #market-scanner-exit-list li { gap: 8px; padding: 10px; }
   .scanner-markets :is(th, td) { padding-inline: 8px; font-size: 0.78rem; }
   .scanner-markets th:first-child { padding-left: var(--panel-padding); }
   .scanner-markets td:last-child { padding-right: var(--panel-padding); }

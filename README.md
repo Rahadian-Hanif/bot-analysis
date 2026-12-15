@@ -47,6 +47,12 @@ Panel harga live mengikuti mini ticker Tokocrypto melalui WebSocket publik dari 
 
 ## Evaluasi strategi
 
+**AI Market Scanner → Uji SELL cepat** membandingkan dua cara keluar dari setiap BUY paper yang benar-benar terisi pada Scanner + lonjakan sejak uji SELL dimulai. Sinyal yang ditolak dan posisi yang sudah terbuka sebelumnya tidak ikut. Kedua cara menggunakan harga, jumlah, dan waktu BUY yang sama. Keluar lebih awal tidak membuka kesempatan BUY tambahan.
+
+Scanner memeriksa bid dan volumenya sekitar setiap 15 detik. SELL cepat mengambil bid pertama yang cukup untuk seluruh lot yang bisa dijual dengan laba bersih minimal 0,002 USDT. Perhitungannya mengikuti ukuran lot bursa, harga pokok setelah biaya BUY dan hasil jual setelah biaya SELL. Jika SELL biasa terjadi lebih dulu atau bersamaan, kedua hasil sama. Aturan stop-loss dan batas waktu tetap berlaku. Bid dan volume yang diamati selama posisi terbuka disimpan untuk audit.
+
+Selisih adalah realisasi SELL cepat dikurangi realisasi SELL saat ini. Total hanya membandingkan pasangan yang sudah selesai dengan jumlah terjual sama. Sisa aset yang belum bisa dijual tidak masuk realisasi. Selama belum ada pasangan lengkap, dashboard menampilkan tanda pisah.
+
 Di **AI Market Scanner → Uji lonjakan**, dua portofolio paper mulai kosong pada pemindaian pertama setelah fitur aktif. Keduanya memakai model, harga bid/ask, kedalaman pasar, dan tanggal akhir uji yang sama. Riwayat sebelumnya tetap tersedia di **Scanner vs BTC**.
 
 Untuk setiap koin, scanner membandingkan candle 5 menit yang sudah ditutup dengan median 20 candle sebelumnya. Volume transaksi dalam USDT harus mencapai 2× median dan rentang harga tertinggi–terendah dibagi penutupan sebelumnya harus mencapai 1,5× median. Keduanya harus terjadi bersamaan. Jika harga ditutup di atas harga tertinggi candle sebelumnya saat SMA memberi HOLD, varian lonjakan menilai satu kandidat BUY tambahan. Sinyal SELL tetap didahulukan. Data tidak lengkap atau median nol menonaktifkan pemicu tambahan.

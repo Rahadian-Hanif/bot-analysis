@@ -18,13 +18,16 @@ from .training_strategy import BAR_MS, BPS, SIGNAL_MS, _validate_bars
 
 
 HOLD_MINUTES = (15, 30, 60, 120)
-_STEPS = {str(minutes): minutes * 60_000 // BAR_MS for minutes in HOLD_MINUTES}
-_LONGEST = max(_STEPS.values())
 _QUARTER = SIGNAL_MS // BAR_MS
 _VOL_PERIODS = 24
-_HISTORY = (_VOL_PERIODS - 1) * _QUARTER + _LONGEST + 1
 _NEIGHBORS = 25
 _MIN_WINS = 3
+
+
+def _windows(minutes: tuple[int, ...]) -> tuple[dict[str, int], int, int]:
+    steps = {str(m): m * 60_000 // BAR_MS for m in minutes}
+    longest = max(steps.values())
+    return steps, longest, (_VOL_PERIODS - 1) * _QUARTER + longest + 1
 
 
 def _trend(closes: list[Decimal], end_ms: int) -> tuple[Decimal, bool]:
@@ -53,7 +56,7 @@ def _features(closes: list[Decimal], gap: Decimal, steps: int) -> tuple[float, .
     return move(-1, 1), move(-1, 3), move(-1, 12), volatility, float(gap)
 
 
-def train(bars: list[TrainingBar], cutoff_ms: int) -> dict:
+def train(bars: list[TrainingBar], cutoff_ms: int, *, minutes: tuple[int, ...] = HOLD_MINUTES) -> dict:
     """Use the same BUYs for all caps, requiring even the longest window to be final."""
     if type(cutoff_ms) is not int or cutoff_ms <= 0:
         raise ValueError("A positive BTC history cutoff is required.")
@@ -63,22 +66,23 @@ def train(bars: list[TrainingBar], cutoff_ms: int) -> dict:
         _validate_bars(history)
     closes = [bar.close for bar in history]
     signals = {i: analyze(closes[i - 21:i + 1], 9, 21).signal for i in range(21, len(history))}
-    examples = {key: [] for key in _STEPS}
-    for entry in range(_HISTORY, len(history) - _LONGEST + 1):
+    horizons, longest, lookback = _windows(minutes)
+    examples = {key: [] for key in horizons}
+    for entry in range(lookback, len(history) - longest + 1):
         if signals[entry - 1] != "BUY":
             continue
         first = history[entry]
-        window = closes[entry - _HISTORY:entry]
+        window = closes[entry - lookback:entry]
         gap, _ = _trend(window, first.open_ms)
         # Next open to the first SMA SELL close or cap, never the best price in hindsight.
-        sell = next((i for i in range(entry, entry + _LONGEST) if signals[i] == "SELL"), entry + _LONGEST)
-        for key, steps in _STEPS.items():
+        sell = next((i for i in range(entry, entry + longest) if signals[i] == "SELL"), entry + longest)
+        for key, steps in horizons.items():
             exit_price = closes[min(sell, entry + steps - 1)]
             examples[key].append(AnalogExample(
                 first.open_ms - 1, _features(window, gap, steps), BPS * (exit_price / first.open_price - 1),
             ))
 
-    samples = len(examples["15"])
+    samples = len(examples[str(minutes[0])])
     summary = {"samples": samples, "cutoff_ms": cutoff_ms}
     if samples < _NEIGHBORS:
         return {**summary, "status": "insufficient_samples"}
@@ -91,10 +95,14 @@ def train(bars: list[TrainingBar], cutoff_ms: int) -> dict:
     return {**summary, "status": "ready", "models": models}
 
 
-def assess(model: dict, candles: list[Candle], config: ForwardConfig, market: MarketSnapshot) -> dict:
+def assess(
+    model: dict, candles: list[Candle], config: ForwardConfig, market: MarketSnapshot,
+    *, minutes: tuple[int, ...] = HOLD_MINUTES,
+) -> dict:
     """Keep the volatility decision independent of the fixed and dynamic trend gates."""
-    history = candles[-_HISTORY:]
-    if len(history) != _HISTORY or history[0].open_time % BAR_MS or any(
+    windows, longest, lookback = _windows(minutes)
+    history = candles[-lookback:]
+    if len(history) != lookback or history[0].open_time % BAR_MS or any(
         bar.open_time != history[0].open_time + i * BAR_MS
         or bar.close_time != bar.open_time + BAR_MS - 1
         or not bar.close.is_finite() or bar.close <= 0
@@ -113,7 +121,7 @@ def assess(model: dict, candles: list[Candle], config: ForwardConfig, market: Ma
     )
     required = cost.required_rise_bps
     horizons = {}
-    for key, steps in _STEPS.items():
+    for key, steps in windows.items():
         features = _features(closes, gap, steps)
         volatility = features[3]
         row = horizons[key] = {
@@ -127,7 +135,7 @@ def assess(model: dict, candles: list[Candle], config: ForwardConfig, market: Ma
             row["reason"] = "Belum ada 25 pembanding historis."
             continue
         estimator = _decode_model(model["models"][key])
-        _validate_model(estimator, model["cutoff_ms"] - _LONGEST * BAR_MS)
+        _validate_model(estimator, model["cutoff_ms"] - longest * BAR_MS)
         if estimator.neighbors != _NEIGHBORS or len(estimator.normalized_examples) != model["samples"]:
             raise ValueError("BTC hold estimator differs from its frozen sample counts.")
         nearest = estimator.nearest_examples(features)

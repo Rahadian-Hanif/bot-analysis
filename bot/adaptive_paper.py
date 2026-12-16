@@ -64,6 +64,8 @@ def trial_config(frozen: int) -> ForwardConfig:
 
 
 class AdaptiveFeed:
+    history_size = 100
+
     def __init__(self, market: str = _MARKET):
         self.market = market
         self.pilot = _SignalFeed()
@@ -79,12 +81,12 @@ class AdaptiveFeed:
             return
         try:
             load = fetch or fetch_candles
-            bars = await asyncio.wait_for(load(client, self.market, "5m", 100), timeout=5)
+            bars = await asyncio.wait_for(load(client, self.market, "5m", self.history_size), timeout=5)
             fast = _confirmed_analysis(bars, "5m", expected)
-            if fast is None or len(bars) != 100:
+            if fast is None or len(bars) != self.history_size:
                 return
             width = INTERVAL_MS["5m"]
-            if any(bar.open_time != expected + 1 - (100 - i) * width or
+            if any(bar.open_time != expected + 1 - (self.history_size - i) * width or
                    bar.close_time != bar.open_time + width - 1 for i, bar in enumerate(bars)):
                 raise MarketDataError("Incomplete five-minute history.")
             # Use the last close in each fully completed quarter-hour. A forming

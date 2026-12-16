@@ -1,6 +1,7 @@
 """Two paper portfolios sharing the pilot's signal, book and execution rules."""
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal
@@ -41,6 +42,7 @@ class Arm:
     comparison_ms: int | None = None
     comparison_net_usdt: str | None = None
     comparison_reason: str | None = None
+    defer_until_ms: int | None = None
 
     @classmethod
     def decode(cls, data: str) -> "Arm":
@@ -72,6 +74,7 @@ def liquidation_net(portfolio: _Portfolio, market: MarketSnapshot, fee_rate: Dec
 def _exit_reason(
     state: Arm, adaptive: bool, market: MarketSnapshot, config: ForwardConfig,
     now: int, signal: str, assessment: dict | None, max_hold_minutes: int,
+    exit_policy: Callable[[str], str | None] | None = None,
 ) -> str | None:
     if state.opened_ms is None:
         return None
@@ -79,6 +82,8 @@ def _exit_reason(
         return state.pending_exit
     if now - state.opened_ms >= max_hold_minutes * 60_000:
         return f"Batas pegang {max_hold_minutes} menit."
+    if exit_policy is not None:
+        return exit_policy(signal)
     if signal == "SELL":
         return "Sinyal SELL SMA 9/21."
     if state.comparison_ms is not None:
@@ -129,6 +134,7 @@ def advance(
     signal_ms: int | None, signal: str, trend_block: str | None, assessment: dict | None,
     *, other_value: Decimal = Decimal(0), other_risk_pnl: Decimal = Decimal(0),
     max_hold_minutes: int = MAX_HOLD_MINUTES, entry_rejection: str | None = None,
+    exit_policy: Callable[[str], str | None] | None = None,
 ) -> dict | None:
     """Apply one quote. Automatic loss protection runs even without a new candle."""
     previous = state.portfolio
@@ -144,7 +150,9 @@ def advance(
     else:
         state.last_signal_ms = signal_ms
     adaptive = name == "adaptive"
-    exit_reason = _exit_reason(state, adaptive, market, config, observed, signal, assessment, max_hold_minutes)
+    exit_reason = _exit_reason(
+        state, adaptive, market, config, observed, signal, assessment, max_hold_minutes, exit_policy,
+    )
     buy_signal = signal == "BUY" or trend_block is not None
     entry = block = None
     filtered = False

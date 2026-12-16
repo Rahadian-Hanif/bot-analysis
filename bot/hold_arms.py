@@ -1,5 +1,7 @@
 """BTC paper arms with a common execution engine and independent balances."""
 
+from collections.abc import Callable
+
 from .adaptive_strategy import Arm, advance
 from .forward_paper import ForwardConfig
 from .hold_model import HOLD_MINUTES
@@ -19,9 +21,18 @@ def advance_variant(
     observed: int, signal_ms: int | None, signal: str, trend_block: str | None, assessment: dict | None,
 ) -> dict | None:
     """Only a new upward crossing can be unblocked. SELLs never depend on a model."""
-    minutes, trend, ai = variant
     if variant not in VARIANTS:
         raise ValueError("Unknown BTC paper variant.")
+    return execute_variant(state, variant, config, market, observed, signal_ms, signal, trend_block, assessment)
+
+
+def execute_variant(
+    state: Arm, variant: tuple[int, str, bool], config: ForwardConfig, market: MarketSnapshot,
+    observed: int, signal_ms: int | None, signal: str, trend_block: str | None, assessment: dict | None,
+    *, exit_policy: Callable[[str], str | None] | None = None,
+) -> dict | None:
+    """Apply the shared entry gates to a variant validated by its own paper trial."""
+    minutes, trend, ai = variant
     if signal_ms is None or not assessment or assessment.get("signal_ms") != signal_ms:
         assessment = None
     recovery = (
@@ -46,7 +57,7 @@ def advance_variant(
     name = f"{minutes}-{trend}-{'ai' if ai else 'plain'}"
     event = advance(
         state, name, config, market, observed, signal_ms, signal, trend_block, None,
-        max_hold_minutes=minutes, entry_rejection=rejection,
+        max_hold_minutes=minutes, entry_rejection=rejection, exit_policy=exit_policy,
     )
     if event is None:
         return None

@@ -414,7 +414,36 @@ tbody tr:hover { background: #142237; }
 .historical-criteria summary { color: #eef4fd; cursor: pointer; }
 .historical-criteria ul { margin: 8px 0 0; padding-left: 20px; color: var(--muted); font-size: 0.8rem; line-height: 1.7; }
 
-#market-scanner-status, #adaptive-paper-status, #hold-trial-status { white-space: normal; }
+#market-scanner-status, #adaptive-paper-status, #hold-trial-status, #exit-trial-status { white-space: normal; }
+#exit-trial .adaptive-heading { align-items: center; gap: 8px 14px; }
+#exit-trial .segmented { max-width: 100%; }
+#exit-trial .segmented button { min-height: 36px; font-weight: 640; }
+#exit-trial .segmented [aria-pressed="true"] { color: var(--accent); background: #153538; }
+#exit-trial-count { font-variant-numeric: tabular-nums; }
+#exit-trial .exit-controls { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 12px; }
+#exit-trial .filter { max-width: 100%; flex-wrap: wrap; justify-content: start; }
+#exit-trial select { max-width: 100%; }
+#exit-trial .signal-context:not(.subtle, .health) { font-size: 0.86rem; }
+#exit-trial-control { display: inline-block; margin-left: 4px; }
+#exit-trial-entry { font-variant-numeric: tabular-nums; }
+#exit-trial table { table-layout: fixed; min-width: 360px; }
+#exit-trial th:first-child { width: 100px; position: sticky; left: 0; }
+#exit-trial :is(td, th) { padding-block: 8px; white-space: normal; overflow-wrap: anywhere; }
+#exit-trial tbody th { background: var(--surface); }
+#exit-trial tbody th small, #exit-trial .exit-wait, #exit-trial-blocked { color: var(--fast); }
+#exit-trial :is(th, td) small { font-size: 0.75rem; font-weight: 500; }
+#exit-trial td.exit-control { box-shadow: inset 0 0 0 1px #286056; background: #102c31; }
+#exit-trial td.exit-control .subtle { color: var(--accent); }
+#exit-trial td.exit-reason { text-align: left; }
+@media (max-width: 680px) {
+  #exit-trial .filter { width: 100%; justify-content: space-between; }
+  #exit-trial .segmented { width: 100%; }
+  #exit-trial .segmented button { flex: 1; padding-inline: 4px; }
+  #exit-trial :is(td, th) { padding-inline: 6px; font-size: 0.77rem; }
+  #exit-trial th:first-child { width: 75px; padding-left: var(--panel-padding); }
+  #exit-trial :is(th, td):last-child { padding-right: var(--panel-padding); }
+  #exit-trial :is(th, td) small { font-size: 0.71rem; }
+}
 #hold-trial .adaptive-heading { align-items: center; gap: 8px; }
 #hold-trial .filter { flex-wrap: wrap; justify-content: start; max-width: 100%; }
 #hold-trial select { max-width: 100%; }

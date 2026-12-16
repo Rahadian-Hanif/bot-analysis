@@ -6,10 +6,11 @@
   <meta name="color-scheme" content="dark">
   <title>Dashboard · Bot Analisis Tokocrypto</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/dashboard.css?v=17">
+  <link rel="stylesheet" href="/static/dashboard.css?v=18">
   <script src="/static/dashboard.js?v=4" defer></script>
   <script src="/static/evaluation.js?v=4" defer></script>
   <script src="/static/market_scanner.js?v=3" defer></script>
+  <script src="/static/exit_trial.js?v=1" defer></script>
   <script src="/static/hold_trial.js?v=1" defer></script>
   <script src="/static/adaptive_paper.js?v=1" defer></script>
   <script src="/static/aggressive_paper.js?v=2" defer></script>
@@ -188,6 +189,7 @@
       </header>
       <nav class="section-links" aria-label="Bagian evaluasi strategi">
         <button type="button" data-dashboard-jump="market-scanner">AI Market Scanner</button>
+        <button type="button" data-dashboard-jump="exit-trial">Adaptive SELL &amp; Shadow BUY</button>
         <button type="button" data-dashboard-jump="hold-trial">Durasi &amp; volatilitas BTC</button>
         <button type="button" data-dashboard-jump="adaptive-paper">AI Adaptive Scalping</button>
         <button type="button" data-dashboard-jump="aggressive-paper">Varian agresif</button>
@@ -278,6 +280,98 @@
               <p id="market-scanner-policy" class="subtle signal-context"></p>
             </details>
           </div>
+        </div>
+      </section>
+
+      <section id="exit-trial" class="panel history-panel historical-backtest featured-panel" aria-labelledby="exit-trial-title" aria-busy="false">
+        <div class="panel-heading">
+          <div>
+            <h2 id="exit-trial-title">Adaptive SELL &amp; Shadow BUY BTC/USDT · Paper</h2>
+            <p class="subtle" id="exit-trial-period"></p>
+          </div>
+          <button id="exit-trial-refresh" class="button" type="button" aria-label="Segarkan Adaptive SELL dan Shadow BUY">Segarkan</button>
+        </div>
+        <p id="exit-trial-status" class="health signal-context" role="status">Menunggu laporan…</p>
+        <div id="exit-trial-report" hidden>
+          <div class="adaptive-heading">
+            <div class="segmented" role="group" aria-label="Tampilan uji keluar BTC">
+              <button id="exit-trial-mode-sell" type="button" aria-pressed="true" aria-controls="exit-trial-sell">Perbandingan SELL</button>
+              <button id="exit-trial-mode-shadow" type="button" aria-pressed="false" aria-controls="exit-trial-shadow">Shadow BUY <span id="exit-trial-count"></span></button>
+            </div>
+            <span id="exit-trial-signals" class="subtle"></span>
+          </div>
+          <div id="exit-trial-sell">
+            <div class="exit-controls">
+              <label class="filter">Filter BUY
+                <select id="exit-trial-filter" aria-controls="exit-trial-rows">
+                  <option value="strict">Tren standar</option>
+                  <option value="dynamic">Tren dinamis</option>
+                  <option value="strict-ai">Standar + AI</option>
+                  <option value="dynamic-ai">Dinamis + AI</option>
+                </select>
+              </label>
+              <label class="filter">Tampilkan
+                <select id="exit-trial-metric" aria-controls="exit-trial-rows">
+                  <option value="net">Neto dan selisih (USDT)</option>
+                  <option value="realized">Realisasi dan biaya (USDT)</option>
+                  <option value="orders">BUY dan posisi selesai</option>
+                  <option value="risk">Drawdown maksimum</option>
+                  <option value="blocks">Alasan BUY dilewati</option>
+                  <option value="reason">Alasan SELL terakhir</option>
+                </select>
+              </label>
+            </div>
+            <p id="exit-trial-reference" class="signal-context">Acuan · SELL SMA 15 menit, tren standar tanpa AI <strong id="exit-trial-control" class="pnl-value"></strong></p>
+            <div class="table-scroll historical-table" role="region" aria-label="Perbandingan aturan SELL" tabindex="0">
+              <table aria-describedby="exit-trial-reference exit-trial-note">
+                <thead><tr>
+                  <th scope="col">Batas</th>
+                  <th scope="col" class="number">SELL SMA</th>
+                  <th scope="col" class="number">Adaptive SELL</th>
+                  <th scope="col" class="number" id="exit-trial-difference">Adaptive − SMA</th>
+                </tr></thead>
+                <tbody id="exit-trial-rows"></tbody>
+              </table>
+            </div>
+            <p id="exit-trial-note" class="subtle signal-context"></p>
+          </div>
+          <div id="exit-trial-shadow" hidden>
+            <p class="subtle signal-context">Setiap sinyal yang dilewati minimal satu strategi disimulasikan terpisah. Hasilnya tidak masuk saldo paper. Beberapa simulasi bisa berlangsung bersamaan.</p>
+            <p id="exit-trial-empty" class="signal-context">Belum ada sinyal BUY yang dilewati.</p>
+            <div id="exit-trial-history" hidden>
+              <div class="adaptive-heading">
+                <label class="filter">Sinyal (WIB) <select id="exit-trial-picker" aria-controls="exit-trial-scenario"></select></label>
+                <span class="subtle" id="exit-trial-stats"></span>
+              </div>
+              <div id="exit-trial-scenario">
+                <p class="signal-context" id="exit-trial-reason"></p>
+                <p class="subtle" id="exit-trial-entry"></p>
+                <p class="signal-context" id="exit-trial-blocked" hidden></p>
+                <div id="exit-trial-outcomes" hidden>
+                  <p class="subtle signal-context" id="exit-trial-peak"></p>
+                  <div class="table-scroll historical-table" role="region" aria-label="Hasil Shadow BUY setelah biaya dalam USDT" tabindex="0">
+                    <table aria-describedby="exit-trial-shadow-note">
+                      <thead><tr>
+                        <th scope="col">Batas</th>
+                        <th scope="col" class="number">Tahan penuh</th>
+                        <th scope="col" class="number">SELL SMA</th>
+                        <th scope="col" class="number">Adaptive SELL</th>
+                      </tr></thead>
+                      <tbody id="exit-trial-shadow-rows"></tbody>
+                    </table>
+                  </div>
+                  <p class="subtle signal-context" id="exit-trial-shadow-note">Neto hipotetis dalam USDT setelah biaya. Waktu keluar memakai WIB. Tahan penuh memakai bid pertama dengan volume cukup dalam 45 detik setelah batas waktu, tanpa SELL dini atau stop-loss.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+          <details class="adaptive-details">
+            <summary>Aturan simulasi dan biaya <span id="exit-trial-limits" class="subtle"></span></summary>
+            <p class="signal-context subtle" id="exit-trial-risk"></p>
+            <p class="signal-context subtle">Semua strategi memakai persilangan SMA 9/21 pada candle 5 menit dan bid/ask yang sama. Empat jam terakhir disediakan untuk menutup posisi. Stop-loss, ambang rugi harian dan batas waktu tetap berlaku untuk kedua aturan SELL.</p>
+            <p class="signal-context subtle">Saat sinyal SELL SMA muncul di bawah titik impas, Adaptive SELL dapat menunggu hingga 15 menit selama tren 15 menit masih naik. Posisi dijual saat untung, tren melemah, data tren hilang atau waktu tunggu habis. Setelah potensi laba bersih mencapai 0,002 USDT, penurunan bid 0,15% dari puncak juga memicu SELL.</p>
+            <p class="signal-context subtle" id="exit-trial-model"></p>
+          </details>
         </div>
       </section>
 

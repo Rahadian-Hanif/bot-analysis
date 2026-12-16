@@ -198,6 +198,13 @@ CREATE TABLE IF NOT EXISTS live_risk_settings (
 )
 """
 
+_MULTI_QUOTA_SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_multi_quota (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    max_daily_buy_orders INTEGER CHECK (max_daily_buy_orders >= 0)
+)
+"""
+
 _BUY_GATE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS live_buy_gate (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -342,7 +349,7 @@ def live_database_path() -> str:
     return os.environ.get("LIVE_DB_PATH", "/app/live/live.db")
 
 
-def _read_state(connection: sqlite3.Connection) -> LiveState:
+def _read_state(connection: sqlite3.Connection, *, multi: bool = False) -> LiveState:
     row = connection.execute(
         """
         SELECT live_state.*, risk.max_daily_loss, risk.max_daily_buy_orders,
@@ -362,6 +369,13 @@ def _read_state(connection: sqlite3.Connection) -> LiveState:
     for field in ("enabled", "daily_halted", "buy_paused"):
         values[field] = bool(values[field])
     del values["id"]
+    if multi:
+        # No row means the original two-BUY pilot. Only an explicit NULL lifts its quota.
+        quota = connection.execute("SELECT max_daily_buy_orders FROM live_multi_quota WHERE id=1").fetchone()
+        general = values["max_daily_buy_orders"]
+        values["max_daily_buy_orders"] = quota[0] if quota else min(
+            SCALPING_PILOT_MAX_DAILY_BUYS, general if general is not None else SCALPING_PILOT_MAX_DAILY_BUYS,
+        )
     return LiveState(**values)
 
 
@@ -600,6 +614,7 @@ class LiveStore:
             connection.execute(_DECISION_SCHEMA)
             connection.execute(_ENTRY_COST_SCHEMA)
             connection.execute(_RISK_SCHEMA)
+            connection.execute(_MULTI_QUOTA_SCHEMA)
             connection.execute(_BUY_GATE_SCHEMA)
             connection.execute(_BUY_GATE_FENCE)
             connection.execute(_SETTINGS_AUDIT_SCHEMA)
@@ -619,9 +634,11 @@ class LiveStore:
             )
             connection.execute("INSERT INTO live_state (id) VALUES (1) ON CONFLICT (id) DO NOTHING")
 
-    def snapshot(self) -> LiveState:
+    def snapshot(self, *, multi: bool = False) -> LiveState:
         with closing(self._connect(read_only=True)) as connection:
-            return _read_state(connection)
+            if multi:
+                connection.execute("BEGIN")
+            return _read_state(connection, multi=multi)
 
     def scalping_entry(self) -> ScalpingOpenBuy | None:
         from .scalping_ai_live_data import latest_scalping_entry
@@ -767,6 +784,7 @@ class LiveStore:
         max_daily_buy_orders: int | None | _Unchanged = _KEEP_BUY_LIMIT,
         buy_paused: bool | None = None,
         actor: str = "system",
+        multi: bool = False,
     ) -> LiveState:
         if not order_limit.is_finite() or order_limit <= _ZERO:
             raise ValueError("The order limit must be positive and finite")
@@ -785,7 +803,7 @@ class LiveStore:
             raise ValueError("The daily BUY limit must be a nonnegative integer")
 
         with self._write() as connection:
-            state = _read_state(connection)
+            state = _read_state(connection, multi=multi)
             if expected_revision is not None and state.revision != expected_revision:
                 raise LiveSettingsConflict("Live trading settings changed")
             loss_limit = state.max_daily_loss if max_daily_loss is None else max_daily_loss
@@ -795,14 +813,21 @@ class LiveStore:
             after = LiveSettingsSnapshot(enabled, paused, order_limit, loss_limit, buy_limit)
             if before == after:
                 return state
-            if (loss_limit, buy_limit) != (state.max_daily_loss, state.max_daily_buy_orders):
+            if multi and buy_limit != state.max_daily_buy_orders:
+                connection.execute(
+                    """INSERT INTO live_multi_quota (id, max_daily_buy_orders) VALUES (1, ?)
+                       ON CONFLICT(id) DO UPDATE SET max_daily_buy_orders=excluded.max_daily_buy_orders""",
+                    (buy_limit,),
+                )
+            if loss_limit != state.max_daily_loss or (not multi and buy_limit != state.max_daily_buy_orders):
+                general_limit = _read_state(connection).max_daily_buy_orders if multi else buy_limit
                 connection.execute(
                     """
                     INSERT INTO live_risk_settings (id, max_daily_loss, max_daily_buy_orders) VALUES (1, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET max_daily_loss = excluded.max_daily_loss,
                                                   max_daily_buy_orders = excluded.max_daily_buy_orders
                     """,
-                    (None if loss_limit is None else str(loss_limit), buy_limit),
+                    (None if loss_limit is None else str(loss_limit), general_limit),
                 )
             if paused != state.buy_paused:
                 resumed_at = max(now_ms, state.buy_resumed_since_ms) if not paused else state.buy_resumed_since_ms
@@ -830,7 +855,7 @@ class LiveStore:
                 """,
                 (state.revision + 1, now_ms, actor, _write_settings_snapshot(before), _write_settings_snapshot(after)),
             )
-            return _read_state(connection)
+            return _read_state(connection, multi=multi)
 
     def settings_history(self, limit: int = 30) -> list[LiveSettingsAudit]:
         if type(limit) is not int or limit < 0:

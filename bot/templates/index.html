@@ -32,7 +32,7 @@
   <script src="/static/signal_quality.js?v=1" defer></script>
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
-  <script src="/static/live.js?v=10" defer></script>
+  <script src="/static/live.js?v=11" defer></script>
   <script src="/static/live_insights.js?v=1" defer></script>
   <script src="/static/live_watch.js?v=1" defer></script>
   <script src="/static/live_reconciliation.js?v=2" defer></script>
@@ -1376,7 +1376,11 @@
           <div><dt>Laba/rugi terealisasi</dt><dd id="trading-realized" class="pnl-value">—</dd></div>
           <div id="trading-day" hidden><dt>Estimasi hari ini (WIB)</dt><dd id="trading-daily-pnl" class="pnl-value">—</dd></div>
           <div><dt>Batas rugi harian (WIB)</dt><dd id="trading-daily-loss">—</dd></div>
-          <div><dt>Pembelian hari ini (WIB)</dt><dd id="trading-daily-buys">—</dd></div>
+            <div>
+              <dt>Pembelian hari ini (WIB)</dt>
+              <dd id="trading-daily-buys">—</dd>
+              <dd id="trading-quota-note" class="subtle" hidden></dd>
+            </div>
           <div><dt>Stop loss</dt><dd id="trading-stop-loss">—</dd></div>
         </dl>
         <p id="trading-multi-risk" class="subtle live-report-note" hidden>Bot memantau stop-loss dari bid terbaru dan menargetkan SELL dalam 15 menit. Koneksi putus atau volume tipis bisa menunda SELL. Kerugian aktual bisa melewati ambang.</p>
@@ -1395,7 +1399,7 @@
           <div class="trading-limit">
             <label for="trading-buy-cap">Maksimum pembelian harian</label>
             <input id="trading-buy-cap" name="max_daily_buy_orders" type="text" inputmode="numeric" autocomplete="off" aria-describedby="trading-buy-note" disabled>
-            <p id="trading-buy-note" class="subtle">Kosong berarti tanpa batas jumlah. Isi 0 untuk menjeda pembelian.</p>
+            <p id="trading-buy-note" class="subtle">Kosongkan untuk mengikuti batas pilot. Isi 0 untuk menjeda pembelian.</p>
           </div>
           <div class="trading-actions">
             <button id="trading-save" class="button" type="submit" disabled>Simpan pengaturan</button>

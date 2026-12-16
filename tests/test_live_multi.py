@@ -165,6 +165,45 @@ class MultiWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(_multi_unsettled(self.store))
         self.assertEqual(self.ledger.snapshot().daily_buys, 0)
 
+    async def test_no_count_cap_three_cycles_then_zero_stops_only_buy(self):
+        self.store.set_settings(True, D(8), self.now, max_daily_buy_orders=None, multi=True)
+        async def fill(*args, **kwargs):
+            return replace(await self.fill(*args, **kwargs), order_id=str(100 + self.post.await_count))
+
+        self.post.side_effect = fill
+        for i in range(3):
+            self.now = _NOW + 1_200_000 * i
+            report = _report()
+            report["last_observed_ms"] = self.now
+            report["coverage"]["ticker_ms"] = self.now - 50
+            report["markets"][0]["signal_ms"] = self.now - 2001
+            self.report.return_value = report
+            book = replace(_BOOK, quote_expires_ms=self.now + 9000)
+            self.book.return_value = book
+            self.worker._prices = AsyncMock(return_value={_NAME: book} if i else {})
+            await self.worker.tick(None)
+            self.assertEqual(self.post.await_count, 2 * i + 1)
+            self.assertEqual(self.ledger.snapshot(self.now).daily_buys, i + 1)
+            self.assertEqual(self.ledger.snapshot().market, _NAME)
+            if i == 2:
+                status = _public_live_status(self.store, self.worker.settings)
+                self.assertIsNone(status["max_daily_buy_orders"])
+                self.assertIsNone(status["effective_limits"]["max_daily_buy_orders"])
+                self.assertEqual(status["effective_limits"]["max_daily_loss_usdt"], "1")
+                self.store.set_settings(True, D(8), self.now, max_daily_buy_orders=0, multi=True)
+            self.now += 900_000
+            book = replace(book, quote_expires_ms=self.now + 9000)
+            self.book.return_value = book
+            self.worker._prices.return_value = {_NAME: book}
+            await self.worker.tick(None)
+            self.assertEqual(self.post.call_args.kwargs["side"], "SELL")
+            self.assertIsNone(self.ledger.snapshot().market)
+        self.report.reset_mock()
+        await self.worker.tick(None)
+        self.report.assert_not_called()
+        self.assertEqual(self.post.await_count, 6)
+        self.assertEqual(_public_live_status(self.store, self.worker.settings)["effective_limits"]["max_daily_buy_orders"], 0)
+
     async def test_fifteen_minute_exit_due_even_if_scanner_unavailable(self):
         await self.worker.tick(None)
         self.now += 900_000

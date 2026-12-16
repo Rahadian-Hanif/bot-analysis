@@ -33,7 +33,7 @@ def limits(control, settings):
     return (
         min(control.order_limit, settings.max_position_quote, Decimal(8)),
         min(control.daily_loss_limit(settings.max_daily_loss_quote), Decimal(1)),
-        min(2, control.max_daily_buy_orders if control.max_daily_buy_orders is not None else 2),
+        control.max_daily_buy_orders,
     )
 
 
@@ -220,7 +220,7 @@ class MultiWorker(LiveWorker):
     async def _entry(self, client, credentials, state, control, books):
         now = now_ms()
         cap, loss, daily = limits(control, self.settings)
-        if control.buy_paused or state.halted or state.daily_buys >= daily:
+        if control.buy_paused or state.halted or (daily is not None and state.daily_buys >= daily):
             self.activity("waiting", "BUY dijeda atau batas harian pilot multi-koin tercapai.")
             return
         if state.holdings.keys() - books.keys():
@@ -266,7 +266,7 @@ class MultiWorker(LiveWorker):
         await self._send(client, credentials, order, min(book.quote_expires_ms, stamp + SIGNAL_MAX_MS))
 
     async def tick(self, client):
-        control = self.store.snapshot()
+        control = self.store.snapshot(multi=True)
         state = self.ledger.snapshot(now_ms())
         self.busy = bool(state.pending or state.market)
         self.exit_due = None

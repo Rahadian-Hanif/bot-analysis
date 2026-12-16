@@ -493,8 +493,13 @@ class LiveSettingsUpdate(BaseModel):
     max_daily_buy_orders: int | None = Field(default=None, strict=True, ge=0, le=99_999_999)
 
 
+def _multi_pilot() -> bool:
+    return os.getenv("LIVE_MULTI_PILOT", "off").strip().lower() == "on"
+
+
 def _public_live_status(store: LiveStore, settings: Settings) -> dict:
-    state = store.snapshot()
+    multi_enabled = _multi_pilot()
+    state = store.snapshot(multi=True) if multi_enabled else store.snapshot()
     stop = store.stop_status()
     orders = [
         {key: format(value, "f") if isinstance(value, Decimal) else value for key, value in asdict(order).items()}
@@ -528,11 +533,15 @@ def _public_live_status(store: LiveStore, settings: Settings) -> dict:
         } if stop is not None else None,
         "orders": orders,
     }
-    if os.getenv("LIVE_MULTI_PILOT", "off").strip().lower() == "on":
+    if multi_enabled:
+        from .live_multi import limits
         from .multi_ledger import Ledger
         from .multi_signals import display
 
         now = time.time_ns() // 1_000_000
+        order_cap, loss_cap, quota = limits(state, settings)
+        result["effective_limits"] = dict(pilot=True, order_limit_usdt=format(order_cap, "f"),
+                                          max_daily_loss_usdt=format(loss_cap, "f"), max_daily_buy_orders=quota)
         multi = Ledger(store.path).report(now)
         multi.update(display(research_directory(), now))
         result.update(multi=multi, daily_buy_orders=multi["daily_buys"], daily_halted=multi["halted"],
@@ -692,7 +701,7 @@ def update_live_settings(body: LiveSettingsUpdate, request: Request, auth: Auth,
         store = LiveStore(live_database_path())
         store.set_settings(
             body.enabled, limit, time.time_ns() // 1_000_000, expected_revision=body.revision,
-            buy_paused=body.buy_paused, actor=actor, **risk,
+            buy_paused=body.buy_paused, actor=actor, multi=_multi_pilot(), **risk,
         )
         return _public_live_status(store, settings)
     except LiveSettingsConflict:

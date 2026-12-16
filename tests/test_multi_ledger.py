@@ -157,6 +157,42 @@ class MultiLedgerTests(unittest.TestCase):
         self.assertFalse(self.mark(_NEXT, DOGE="1").halted)
         self.assertEqual(self.buy(_SECOND, _NEXT).market, _SECOND)
 
+    def test_multi_quota_is_opt_in_audited_and_independent_of_btc(self):
+        old = self.btc.set_settings(True, D(8), _NOW, max_daily_buy_orders=2, max_daily_loss=D(1))
+        self.assertEqual(self.btc.snapshot(multi=True).max_daily_buy_orders, 2)
+        unlimited = self.btc.set_settings(True, D(8), _NOW, max_daily_buy_orders=None,
+                                          expected_revision=old.revision, multi=True)
+        self.assertIsNone(unlimited.max_daily_buy_orders)
+        self.assertEqual(self.btc.snapshot().max_daily_buy_orders, 2)
+        self.assertEqual(unlimited.max_daily_loss, D(1))
+        latest = self.btc.settings_history()[0]
+        self.assertEqual((latest.before.max_daily_buy_orders, latest.after.max_daily_buy_orders), (2, None))
+        for i in range(3):
+            now = _NOW + i * _BAR
+            if i:
+                self.mark(now, DOGE="1")
+            order = self.buy(now=now)
+            self.assertEqual(self.ledger.authorize(order.client_id, now), "allowed")
+            self.ledger.settle(order.client_id, _receipt(100 + i, 7, 7, fee="0.03"), now)
+            self.assertEqual(self.ledger.snapshot(now).daily_buys, i + 1)
+            self.mark(now + 1, DOGE="1")
+            with self.assertRaises(ValueError):
+                self.buy(_SECOND, now + 2)
+            sale = self.sell(now + 1000, quantity="6.9" if not i else "7")
+            self.ledger.settle(sale.client_id, _receipt(200 + i, sale.quantity, sale.quantity, fee="0.03"), now + 1001)
+        now = _NOW + 3 * _BAR
+        self.mark(now, DOGE="1")
+        self.assertEqual(self.ledger.report(now)["daily_buys"], 3)
+        self.assertLess(D(self.ledger.report(now)["daily_pnl_usdt"]), D("-0.17"))
+        self.btc.set_settings(True, D(8), now, max_daily_buy_orders=3, multi=True)
+        with self.assertRaises(ValueError):
+            self.buy(now=now)
+        self.btc.set_settings(True, D(8), now, max_daily_buy_orders=None, max_daily_loss=D("0.15"), multi=True)
+        self.assertTrue(self.mark(now + 1, DOGE="1").halted)
+        with self.assertRaises(ValueError):
+            self.buy(now=now + 1)
+        self.assertEqual(self.btc.snapshot().max_daily_buy_orders, 2)
+
     def test_legacy_fills_count_toward_daily_limit_and_pending_prevents_entry(self):
         legacy = self.btc.claim_order(side="BUY", candle_close=_NOW-10, created_ms=_NOW-5,
                                       price=D("1"), quantity=D("6"), expected_revision=self.controls.revision)

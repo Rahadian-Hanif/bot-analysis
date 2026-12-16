@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .live_exchange import MarketSnapshot, OrderReport
 from .live_store import (
-    SCALPING_DUST_FRACTION, SCALPING_DUST_MAX_USDT, SCALPING_PILOT_MAX_DAILY_BUYS,
+    SCALPING_DUST_FRACTION, SCALPING_DUST_MAX_USDT,
     SCALPING_PILOT_MAX_DAILY_LOSS, SCALPING_PILOT_MAX_ORDER, LiveStore,
     _apply_fill, _daily_buy_orders, _read_state, _with_fill,
 )
@@ -162,7 +162,7 @@ def _read(db, now: int | None = None) -> State:
 
 
 def _controls(db, now, revision, side):
-    live = _read_state(db)
+    live = _read_state(db, multi=True)
     if not live.enabled or live.revision != revision or live.enabled_since_ms >= now:
         raise ValueError("Pengaturan live berubah atau dinonaktifkan.")
     if db.execute("""SELECT EXISTS(SELECT 1 FROM live_orders WHERE status='pending')
@@ -184,8 +184,7 @@ def _check_buy(db, state, live, now, signal_ms):
             or not 0 < now - signal_ms <= 60_000
             or signal_ms <= max(live.enabled_since_ms, live.buy_resumed_since_ms)):
         raise ValueError("Menunggu sinyal baru dari candle 5 menit yang sudah ditutup.")
-    if (state.daily_buys >= SCALPING_PILOT_MAX_DAILY_BUYS
-            or live.max_daily_buy_orders is not None and state.daily_buys >= live.max_daily_buy_orders):
+    if live.max_daily_buy_orders is not None and state.daily_buys >= live.max_daily_buy_orders:
         raise ValueError("Batas BUY harian tercapai.")
     return Decimal(db.execute("SELECT loss_limit FROM multi_state WHERE id=1").fetchone()[0])
 

@@ -17,6 +17,7 @@
   const confirm = field("confirm");
   const btcReports = field("btc-reports");
   const btcBuyNote = field("buy-toggle-note").textContent;
+  const btcGeneralNote = field("general-note").textContent;
   const orderLabels = {
     pending: "Menunggu hasil",
     processing: "Diproses",
@@ -217,6 +218,9 @@
       : "Order otomatis BTC/USDT memakai saldo spot Tokocrypto.");
     text("settings-title", multi ? "Posisi dan batas pilot multi-koin" : "Pengaturan order riil");
     text("orders-title", multi ? "Order riil pilot BTC sebelumnya" : "Order riil terakhir");
+    text("general-note", multi
+      ? "Kuota BUY harian hanya berlaku untuk pilot multi-koin. Batas nominal per BUY dan rugi harian tetap berlaku."
+      : btcGeneralNote);
     text("buy-toggle-note", multi
       ? "Jeda BUY tetap mengizinkan SELL. Jeda semua menghentikan BUY dan SELL baru, termasuk stop-loss. Bot tetap memeriksa order yang sudah dikirim."
       : btcBuyNote);
@@ -288,7 +292,10 @@
     }
     // Editing uses the stored general values. Readouts reflect the worker's tighter pilot ceilings.
     const limits = data.effective_limits ?? data;
-    field("general-note").hidden = !limits.pilot;
+    field("general-note").hidden = !limits.pilot && !multi;
+    text("buy-note", multi
+      ? "Kosongkan untuk BUY tanpa kuota harian. Isi angka untuk membatasi jumlah BUY, atau 0 untuk menjeda BUY."
+      : (limits.pilot ? "Kosongkan untuk mengikuti batas pilot BTC." : "Kosong berarti tanpa batas jumlah.") + " Isi 0 untuk menjeda pembelian.");
     text("cap-note", limits.pilot
       ? `Batas efektif pilot ${amount(limits.order_limit_usdt, "USDT")}, termasuk biaya.`
       : `Batas tersimpan ${amount(data.order_limit_usdt, "USDT")}, termasuk biaya.`);
@@ -317,8 +324,15 @@
     text("daily-loss", amount(limits.max_daily_loss_usdt, "USDT"));
     const buys = multi ? multi.daily_buys : data.daily_buy_orders;
     const used = buys == null ? "—" : countFormat.format(buys);
-    const limit = limits.max_daily_buy_orders == null ? "" : ` / ${countFormat.format(limits.max_daily_buy_orders)}`;
+    const quota = limits.max_daily_buy_orders;
+    const limit = quota == null ? "" : ` / ${countFormat.format(quota)}`;
     text("daily-buys", `${used}${limit}`);
+    let quotaNote = "";
+    if (multi && quota === null) quotaNote = "Tanpa kuota";
+    else if (multi && quota === 0) quotaNote = "BUY dijeda";
+    else if (multi && buys != null && quota > 0 && buys >= quota) quotaNote = "Kuota tercapai";
+    field("quota-note").hidden = !quotaNote;
+    text("quota-note", quotaNote);
     text("stop-loss", amount(data.stop_loss_pct, "%"));
     renderStop(data.intrabar_stop);
     renderOrders(data.orders ?? []);
@@ -492,11 +506,17 @@
     const purchase = amount(confirmation.order_limit_usdt, "USDT");
     const loss = amount(confirmation.max_daily_loss_usdt ?? snapshot.max_daily_loss_usdt, "USDT");
     const number = Object.hasOwn(confirmation, "max_daily_buy_orders") ? confirmation.max_daily_buy_orders : snapshot.max_daily_buy_orders;
-    const count = number === null ? "tanpa batas jumlah pembelian" : `maksimal ${countFormat.format(number)} pembelian per hari`;
+    let count;
+    if (number === 0) count = "Kuota 0 menjeda BUY baru";
+    else if (number != null) count = `Maksimal ${countFormat.format(number)} BUY per hari (WIB)`;
+    else if (snapshot.multi) count = "Tanpa kuota BUY harian. Bot dapat membeli lagi setelah posisi ditutup jika syarat BUY terpenuhi";
+    else count = snapshot.effective_limits?.pilot ? "Jumlah BUY mengikuti batas pilot BTC" : "Jumlah pembelian tidak dibatasi";
     const buyNote = snapshot.buy_paused ? " BUY masih dijeda." : "";
-    const pilotNote = snapshot.effective_limits?.pilot ? " Batas pilot yang lebih rendah tetap berlaku." : "";
+    const pilotNote = snapshot.multi
+      ? " Kuota ini khusus pilot multi-koin. Batas nominal dan rugi pilot yang lebih rendah tetap berlaku."
+      : snapshot.effective_limits?.pilot ? " Batas pilot yang lebih rendah tetap berlaku." : "";
     const scope = snapshot.multi ? "multi-koin dari Full Market Scanner" : "BTC/USDT";
-    text("confirm-detail", `Batas umum order riil ${scope} sebesar ${purchase} per pembelian termasuk biaya, batas rugi ${loss} per hari, dan ${count}.${pilotNote}${buyNote}`);
+    text("confirm-detail", `Batas umum order riil ${scope} sebesar ${purchase} per pembelian termasuk biaya dan batas rugi ${loss} per hari. ${count}.${pilotNote}${buyNote}`);
     confirm.returnValue = "";
     confirm.showModal();
   });

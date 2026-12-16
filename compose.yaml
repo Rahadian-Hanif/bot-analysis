@@ -279,6 +279,21 @@ services:
       - research-data:/app/research
     command: ["python", "-m", "bot.sell_timing"]
 
+  live-watch:
+    <<: *python-service
+    profiles: [research]
+    environment:
+      LIVE_DB_PATH: /app/live/live.db
+      RESEARCH_DIR: /app/research
+      LIVE_SCALPING_PILOT: "${LIVE_SCALPING_PILOT:-off}"
+      LIVE_FEE_BPS: "${LIVE_FEE_BPS:-40.44}"
+      STOP_LOSS_PCT: "${STOP_LOSS_PCT:-3}"
+      MAX_DAILY_LOSS_QUOTE: "${MAX_DAILY_LOSS_QUOTE:-30}"
+    volumes:
+      - live-data:/app/live:ro
+      - research-data:/app/research
+    command: ["python", "-m", "bot.live_watch"]
+
   live-shadow:
     <<: *python-service
     profiles: [research]

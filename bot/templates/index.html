@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title>Dashboard · Bot Analisis Tokocrypto</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/dashboard.css?v=19">
+  <link rel="stylesheet" href="/static/dashboard.css?v=20">
   <script src="/static/dashboard.js?v=4" defer></script>
   <script src="/static/evaluation.js?v=4" defer></script>
   <script src="/static/market_scanner.js?v=3" defer></script>
@@ -31,7 +31,8 @@
   <script src="/static/signal_quality.js?v=1" defer></script>
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
-  <script src="/static/live.js?v=8" defer></script>
+  <script src="/static/live.js?v=9" defer></script>
+  <script src="/static/live_watch.js?v=1" defer></script>
   <script src="/static/live_reconciliation.js?v=1" defer></script>
   <script src="/static/live_journal.js?v=1" defer></script>
   <script src="/static/live_pnl_attribution.js?v=1" defer></script>
@@ -1251,6 +1252,9 @@
       </header>
       <nav class="section-links" aria-label="Bagian trading live">
         <button type="button" data-dashboard-jump="trading-controls">Pengaturan</button>
+        <button type="button" data-dashboard-jump="live-watch">Risiko live</button>
+        <button type="button" data-dashboard-jump="live-watch-tracker">Keputusan</button>
+        <button type="button" data-dashboard-jump="live-watch-exits">Exit Shadow 30/45</button>
         <button type="button" data-dashboard-jump="live-journal">Jurnal posisi</button>
         <button type="button" data-dashboard-jump="live-pnl-attribution">Analisis P&amp;L</button>
         <button type="button" data-dashboard-jump="live-sell-audit">Audit SELL</button>
@@ -1280,7 +1284,8 @@
           <div><dt>Pembelian hari ini (WIB)</dt><dd id="trading-daily-buys">—</dd></div>
           <div><dt>Stop loss</dt><dd id="trading-stop-loss">—</dd></div>
         </dl>
-        <form id="trading-settings" class="trading-settings">
+        <p id="trading-general-note" class="subtle live-report-note" hidden>Formulir ini mengatur batas umum. Pilot memakai batas yang lebih rendah antara batas umum dan batas pilot.</p>
+        <form id="trading-settings" class="trading-settings" aria-label="Batas umum order riil">
           <div class="trading-limit">
             <label for="trading-cap">Maksimum per pembelian (USDT)</label>
             <input id="trading-cap" name="order_limit_usdt" type="text" inputmode="decimal" autocomplete="off" aria-describedby="trading-cap-note" required disabled>
@@ -1304,6 +1309,59 @@
             <button id="trading-pause" class="button" type="button" hidden>Jeda semua</button>
           </div>
         </form>
+      </section>
+
+      <section id="live-watch" class="panel history-panel live-report" aria-labelledby="live-watch-title" aria-busy="false">
+        <div class="panel-heading">
+          <h2 id="live-watch-title">Live Risk Dashboard</h2>
+          <button class="button" id="live-watch-refresh" type="button" aria-label="Segarkan risiko, keputusan dan simulasi live">Segarkan</button>
+        </div>
+        <p id="live-watch-status" class="health live-report-note" role="status">Memuat risiko live…</p>
+        <div id="live-watch-data" hidden>
+          <dl class="order-preview-values" aria-label="Risiko dan batas efektif hari ini dalam WIB">
+            <div><dt>BUY hari ini (WIB)</dt><dd id="live-watch-buys"></dd><dd id="live-watch-quota" class="subtle"></dd></div>
+            <div><dt>P&amp;L harian (estimasi)</dt><dd id="live-watch-pnl" class="pnl-value"></dd><dd id="live-watch-limit" class="subtle"></dd></div>
+            <div><dt>Jarak ke ambang rugi</dt><dd id="live-watch-headroom"></dd><dd id="live-watch-stop" class="subtle"></dd></div>
+            <div><dt>Eksposur BTC</dt><dd id="live-watch-exposure"></dd><dd id="live-watch-quantity" class="subtle"></dd></div>
+          </dl>
+          <p id="live-watch-reference" class="subtle live-report-note"></p>
+          <p id="live-watch-updated" class="subtle live-report-note"></p>
+
+          <section id="live-watch-tracker" aria-labelledby="live-watch-tracker-title">
+            <div class="panel-heading">
+              <h3 id="live-watch-tracker-title">Live Decision Tracker</h3>
+              <span class="subtle" id="live-watch-counts"></span>
+            </div>
+            <p class="subtle live-report-note">12 catatan terbaru (WIB). “Bot” menunjukkan keputusan yang tercatat. “Pengamat” menafsirkan candle 5 menit secara terpisah dan tidak mengonfirmasi tindakan bot.</p>
+            <p id="live-watch-last-buy" class="live-report-note" hidden></p>
+            <p id="live-watch-no-decisions" class="live-report-note">Menunggu candle pertama yang ditutup setelah pemantauan dimulai.</p>
+            <ol id="live-watch-decisions" aria-label="Sinyal, tren dan alasan keputusan terbaru" tabindex="0" hidden></ol>
+          </section>
+
+          <section id="live-watch-exits" aria-labelledby="live-watch-exits-title">
+            <div class="panel-heading">
+              <h3 id="live-watch-exits-title">Live Exit Shadow · 30 dan 45 menit</h3>
+              <span class="subtle" id="live-watch-positions"></span>
+            </div>
+            <p class="subtle live-report-note">Simulasi meneruskan pengamatan setelah SELL aktual tanpa mengirim order. Batas pegang 15 menit diganti dengan satu pemeriksaan rugi setelah biaya pada menit ke-30 atau ke-45. Sinyal SELL dan proteksi bisa menutup posisi lebih awal.</p>
+            <p id="live-watch-no-exits" class="live-report-note">Menunggu BUY pilot riil pertama yang terisi sejak pemantauan dimulai.</p>
+            <div id="live-watch-comparison" hidden>
+              <div class="table-scroll" role="region" aria-label="Perbandingan neto setelah biaya dalam USDT" tabindex="0">
+                <table>
+                  <thead><tr><th scope="col">Hasil setelah biaya</th><th scope="col" class="number">30 menit</th><th scope="col" class="number">45 menit</th></tr></thead>
+                  <tbody id="live-watch-summary"></tbody>
+                </table>
+              </div>
+              <p class="subtle live-report-note">Total hanya mencakup pasangan yang bisa dibandingkan untuk tiap durasi. Selisih positif berarti simulasi lebih baik. Nilai tahan penuh memakai bid pada akhir durasi tanpa SELL lebih awal.</p>
+              <div class="table-scroll" role="region" aria-label="Neto per posisi dari BUY riil dalam USDT" tabindex="0">
+                <table>
+                  <thead><tr><th scope="col">BUY (WIB)</th><th scope="col" class="number">Aktual</th><th scope="col">Simulasi 30 menit</th><th scope="col">Simulasi 45 menit</th></tr></thead>
+                  <tbody id="live-watch-rows"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        </div>
       </section>
 
       <section id="live-reconciliation" class="panel history-panel live-report" aria-labelledby="live-reconciliation-title" aria-busy="false">

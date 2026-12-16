@@ -38,6 +38,8 @@ from .live_pnl_attribution import attribution_report
 from .live_reconciliation_source import load_reconciliation
 from .live_shadow import read_shadow_report
 from .live_store import LiveSettingsConflict, LiveStore, live_database_path
+from .live_watch import read_watch_report
+from .live_watch_risk import effective_limits
 from .loss_exit import read_loss_exit_report
 from .market_scanner import read_scanner_report
 from .meme_paper import read_meme_paper_report
@@ -490,6 +492,7 @@ def _public_live_status(store: LiveStore, settings: Settings) -> dict:
     return {
         "enabled": state.enabled,
         "buy_paused": state.buy_paused,
+        "effective_limits": effective_limits(state, settings),
         "order_limit_usdt": format(state.order_limit, "f"),
         "revision": state.revision,
         "activity_state": state.activity_state,
@@ -562,6 +565,14 @@ def live_sell_timing() -> dict | None:
         return read_sell_timing_report()
     except (OSError, sqlite3.Error, ValueError, ArithmeticError):
         raise HTTPException(503, "Audit waktu jual BTC sementara tidak tersedia.") from None
+
+
+@app.get("/api/trading/live/watch", dependencies=[Depends(require_login)])
+def live_watch_report() -> dict:
+    try:
+        return read_watch_report(LiveStore(live_database_path()), Settings.from_env())
+    except (OSError, sqlite3.Error, ValueError, ArithmeticError):
+        raise HTTPException(503, "Pemantauan pilot BTC sementara tidak tersedia.") from None
 
 
 @app.get("/api/trading/live/shadow", dependencies=[Depends(require_login)])

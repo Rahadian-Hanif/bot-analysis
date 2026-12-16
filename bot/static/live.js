@@ -180,7 +180,12 @@
       lossCap.value = data.max_daily_loss_usdt.replace(".", ",");
       buyCap.value = data.max_daily_buy_orders ?? "";
     }
-    text("cap-note", `Batas tersimpan ${amount(data.order_limit_usdt, "USDT")}, termasuk biaya.`);
+    // Editing uses the stored general values. Readouts reflect the worker's tighter pilot ceilings.
+    const limits = data.effective_limits ?? data;
+    field("general-note").hidden = !limits.pilot;
+    text("cap-note", limits.pilot
+      ? `Batas efektif pilot ${amount(limits.order_limit_usdt, "USDT")}, termasuk biaya.`
+      : `Batas tersimpan ${amount(data.order_limit_usdt, "USDT")}, termasuk biaya.`);
     field("mode").dataset.state = data.enabled ? "ready" : "waiting";
     text("mode", data.enabled ? "Live diaktifkan" : "Pengiriman order dijeda");
     field("buy-toggle-note").hidden = !data.enabled;
@@ -195,9 +200,9 @@
     text("realized", amount(data.realized_pnl_usdt, "USDT"));
     const realized = Number(data.realized_pnl_usdt);
     field("realized").dataset.pnl = realized > 0 ? "gain" : realized < 0 ? "loss" : "flat";
-    text("daily-loss", amount(data.max_daily_loss_usdt, "USDT"));
+    text("daily-loss", amount(limits.max_daily_loss_usdt, "USDT"));
     const used = countFormat.format(data.daily_buy_orders);
-    const limit = data.max_daily_buy_orders === null ? "" : ` / ${countFormat.format(data.max_daily_buy_orders)}`;
+    const limit = limits.max_daily_buy_orders == null ? "" : ` / ${countFormat.format(limits.max_daily_buy_orders)}`;
     text("daily-buys", `${used}${limit}`);
     text("stop-loss", amount(data.stop_loss_pct, "%"));
     renderStop(data.intrabar_stop);
@@ -367,7 +372,8 @@
     const number = Object.hasOwn(confirmation, "max_daily_buy_orders") ? confirmation.max_daily_buy_orders : snapshot.max_daily_buy_orders;
     const count = number === null ? "tanpa batas jumlah pembelian" : `maksimal ${countFormat.format(number)} pembelian per hari`;
     const buyNote = snapshot.buy_paused ? " BUY masih dijeda." : "";
-    text("confirm-detail", `Order riil BTC/USDT memakai batas ${purchase} per pembelian termasuk biaya, batas rugi ${loss} per hari, dan ${count}.${buyNote}`);
+    const pilotNote = snapshot.effective_limits?.pilot ? " Batas pilot yang lebih rendah tetap berlaku." : "";
+    text("confirm-detail", `Batas umum order riil BTC/USDT sebesar ${purchase} per pembelian termasuk biaya, batas rugi ${loss} per hari, dan ${count}.${pilotNote}${buyNote}`);
     confirm.returnValue = "";
     confirm.showModal();
   });

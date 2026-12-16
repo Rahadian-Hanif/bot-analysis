@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import httpx
 
-from bot.full_feed import Feed, Public
+from bot.full_feed import Feed, Public, _quiet_delay
 from bot.full_stream import MarketStream
 from bot.training_strategy import BAR_MS
 from tests.test_full_universe import _CONFIG, _NOW, _row
@@ -46,8 +46,6 @@ class FullFeedTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(429, headers={"Retry-After": "12"})
         if url.path == "/open/v1/common/symbols":
             result = {"code": 0, "data": {"list": self.rows}}
-        elif url.path == "/open/v1/common/time":
-            result = {"code": 0, "timestamp": self.now}
         elif url.path == "/api/v1/depth":
             result = {
                 "symbol": "WRONG" if "wrong" in self.fail else p["symbol"],
@@ -64,6 +62,10 @@ class FullFeedTests(unittest.IsolatedAsyncioTestCase):
         else:
             raise AssertionError(str(url))
         return httpx.Response(200, headers=headers, json=result)
+
+    def test_history_requests_avoid_close_and_live_checks(self):
+        for offset, wait in [(0, 90), (1, 89), (89, 1), (90, 0), (239, 0), (240, 150), (299, 91)]:
+            self.assertEqual(_quiet_delay(_NOW + offset * 1000), wait)
 
     async def test_venues_use_separate_books_and_only_final_five_minute_candles(self):
         books, candles, coverage = await self.feed.snapshot(set())

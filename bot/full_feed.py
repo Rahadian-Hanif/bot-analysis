@@ -11,7 +11,7 @@ from .forward_paper import ForwardConfig
 from .full_stream import MarketStream
 from .full_universe import Pair, Ticker, eligible, parse_universe, shortlist
 from .live_exchange import MarketSnapshot, VenueError, _amount, _backoff, _best_level
-from .market import Candle, _TIME_URL, _closed_candles
+from .market import Candle, _closed_candles
 from .quote_paper import _now_ms
 from .scalping_paper import _expected_close
 from .scanner_activity import _with_activity
@@ -32,22 +32,36 @@ def endpoint(pair: Pair, resource: str) -> str:
     return (_PUBLIC if pair.kind == 1 else _NEXT) + "/" + resource
 
 
+def _quiet_delay(now: int) -> float:
+    # Other bots fetch market data at 5m closes. Keep the first 90 and last 60 seconds clear.
+    phase = now % BAR_MS
+    if phase < 90_000:
+        return (90_000 - phase) / 1000
+    if phase >= BAR_MS - 60_000:
+        return (BAR_MS + 90_000 - phase) / 1000
+    return 0
+
+
 class Public:
-    def __init__(self, client: httpx.AsyncClient, *, spacing: float = 8.0):
+    def __init__(self, client: httpx.AsyncClient, *, spacing: float = 15.0):
         self.client = client
         self.lanes = asyncio.Semaphore(3)
         self.pace = asyncio.Lock()
         self.spacing = spacing
-        self.next_request = 0
+        self.next_request_ms = 0
         self.resume_ms = 0
 
     async def get(self, url: str, **params) -> httpx.Response:
         if url.startswith(_PUBLIC):
             # Only candle backfills use the main REST venue. Leave quotes to WebSocket.
             async with self.pace:
-                loop = asyncio.get_running_loop()
-                await asyncio.sleep(max(0, self.next_request - loop.time()))
-                self.next_request = loop.time() + self.spacing
+                while self.spacing:
+                    now = _now_ms()
+                    delay = max(_quiet_delay(now), (max(self.next_request_ms, self.resume_ms) - now) / 1000)
+                    if not delay:
+                        break
+                    await asyncio.sleep(delay)
+                self.next_request_ms = _now_ms() + int(self.spacing * 1000)
         async with self.lanes:
             if _now_ms() < self.resume_ms:
                 raise ValueError("Waiting for public feed rate limit")
@@ -55,6 +69,8 @@ class Public:
             delay = _backoff(response)
             if delay:
                 self.resume_ms = max(self.resume_ms, _now_ms() + 1000 * delay)
+                if url.startswith(_PUBLIC):
+                    self.next_request_ms = max(self.next_request_ms, _now_ms() + 900_000)
                 logger.warning("Public scanner paused for %ds", delay)
             response.raise_for_status()
             return response
@@ -145,18 +161,10 @@ class Feed:
                 if not self.pairs or now - self.universe_ms >= 2 * _HOUR:
                     self.reason = "Menunggu daftar pasangan USDT yang valid."
                     return
-        try:
-            tickers = self.stream.tickers(now)
-            if not tickers:
-                self.reason = "Menunggu harga dan volume dari WebSocket."
-                return
-            clock = (await self.api.get(_TIME_URL)).json()
-            stamp = clock.get("timestamp") if isinstance(clock, dict) else None
-            if type(stamp) is not int or stamp < end or abs(stamp - _now_ms()) > 10_000:
-                raise ValueError("Exchange clock delayed")
-        except _ERRORS as error:
-            self.reason = "Menunggu ringkasan pasar USDT terkini."
-            logger.warning("Full market ranking delayed (%s)", type(error).__name__)
+        # Each main ticker already carries exchange event time and close time.
+        tickers = self.stream.tickers(now)
+        if not tickers:
+            self.reason = "Menunggu harga dan volume dari WebSocket."
             return
         alternate = [p for p in self.pairs.values() if p.kind == 3 and p.rules]
         for value in await asyncio.gather(*(_next_ticker(self.api, p, end) for p in alternate), return_exceptions=True):

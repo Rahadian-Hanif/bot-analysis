@@ -78,6 +78,7 @@ async def run() -> None:
     async with httpx.AsyncClient(timeout=6, trust_env=False, follow_redirects=False) as client:
         api = Public(client)
         feed = Feed(api, config)
+        stream = asyncio.create_task(feed.stream.run())
         bank = ModelBank(directory, cutoff, api, Scanner(config, {}))
         while _now_ms() < config.ends_ms:
             tick = time.monotonic()
@@ -90,14 +91,12 @@ async def run() -> None:
             delay = QUOTE_INTERVAL_SECONDS - (time.monotonic() - tick)
             if deadline and deadline > now:
                 delay = min(delay, (deadline - now) / 1000)
-            # Give the existing services priority after an exchange throttle.
-            if api.resume_ms > now:
-                delay = max(300, (api.resume_ms - now) / 1000)
-                api.resume_ms = now + int(delay * 1000)
+            # REST backoff must never stop the paper exit loop on streaming quotes.
             await asyncio.sleep(max(1, delay))
-        for _, task in bank.pending.values():
+        tasks = [stream, *feed.pending.values(), *(task for _, task in bank.pending.values())]
+        for task in tasks:
             task.cancel()
-        await asyncio.gather(*(task for _, task in bank.pending.values()), return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
     logger.info("Full scanner comparison finished")
     await asyncio.Event().wait()
 

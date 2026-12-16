@@ -1,12 +1,15 @@
 import tempfile
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
 from bot.adaptive_strategy import HOLD_MS
 from bot.full_scanner_store import FullScannerStore
+from bot.live_worker import FEE_RESERVE
 from bot.scanner_feed import MARKETS
+from bot.scanner_strategy import Portfolio
 from tests.test_quote_paper import _START, _quote
 
 
@@ -107,6 +110,35 @@ class FullScannerStoreTests(unittest.TestCase):
         self.assertIn(_ALT, self.store.required())
         held = self.observe(end + _BAR, names=(_NEXT,), buys=(_NEXT,), missing=(_ALT,))
         self.assertEqual(held["arms"]["full"]["buys"], 1)
+
+    def test_missing_dust_mark_defers_wib_reference_but_does_not_delay_an_open_exit(self):
+        def wallet():
+            with closing(self.store._connect(read_only=True)) as db:
+                return Portfolio.decode(db.execute("SELECT full FROM progress").fetchone()[0])
+
+        self.observe(_NOW, buys=(_ALT,))
+        self.observe(_NOW + HOLD_MS)
+        previous = wallet().arm.portfolio
+        tomorrow = _NOW + 86_400_000
+        for stamp in (tomorrow, tomorrow + 5_000):
+            result = self.observe(stamp, names=(_NEXT,), buys=(_NEXT,), missing=(_ALT,))
+            self.assertEqual(wallet().arm.portfolio, previous)
+            self.assertIsNone(result["arms"]["full"]["net_usdt"])
+            self.assertEqual(sum(e["action"] == "SKIP" for e in result["decisions"]), 1)
+            self.assertEqual(result["decisions"][0]["reason"], "Menunggu harga sisa aset.")
+        fresh = tomorrow + 15_000
+        self.observe(fresh, names=(_NEXT,), buys=(_NEXT,), overrides={_ALT: _quote("150", "150.01", fresh)})
+        marked = wallet()
+        self.assertIsNone(marked.open_market)
+        lot = marked.holdings[_ALT]
+        self.assertNotEqual(marked.arm.portfolio.day, previous.day)
+        self.assertEqual(marked.arm.portfolio.daily_reference,
+                         previous.realized + (lot.quantity * Decimal(150) * (1 - FEE_RESERVE) - lot.cost))
+        self.observe(tomorrow + _BAR, names=(_NEXT,), buys=(_NEXT,))
+        self.assertEqual(wallet().open_market, _NEXT)
+        self.observe(tomorrow + _BAR + HOLD_MS, names=(_NEXT,), missing=(_ALT,))
+        self.assertIsNone(wallet().open_market)
+        self.assertEqual(wallet().arm.portfolio.sells, 2)
 
     def test_global_failure_stale_quotes_and_obsolete_signals_cannot_trigger_orders(self):
         blocked = self.observe(_NOW, buys=(_ALT,), reason="Harga terlambat.")

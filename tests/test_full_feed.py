@@ -1,4 +1,3 @@
-import json
 import unittest
 from decimal import Decimal
 from email.utils import formatdate
@@ -7,8 +6,9 @@ from unittest.mock import patch
 import httpx
 
 from bot.full_feed import Feed, Public
+from bot.full_stream import MarketStream
 from bot.training_strategy import BAR_MS
-from tests.test_full_universe import _CONFIG, _NOW, _quote, _row
+from tests.test_full_universe import _CONFIG, _NOW, _row
 
 
 class FullFeedTests(unittest.IsolatedAsyncioTestCase):
@@ -23,6 +23,20 @@ class FullFeedTests(unittest.IsolatedAsyncioTestCase):
         client = httpx.AsyncClient(transport=httpx.MockTransport(self.handle))
         self.addAsyncCleanup(client.aclose)
         self.feed = Feed(Public(client, spacing=0), _CONFIG)
+        self.feed.stream = MarketStream()
+        original = self.feed.stream.tickers
+
+        def tickers(now):
+            if "tickers" in self.fail:
+                return {}
+            for key in ("BTC", "ATH", "BIG", "NEW", "FOREIGN"):
+                symbol = key + "USDT"
+                data = dict(e="24hrTicker", E=now, C=now, s=symbol, c="100", P="3", q="1000000",
+                            b="99.99", a="100", B="5", A="6")
+                self.feed.stream._accept(dict(stream=symbol.lower() + "@ticker", data=data),
+                                         self.feed.stream._symbols, now)
+            return original(now)
+        self.feed.stream.tickers = tickers
 
     def handle(self, request):
         self.requests.append(request)
@@ -34,17 +48,6 @@ class FullFeedTests(unittest.IsolatedAsyncioTestCase):
             result = {"code": 0, "data": {"list": self.rows}}
         elif url.path == "/open/v1/common/time":
             result = {"code": 0, "timestamp": self.now}
-        elif url.path == "/api/v3/ticker/24hr":
-            if "tickers" in self.fail:
-                raise httpx.ReadTimeout("delayed summary", request=request)
-            # The upstream main server also knows non-Tokocrypto listings and an unrelated ATH.
-            result = [_quote(name, closeTime=self.now) for name in ("BTC", "ATH", "BIG", "NEW", "FOREIGN")]
-        elif url.path == "/api/v3/ticker/bookTicker":
-            if "old" in self.fail:
-                headers["Age"] = "12"
-            result = [_quote(symbol[:-4]) for symbol in json.loads(p["symbols"])]
-            if "duplicate" in self.fail:
-                result.append(_quote("BTC"))
         elif url.path == "/api/v1/depth":
             result = {
                 "symbol": "WRONG" if "wrong" in self.fail else p["symbol"],
@@ -84,8 +87,7 @@ class FullFeedTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(int(url.params["endTime"]), _NOW - 1)
                 alternate = url.params["symbol"] == "ATHUSDT"
                 self.assertEqual(url.host, "cloudme-toko.2meta.app" if alternate else "www.tokocrypto.site")
-            if url.path.endswith("/bookTicker"):
-                self.assertEqual(json.loads(url.params["symbols"]), ["BTCUSDT"])
+            self.assertNotIn("/ticker/", url.path)
 
     async def test_universe_refresh_replaces_delisted_assets_and_discovers_new_pairs(self):
         await self.feed.snapshot(set())
@@ -106,7 +108,7 @@ class FullFeedTests(unittest.IsolatedAsyncioTestCase):
         self.now += 15_000
         books, _, _ = await self.feed.snapshot(set())
         self.assertEqual(books, {})
-        self.fail = {"duplicate"}
+        self.fail.clear()
         books, _, _ = await self.feed.snapshot(set())
         self.assertEqual(set(books), {"ATH/USDT"})
 
@@ -117,10 +119,15 @@ class FullFeedTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("BTC/USDT", books)
         self.fail = {"tickers"}
         self.now += BAR_MS
+        self.feed.stream._accept(dict(stream="btcusdt@ticker", data=dict(
+            e="24hrTicker", E=self.now, C=self.now, s="BTCUSDT", c="100", P="3", q="10000",
+            b="99.99", a="100", B="5", A="6",
+        )), self.feed.stream._symbols, self.now)
         books, _, coverage = await self.feed.snapshot({"ATH/USDT"})
         self.assertTrue(coverage["reason"])
         self.assertEqual(coverage["tickers"], 0)
         self.assertIn("ATH/USDT", books)
+        self.assertIn("BTC/USDT", books)
         self.fail.clear()
         _, candles, coverage = await self.feed.snapshot(set())
         self.assertIsNone(coverage["reason"])

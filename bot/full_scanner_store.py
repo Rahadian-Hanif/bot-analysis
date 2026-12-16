@@ -77,6 +77,26 @@ def _step(
             reason = _depth_block(book, config)
             if reason:
                 row.update(admitted=False, reason=reason)
+    if wallet.open_market is None and wallet.holdings.keys() - quotes.keys():
+        # A partial mark must not set the new WIB day's risk reference or drawdown.
+        # Consume each blocked signal once, but leave active positions on the exit path below.
+        events = []
+        for row in rows:
+            if row.get("signal") != "BUY":
+                continue
+            name, stamp = row["market"], row["signal_ms"]
+            if row["admitted"]:
+                row.update(admitted=False, reason="Menunggu harga sisa aset.")
+            if stamp <= wallet.seen.get(name, 0):
+                continue
+            wallet.seen[name] = stamp
+            wallet.arm.buy_signals += 1
+            events.append(dict(
+                action="SKIP", market=name, observed_ms=now, signal_ms=stamp, reason=row["reason"],
+                probability=row.get("probability"), estimated_net_usdt=row.get("estimated_net_usdt"),
+                assessment=row,
+            ))
+        return events, ready, True
     events = wallet.step(config, quotes, rows, now) if quotes else []
     return events, ready, bool(wallet.holdings.keys() - quotes.keys())
 

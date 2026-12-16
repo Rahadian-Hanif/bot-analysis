@@ -32,6 +32,7 @@ from .forward_paper import ForwardStore
 from .hold_trial import read_hold_report
 from .live_evaluation import live_evaluation
 from .live_execution import execution_report
+from .live_insights import read_insights
 from .live_journal import JournalFill, position_journal
 from .live_learning_paper import read_live_learning_report
 from .live_pnl_attribution import attribution_report
@@ -565,6 +566,14 @@ def live_sell_timing() -> dict | None:
         return read_sell_timing_report()
     except (OSError, sqlite3.Error, ValueError, ArithmeticError):
         raise HTTPException(503, "Audit waktu jual BTC sementara tidak tersedia.") from None
+
+
+@app.get("/api/trading/live/insights", dependencies=[Depends(require_login)])
+def live_insights_report() -> dict:
+    try:
+        return read_insights()
+    except (OSError, sqlite3.Error, ValueError, ArithmeticError):
+        raise HTTPException(503, "Ringkasan ekuitas dan kondisi pasar belum tersedia.") from None
 
 
 @app.get("/api/trading/live/watch", dependencies=[Depends(require_login)])

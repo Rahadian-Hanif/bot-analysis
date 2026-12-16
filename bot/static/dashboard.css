@@ -384,7 +384,46 @@ tbody tr:hover { background: #142237; }
 .live-report .table-scroll:focus-visible { outline-offset: -2px; }
 .live-report-note { margin-top: 10px; line-height: 1.5; }
 .live-report-note[data-state="error"] { color: var(--sell); }
-#live-watch-status { white-space: normal; }
+#live-insights-status, #live-watch-status { white-space: normal; }
+#live-insights-data { container-type: inline-size; }
+#live-insights .insight-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+@container (min-width: 512px) and (max-width: 773px) {
+  .insight-grid > section:last-child { grid-column: 1 / -1; }
+}
+.insight-grid > section {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 15px;
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.insight-grid h3 { margin: 0; font-size: 0.95rem; }
+.insight-primary { display: grid; gap: 2px; margin: 12px 0; }
+.insight-primary strong { font-size: 1.24rem; letter-spacing: -0.02em; }
+#live-insights-direction[data-regime="bullish"] { color: var(--buy); }
+#live-insights-direction[data-regime="bearish"] { color: var(--sell); }
+#live-insights-direction[data-regime="sideways"] { color: var(--fast); }
+.insight-grid dl { margin: 0 0 10px; border-top: 1px solid var(--border); padding-top: 10px; }
+.insight-grid dl > div { display: flex; gap: 3px 10px; justify-content: space-between; flex-wrap: wrap; padding-block: 3px; }
+.insight-grid dd { margin: 0 0 0 auto; font-size: 0.82rem; font-weight: 620; }
+.insight-grid :is(dt, p, span), #live-insights details p { font-size: 0.79rem; color: var(--muted); line-height: 1.5; }
+.insight-grid p { margin: auto 0 0; }
+#live-insights details { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+#live-insights summary { cursor: pointer; font-size: 0.84rem; font-weight: 610; }
+#live-insights details p { margin-top: 8px; }
+#live-insights details p:empty { display: none; }
+#live-insights-history .table-scroll { margin-bottom: 0; }
+#live-insights-days small { display: block; margin-top: 3px; color: var(--muted); font-size: 0.73rem; }
+#live-insights-days td { vertical-align: top; }
 #live-watch-data .order-preview-values { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 #live-watch-data dd:first-of-type { font-size: 1rem; font-weight: 680; }
 #live-watch-data dd.subtle { font-size: 0.76rem; }

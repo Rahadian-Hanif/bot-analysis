@@ -2,6 +2,7 @@
   "use strict";
 
   const panel = document.getElementById("live-trading-view");
+  const btcReports = document.getElementById("trading-btc-reports");
   const field = (name) => document.getElementById(`live-reconciliation${name ? `-${name}` : ""}`);
   const refresh = field("refresh");
   const dateFormat = new Intl.DateTimeFormat("id-ID", {
@@ -151,7 +152,7 @@
   }
 
   function active() {
-    return !panel.hidden && document.visibilityState !== "hidden";
+    return !panel.hidden && document.visibilityState !== "hidden" && btcReports?.open !== false;
   }
 
   async function load(verifyOrder = false) {
@@ -200,6 +201,7 @@
   }
 
   refresh.addEventListener("click", () => load(true));
+  btcReports?.addEventListener("toggle", updateVisibility);
   panel.addEventListener("dashboard:tab-activated", updateVisibility);
   panel.addEventListener("dashboard:tab-deactivated", updateVisibility);
   document.addEventListener("visibilitychange", updateVisibility);

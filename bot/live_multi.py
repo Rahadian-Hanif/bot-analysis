@@ -1,0 +1,303 @@
+"""One opt-in real portfolio. The paper service cannot submit or settle orders."""
+
+import asyncio
+import time
+from decimal import Decimal
+
+import httpx
+
+from . import live_exchange as venue
+from .config import Settings
+from .full_feed import _LIST
+from .full_scanner import read_full_report
+from .full_stream import MarketStream
+from .full_universe import Pair, parse_universe
+from .live_store import LiveStore
+from .live_worker import (
+    FEE_RESERVE, TERMINAL, LiveWorker, SubmissionInFlight, _size, _valid_quote, now_ms,
+)
+from .multi_ledger import Ledger, Order
+from .multi_signals import HOLD_MS, SIGNAL_MAX_MS, candles, confirm, exit_reason, pick
+from .research import research_directory
+from .scalping_paper import _expected_close
+
+
+async def directory(client: httpx.AsyncClient) -> dict[str, Pair]:
+    response = await client.get(_LIST, headers={"Cache-Control": "no-cache"})
+    if not response.is_success:
+        raise venue.VenueError("Daftar pasangan spot belum tersedia.", retry_after=venue._backoff(response))
+    return parse_universe(response.json())
+
+
+def limits(control, settings):
+    return (
+        min(control.order_limit, settings.max_position_quote, Decimal(8)),
+        min(control.daily_loss_limit(settings.max_daily_loss_quote), Decimal(1)),
+        min(2, control.max_daily_buy_orders if control.max_daily_buy_orders is not None else 2),
+    )
+
+
+class MultiWorker(LiveWorker):
+    def __init__(self, store: LiveStore, settings: Settings):
+        super().__init__(store, settings)
+        self.ledger = Ledger(store.path)
+        self.ledger.initialize()
+        self.directory = research_directory()
+        self.start = now_ms()
+        self.checked = None
+        self.stream = MarketStream()
+        self.stream_task = None
+        self.rules = {}
+        self.fallback = {}
+        self.history = []
+        self.history_key = None
+        self.last_read = {}
+        self.wait_until = 0
+        self.fee_check = 0
+        self.exit_due = None
+        self.busy = False
+
+    def poll_delay(self):
+        seconds = 4 if self.busy else 6
+        if self.exit_due and self.exit_due > now_ms():
+            seconds = min(seconds, max(1, (self.exit_due - now_ms()) / 1000))
+        return max(seconds, self.wait_until - time.monotonic())
+
+    async def close(self):
+        if self.stream_task:
+            self.stream_task.cancel()
+            await asyncio.gather(self.stream_task, return_exceptions=True)
+
+    def _receipt(self, order: Order, report: venue.OrderReport) -> None:
+        self.ledger.remember(order.client_id, report.order_id)
+        if (order.side == "BUY" and report.status in TERMINAL and report.details_confirmed
+                and report.executed_qty > 0 and not report.fees_complete):
+            self.ledger.defer_buy(order.client_id, report, now_ms())
+            self.fee_check = time.monotonic() + max(15, report.fees_retry_after or 0)
+            self.activity("watching", f"BUY {order.market} terisi. Proteksi SELL aktif sambil menunggu biaya.")
+            return
+        if report.status not in TERMINAL or not report.fees_complete or (
+            report.executed_qty and not report.details_confirmed
+        ):
+            self.activity("pending", f"{order.market} menunggu konfirmasi eksekusi dan biaya.")
+            if report.fees_retry_after:
+                self.wait_until = time.monotonic() + report.fees_retry_after
+            return
+        self.ledger.settle(order.client_id, report, now_ms())
+        self.activity("watching", f"{order.side} {order.market} terkonfirmasi ({report.status}).")
+
+    async def _lookup(self, client, credentials, order: Order):
+        return await venue.find_order(
+            client, credentials, client_id=order.client_id, created_ms=order.created_ms,
+            order_id=order.order_id, expected_side=order.side, expected_quantity=order.quantity,
+            expected_limit=order.price, pair=order.market, kind=order.kind, fill_or_kill=order.side == "BUY",
+        )
+
+    async def _reconcile(self, client, credentials, order: Order):
+        if order.submitted_ms is None and order.order_id is None:
+            if self.ledger.cancel_unsent(order.client_id, now_ms()):
+                self.activity("waiting", "Reservasi kedaluwarsa sebelum dikirim. Menunggu pemeriksaan baru.")
+            return
+        report = await self._lookup(client, credentials, order)
+        if report is None:
+            self.wait_until = time.monotonic() + 15
+            self.activity("pending", f"Status {order.market} belum pasti. Pengiriman ulang diblokir.")
+            return
+        self._receipt(order, report)
+
+    async def _refresh_fees(self, client, credentials, order):
+        if time.monotonic() < self.fee_check:
+            return
+        self.fee_check = time.monotonic() + 45
+        try:
+            report = await self._lookup(client, credentials, order)
+        except venue.VenueError as error:
+            self.fee_check = time.monotonic() + max(45, error.retry_after or 0)
+            return
+        if report and report.details_confirmed and report.fees_complete:
+            self.ledger.finalize_buy(order.client_id, report)
+        elif report and report.fees_retry_after:
+            self.fee_check = time.monotonic() + max(45, report.fees_retry_after)
+
+    async def _send(self, client, credentials, order: Order, until: int):
+        def authorize():
+            now = now_ms()
+            if now >= until:
+                raise venue.OrderNotSent("Kutipan sudah kedaluwarsa.")
+            outcome = self.ledger.authorize(order.client_id, now)
+            if outcome == "blocked":
+                raise venue.OrderNotSent("Izin transaksi atau batas risiko berubah.")
+            if outcome != "allowed":
+                raise SubmissionInFlight
+
+        self.busy = True
+        try:
+            report = await venue.submit_order(
+                client, credentials, side=order.side, price=order.price, quantity=order.quantity,
+                client_id=order.client_id, latest_submission_ms=until, before_post=authorize,
+                pair=order.market, kind=order.kind, fill_or_kill=order.side == "BUY",
+            )
+        except SubmissionInFlight:
+            return
+        except (venue.OrderRejected, venue.OrderNotSent) as error:
+            self.ledger.rejected(order.client_id, str(error))
+            self.wait_until = time.monotonic() + max(10, error.retry_after or 0)
+            self.activity("error", f"{order.side} {order.market}. {error}")
+            return
+        except venue.VenueError:
+            self.activity("pending", f"{order.market} menunggu verifikasi. Order tidak dikirim ulang.")
+            raise
+        self._receipt(order, report)
+
+    async def _prices(self, client, state):
+        """Keep residuals separate, even for the same market as the previous pilot."""
+        if not state.holdings:
+            self.stream.configure({})
+            return {}
+        # No requests for dust can delay the active position, including on restart.
+        self.stream.configure({n: self.rules[n] for n, lot in state.holdings.items()
+                               if n in self.rules and self.rules[n].kind == lot.kind})
+        if self.stream_task is None or self.stream_task.done():
+            self.stream_task = asyncio.create_task(self.stream.run())
+        now = now_ms()
+        books = self.stream.books(set(state.holdings), now)
+        for name in ([state.market] if state.market else state.holdings):
+            if name in books:
+                continue
+            lot = state.holdings[name]
+            last = self.fallback.get(name)
+            if last is not None and _valid_quote(last):
+                books[name] = last
+            elif now >= self.last_read.get(name, 0):
+                self.last_read[name] = now + (12_000 if state.market else 30_000)
+                try:
+                    books[name] = self.fallback[name] = await venue.read_public_market(client, pair=name, kind=lot.kind)
+                    self.rules[name] = Pair(name, lot.kind, books[name])
+                except venue.VenueError:
+                    if state.market:
+                        raise
+        return {n: b for n, b in books.items() if _valid_quote(b)}
+
+    async def _exit(self, client, credentials, state, control, books):
+        name = state.market
+        lot = state.holdings[name]
+        self.exit_due = state.opened_ms + HOLD_MS
+        if name not in books:
+            self.activity("watching", f"{name} menunggu bid baru untuk pemeriksaan SELL.")
+            return
+        book = books[name]
+        now = now_ms()
+        close = _expected_close(now, "5m")
+        reason = exit_reason(state, book, self.settings, now, [])
+        if not reason and close > state.opened_ms:
+            if self.history_key != (name, close):
+                self.history_key, self.history = (name, close), []
+                try:
+                    self.history = await candles(client, self.rules[name], close)
+                except (httpx.HTTPError, venue.VenueError, ValueError, ArithmeticError):
+                    self.activity("watching", f"{name} menunggu data tren. Stop-loss tetap dipantau.")
+                    return
+            reason = exit_reason(state, book, self.settings, now_ms(), self.history)
+        if not reason:
+            self.activity("watching", f"Memantau {name} untuk SELL, stop-loss, dan batas 15 menit.")
+            return
+        self.ledger.latch_exit(name, reason)
+        trade = await venue.read_market(client, credentials, pair=name, kind=lot.kind)
+        if not trade.account_can_trade or not _valid_quote(trade):
+            raise venue.VenueError(f"{name} belum bisa dijual pada harga terverifikasi.")
+        quantity = _size(lot.quantity / (1 + FEE_RESERVE), trade.bid, trade)
+        if not quantity:
+            self.ledger.close_dust(name, trade)
+            self.activity("watching", f"{name} sisa volume di bawah minimum pasar.")
+            return
+        if trade.free_base < lot.quantity or not trade.bid_quantity or trade.bid_quantity < quantity:
+            self.activity("watching", f"SELL {name} menunggu saldo dan volume bid yang cukup.")
+            self.wait_until = time.monotonic() + 10
+            return
+        order = self.ledger.reserve(now_ms(), name, lot.kind, "SELL", quantity, trade.bid, reason, control.revision)
+        await self._send(client, credentials, order, trade.quote_expires_ms)
+
+    async def _entry(self, client, credentials, state, control, books):
+        now = now_ms()
+        cap, loss, daily = limits(control, self.settings)
+        if control.buy_paused or state.halted or state.daily_buys >= daily:
+            self.activity("waiting", "BUY dijeda atau batas harian pilot multi-koin tercapai.")
+            return
+        if state.holdings.keys() - books.keys():
+            self.activity("waiting", "Menunggu harga untuk seluruh sisa aset sebelum BUY.")
+            return
+        report = read_full_report(self.directory, now_ms=now)
+        row = pick(report, now)
+        if not row:
+            if not report or report["status"] not in {"running", "partial"}:
+                self.activity("waiting", "Menunggu Full Market Scanner aktif dan mutakhir.")
+            else:
+                self.activity("waiting", "Menunggu BUY baru yang lolos Full Market Scanner.")
+            return
+        name, stamp = row["market"], row["signal_ms"]
+        if stamp <= max(self.start, control.enabled_since_ms, control.buy_resumed_since_ms,
+                        state.last_signal_ms or 0, self.checked or 0):
+            self.activity("waiting", "Menunggu sinyal baru setelah pemeriksaan terakhir.")
+            return
+        self.checked = stamp
+        listing = await directory(client)
+        pair = listing.get(name)
+        if not pair or not pair.rules:
+            raise venue.VenueError("Pasangan tidak tersedia untuk spot di Tokocrypto.")
+        # The paper process cannot dictate the order size, price or even the final BUY signal.
+        history = await candles(client, pair, stamp)
+        book = await venue.read_market(client, credentials, pair=name, kind=pair.kind)
+        now = now_ms()
+        qty = confirm(self.directory, self.settings, report, row, pair, book, history, cap, now)
+        if not qty:
+            self.activity("waiting", f"BUY {name} tidak lolos pemeriksaan ulang harga, biaya atau volume.")
+            return
+        if name in state.holdings and book.free_base < state.holdings[name].quantity:
+            raise venue.VenueError("Saldo aset lebih kecil dari sisa posisi pilot.")
+        if not all(_valid_quote(b) for b in books.values()) or not _valid_quote(book):
+            self.activity("waiting", "Harga berubah sebelum BUY. Menunggu sinyal berikutnya.")
+            return
+        self.ledger.mark(now, {n: b.bid for n, b in books.items()}, loss)
+        self.rules[name] = pair
+        order = self.ledger.reserve(
+            now, name, pair.kind, "BUY", qty, book.ask, "BUY Full Market Scanner terverifikasi.",
+            control.revision, signal_ms=stamp, bid=book.bid,
+        )
+        await self._send(client, credentials, order, min(book.quote_expires_ms, stamp + SIGNAL_MAX_MS))
+
+    async def tick(self, client):
+        control = self.store.snapshot()
+        state = self.ledger.snapshot(now_ms())
+        self.busy = bool(state.pending or state.market)
+        self.exit_due = None
+        if state.pending:
+            await self._reconcile(client, venue.Credentials.from_env(), state.pending)
+            return
+        if not control.enabled:
+            self.activity("paused", "Trading multi-koin dijeda termasuk SELL.")
+            return
+        credentials = venue.Credentials.from_env()
+        if not state.market and (self.store.pending_order() or self.store.deferred_buy()
+                                 or control.entry_cost > Decimal("0.80")):
+            self.activity("error", "Selesaikan rekonsiliasi dan posisi BTC lama sebelum BUY.")
+            return
+        books = await self._prices(client, state)
+        _, loss, _ = limits(control, self.settings)
+        bids = {n: b.bid for n, b in books.items()}
+        if not state.holdings.keys() - books.keys():
+            state = self.ledger.mark(now_ms(), bids, loss)
+        elif state.market in bids:
+            state = self.ledger.mark_partial(now_ms(), bids, loss)
+        deferred = self.ledger.deferred()
+        if state.market:
+            try:
+                await self._exit(client, credentials, state, control, books)
+            finally:
+                # A partial SELL may still leave a tradable balance after the fee reserve clears.
+                if deferred and not self.ledger.snapshot().pending:
+                    await self._refresh_fees(client, credentials, deferred)
+        elif deferred:
+            self.activity("waiting", "BUY dijeda sampai biaya transaksi sebelumnya terkonfirmasi.")
+            await self._refresh_fees(client, credentials, deferred)
+        else:
+            await self._entry(client, credentials, state, control, books)

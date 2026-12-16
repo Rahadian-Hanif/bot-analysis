@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import re
 import sqlite3
 import time
@@ -499,7 +500,7 @@ def _public_live_status(store: LiveStore, settings: Settings) -> dict:
         {key: format(value, "f") if isinstance(value, Decimal) else value for key, value in asdict(order).items()}
         for order in store.recent_orders()
     ]
-    return {
+    result = {
         "enabled": state.enabled,
         "buy_paused": state.buy_paused,
         "effective_limits": effective_limits(state, settings),
@@ -527,6 +528,16 @@ def _public_live_status(store: LiveStore, settings: Settings) -> dict:
         } if stop is not None else None,
         "orders": orders,
     }
+    if os.getenv("LIVE_MULTI_PILOT", "off").strip().lower() == "on":
+        from .multi_ledger import Ledger
+        from .multi_signals import display
+
+        now = time.time_ns() // 1_000_000
+        multi = Ledger(store.path).report(now)
+        multi.update(display(research_directory(), now))
+        result.update(multi=multi, daily_buy_orders=multi["daily_buys"], daily_halted=multi["halted"],
+                      pending=result["pending"] or multi["pending"])
+    return result
 
 
 @app.get("/api/trading/live", dependencies=[Depends(require_login)])

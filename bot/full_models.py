@@ -63,7 +63,7 @@ def freeze(directory: Path, before: int) -> int:
 
 
 def _read(path, pair):
-    with closing(sqlite3.connect(path)) as db:
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         sql = ("SELECT data FROM models WHERE market=? AND kind=?" if pair.market in MARKETS
                else "SELECT data FROM candidate_models WHERE market=? AND kind=?")
         row = db.execute(sql, (pair.market, pair.kind)).fetchone()

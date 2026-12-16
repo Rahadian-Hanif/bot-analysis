@@ -15,6 +15,8 @@
   const pause = field("pause");
   const buyToggle = field("buy-toggle");
   const confirm = field("confirm");
+  const btcReports = field("btc-reports");
+  const btcBuyNote = field("buy-toggle-note").textContent;
   const orderLabels = {
     pending: "Menunggu hasil",
     processing: "Diproses",
@@ -45,13 +47,17 @@
     second: "2-digit",
   });
   const countFormat = new Intl.NumberFormat("id-ID");
+  const netFormat = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 8, signDisplay: "exceptZero" });
+  const percent = new Intl.NumberFormat("id-ID", { style: "percent", maximumFractionDigits: 2 });
+  const plainDecimal = new Intl.NumberFormat("en-US", { useGrouping: false, maximumFractionDigits: 18 });
   let snapshot;
   let draftRevision = null;
   let saving = false;
   let confirmation;
   let refreshRequest;
   let timer;
-  let ordersKey;
+  const orderKeys = new Map();
+  let holdingsKey;
 
   function text(name, value) {
     const node = field(name);
@@ -64,11 +70,25 @@
 
   function amount(value, unit, precision) {
     if (value === null || value === undefined) return "—";
-    const [whole, fraction] = String(value).split(".");
+    const raw = String(value);
+    const [whole, fraction] = (/[eE]/.test(raw) ? plainDecimal.format(value) : raw).split(".");
     const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
     const decimals = fraction?.slice(0, precision).replace(/0+$/, "");
     const number = decimals ? `${grouped},${decimals}` : grouped;
     return unit === "%" ? `${number}%` : `${number} ${unit}`;
+  }
+
+  function pnl(name, value) {
+    const valid = value != null && value !== "" && Number.isFinite(Number(value));
+    text(name, valid ? `${netFormat.format(value)} USDT` : "—");
+    field(name).dataset.pnl = valid && value > 0 ? "gain" : valid && value < 0 ? "loss" : "flat";
+  }
+
+  function detail(cell, value) {
+    const note = document.createElement("small");
+    note.className = "execution";
+    note.textContent = value;
+    cell.append(note);
   }
 
   function showMessage(message, kind) {
@@ -99,11 +119,11 @@
     return cell;
   }
 
-  function renderOrders(orders) {
+  function renderOrders(orders, multi = false) {
     const key = JSON.stringify(orders);
-    if (key === ordersKey) return;
+    if (orderKeys.get(multi) === key) return;
 
-    const body = field("orders");
+    const body = field(multi ? "multi-orders" : "orders");
     const rows = document.createDocumentFragment();
     if (orders.length === 0) {
       const row = document.createElement("tr");
@@ -115,12 +135,16 @@
 
     for (const order of orders) {
       const row = document.createElement("tr");
+      const base = multi ? order.market.split("/")[0] : "BTC";
       addCell(row, date(order.created_ms));
-      const action = row.insertCell().appendChild(document.createElement("span"));
+      const side = row.insertCell();
+      if (multi) side.textContent = order.market;
+      const action = side.appendChild(document.createElement("span"));
       action.className = "action";
       action.dataset.action = order.side;
       action.textContent = order.side === "BUY" ? "Beli" : "Jual";
       const status = addCell(row, orderLabels[order.status] || "Status belum tersedia");
+      if (multi && order.reason) detail(status, order.reason);
       if (order.order_id || order.status === "closed_without_record") {
         const reference = document.createElement("small");
         reference.className = "execution";
@@ -149,17 +173,23 @@
         status.append(diagnostic);
       }
       const fees = [
-        [order.commission_base, "BTC"],
+        [order.commission_base, base],
         [order.commission_quote, "USDT"],
-      ].filter(([value]) => /[1-9]/.test(value ?? "")).map(([value, unit]) => amount(value, unit));
+      ].filter(([value]) => Number(value) > 0).map(([value, unit]) => amount(value, unit));
       addCell(row, amount(order.price, "USDT"), true);
-      addCell(row, amount(order.executed_qty, "BTC"), true);
-      addCell(row, amount(order.executed_quote, "USDT"), true);
+      const quantity = addCell(row, amount(order.executed_qty, base), true);
+      const quote = addCell(row, amount(order.executed_quote, "USDT"), true);
+      if (multi && order.quantity != null) detail(quantity, "Diminta " + amount(order.quantity, base));
+      if (multi && order.realized_usdt != null) detail(quote, "P&L " + amount(order.realized_usdt, "USDT", 8));
       addCell(row, order.fee_accounting_pending ? "Rekonsiliasi" : fees.join(" + ") || "—", true);
+      if (multi) {
+        const labels = ["Waktu (WIB)", "Pasangan", "Status", "Harga limit", "Jumlah terisi", "Nilai terisi", "Biaya"];
+        for (const cell of row.cells) cell.dataset.label = labels[cell.cellIndex];
+      }
       rows.append(row);
     }
     body.replaceChildren(rows);
-    ordersKey = key;
+    orderKeys.set(multi, key);
   }
 
   function renderStop(stop) {
@@ -173,8 +203,84 @@
     text("intrabar-checked", date(stop?.checked_ms));
   }
 
+  function setPilot(multi) {
+    const pilot = multi ? "multi" : "btc";
+    if (panel.dataset.pilot === pilot) return;
+    panel.dataset.pilot = pilot;
+    for (const name of ["multi-nav", "scanner", "portfolio", "multi-risk", "day", "btc-notice", "btc-label"]) {
+      field(name).hidden = !multi;
+    }
+    field("btc-nav").hidden = multi;
+    btcReports.open = !multi;
+    text("overview", multi
+      ? "Pilot multi-koin · Satu posisi otomatis dengan saldo spot USDT Tokocrypto."
+      : "Order otomatis BTC/USDT memakai saldo spot Tokocrypto.");
+    text("settings-title", multi ? "Posisi dan batas pilot multi-koin" : "Pengaturan order riil");
+    text("orders-title", multi ? "Order riil pilot BTC sebelumnya" : "Order riil terakhir");
+    text("buy-toggle-note", multi
+      ? "Jeda BUY tetap mengizinkan SELL. Jeda semua menghentikan BUY dan SELL baru, termasuk stop-loss. Bot tetap memeriksa order yang sudah dikirim."
+      : btcBuyNote);
+  }
+
+  function renderScanner(multi) {
+    const { candidate, last_observed_ms: observed, coverage } = multi;
+    const age = Date.now() - observed;
+    // Match the maximum scanner age accepted by multi_signals.pick().
+    const fresh = Number.isFinite(observed) && age >= -5000 && age <= 25_000;
+    const row = fresh ? candidate : null;
+    text("scan-time", observed ? `Diperbarui ${date(observed)} WIB` : "Menunggu pemindaian");
+    text("candidate", row?.market ?? "—");
+    text("signal", row?.signal
+      ? row.signal + (row.signal_ms ? ` · ${date(row.signal_ms)} WIB` : "") : "");
+    text("ready", fresh && coverage?.ready != null && coverage.shortlisted != null
+      ? `${coverage.ready} / ${coverage.shortlisted} kandidat` : "—");
+    text("universe", coverage?.total == null ? "" : `${coverage.total} pasangan USDT`);
+    const probability = row?.probability;
+    text("probability", probability != null && probability >= 0 && probability <= 1 ? percent.format(probability) : "—");
+    pnl("expected", row?.estimated_net_usdt);
+    text("reason", !fresh
+      ? "Menunggu data scanner terkini."
+      : row?.reason || coverage?.reason || "Belum ada kandidat BUY yang lolos.");
+  }
+
+  function renderPortfolio(multi) {
+    const lots = multi.holdings ?? [];
+    const activeLot = lots.find(lot => lot.market === multi.market);
+    text("position", multi.market ?? "Tidak ada posisi");
+    text("position-qty", multi.market ? amount(multi.quantity, multi.market.split("/")[0]) : "");
+    field("position-qty").hidden = !multi.market;
+    text("entry-cost", amount(activeLot?.cost_usdt, "USDT", 8));
+    field("hold-window").hidden = !multi.opened_ms;
+    if (multi.opened_ms) {
+      text("target", date(multi.opened_ms + 15 * 60_000));
+      text("opened", "Masuk " + date(multi.opened_ms));
+    }
+    text("exit", multi.exit_reason ? "Alasan SELL · " + multi.exit_reason : "");
+    field("exit").hidden = !multi.exit_reason;
+    pnl("daily-pnl", multi.daily_pnl_usdt);
+    pnl("realized", multi.realized_usdt);
+    renderOrders(multi.orders ?? [], true);
+    const key = JSON.stringify(lots);
+    if (key === holdingsKey) return;
+    field("assets").hidden = !lots.length;
+    text("assets-note", lots.length ? `${lots.length} aset tercatat` : "Belum ada aset tercatat");
+    field("holdings").replaceChildren(...lots.map(lot => {
+      const card = document.createElement("div");
+      const title = document.createElement("dt");
+      title.textContent = lot.market + (lot.market === multi.market ? " · Posisi aktif" : " · Sisa");
+      const value = document.createElement("dd");
+      value.textContent = amount(lot.quantity, lot.market.split("/")[0]);
+      detail(value, "Modal " + amount(lot.cost_usdt, "USDT", 8));
+      card.append(title, value);
+      return card;
+    }));
+    holdingsKey = key;
+  }
+
   function render(data) {
     snapshot = data;
+    const multi = data.multi;
+    setPilot(Boolean(multi));
     if (draftRevision === null) {
       cap.value = data.order_limit_usdt.replace(".", ",");
       lossCap.value = data.max_daily_loss_usdt.replace(".", ",");
@@ -186,27 +292,36 @@
     text("cap-note", limits.pilot
       ? `Batas efektif pilot ${amount(limits.order_limit_usdt, "USDT")}, termasuk biaya.`
       : `Batas tersimpan ${amount(data.order_limit_usdt, "USDT")}, termasuk biaya.`);
-    field("mode").dataset.state = data.enabled ? "ready" : "waiting";
-    text("mode", data.enabled ? "Live diaktifkan" : "Pengiriman order dijeda");
+    const offline = multi && ["offline", "error"].includes(data.activity_state);
+    field("mode").dataset.state = offline ? "offline" : data.enabled ? "ready" : "waiting";
+    text("mode", offline ? "Periksa koneksi bot" : data.enabled ? "Live diaktifkan" : "Pengiriman order dijeda");
     field("buy-toggle-note").hidden = !data.enabled;
     field("buy-paused").hidden = !data.enabled || !data.buy_paused;
     text("worker-message", data.activity_message || "Menunggu status worker.");
-    field("pending").hidden = !data.pending;
-    field("daily-halt").hidden = !data.daily_halted;
+    field("pending").hidden = !(data.pending || multi?.pending);
+    field("fee-pending").hidden = !multi?.fee_pending;
+    field("daily-halt").hidden = !(multi ? multi.halted : data.daily_halted);
     field("heartbeat").hidden = !data.heartbeat_ms;
     text("heartbeat", data.heartbeat_ms ? `Worker terakhir aktif ${date(data.heartbeat_ms)} WIB` : "");
-    text("position", amount(data.position_btc, "BTC"));
-    text("entry-cost", amount(data.entry_cost_usdt, "USDT"));
-    text("realized", amount(data.realized_pnl_usdt, "USDT"));
-    const realized = Number(data.realized_pnl_usdt);
-    field("realized").dataset.pnl = realized > 0 ? "gain" : realized < 0 ? "loss" : "flat";
+    if (multi) {
+      renderScanner(multi);
+      renderPortfolio(multi);
+    } else {
+      for (const name of ["position-qty", "hold-window", "exit"]) field(name).hidden = true;
+      text("position", amount(data.position_btc, "BTC"));
+      text("entry-cost", amount(data.entry_cost_usdt, "USDT"));
+      text("realized", amount(data.realized_pnl_usdt, "USDT"));
+      const realized = Number(data.realized_pnl_usdt);
+      field("realized").dataset.pnl = realized > 0 ? "gain" : realized < 0 ? "loss" : "flat";
+    }
     text("daily-loss", amount(limits.max_daily_loss_usdt, "USDT"));
-    const used = countFormat.format(data.daily_buy_orders);
+    const buys = multi ? multi.daily_buys : data.daily_buy_orders;
+    const used = buys == null ? "—" : countFormat.format(buys);
     const limit = limits.max_daily_buy_orders == null ? "" : ` / ${countFormat.format(limits.max_daily_buy_orders)}`;
     text("daily-buys", `${used}${limit}`);
     text("stop-loss", amount(data.stop_loss_pct, "%"));
     renderStop(data.intrabar_stop);
-    renderOrders(data.orders);
+    renderOrders(data.orders ?? []);
     renderControls();
   }
 
@@ -238,7 +353,14 @@
       if (!controller.signal.aborted) render(data);
       if (field("flash").dataset.state === "connection") showMessage("", "");
     } catch {
-      if (!controller.signal.aborted) showMessage("Status trading live sementara tidak tersedia.", "connection");
+      if (!controller.signal.aborted) {
+        if (snapshot?.multi) {
+          renderScanner({});
+          field("mode").dataset.state = "offline";
+          text("mode", "Status tertunda");
+        }
+        showMessage("Status trading live sementara tidak tersedia.", "connection");
+      }
     } finally {
       refreshRequest = null;
       scheduleRefresh();
@@ -373,7 +495,8 @@
     const count = number === null ? "tanpa batas jumlah pembelian" : `maksimal ${countFormat.format(number)} pembelian per hari`;
     const buyNote = snapshot.buy_paused ? " BUY masih dijeda." : "";
     const pilotNote = snapshot.effective_limits?.pilot ? " Batas pilot yang lebih rendah tetap berlaku." : "";
-    text("confirm-detail", `Batas umum order riil BTC/USDT sebesar ${purchase} per pembelian termasuk biaya, batas rugi ${loss} per hari, dan ${count}.${pilotNote}${buyNote}`);
+    const scope = snapshot.multi ? "multi-koin dari Full Market Scanner" : "BTC/USDT";
+    text("confirm-detail", `Batas umum order riil ${scope} sebesar ${purchase} per pembelian termasuk biaya, batas rugi ${loss} per hari, dan ${count}.${pilotNote}${buyNote}`);
     confirm.returnValue = "";
     confirm.showModal();
   });

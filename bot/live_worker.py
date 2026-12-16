@@ -5,6 +5,7 @@ import logging
 import os
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import ROUND_FLOOR, Decimal
@@ -533,14 +534,33 @@ class LiveWorker:
             )
 
 
-async def run() -> None:
-    store = LiveStore(live_database_path())
-    store.initialize()
+def _multi_unsettled(store: LiveStore) -> bool:
+    with closing(store._connect(read_only=True)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='multi_state'").fetchone():
+            return False
+        return bool(db.execute(
+            "SELECT EXISTS(SELECT 1 FROM multi_state WHERE market IS NOT NULL)"
+            " OR EXISTS(SELECT 1 FROM multi_orders WHERE status='pending')"
+            " OR EXISTS(SELECT 1 FROM multi_deferred WHERE active=1)"
+        ).fetchone()[0])
+
+
+async def _execute_worker(store: LiveStore) -> None:
     settings = Settings.from_env()
     pilot_mode = os.getenv("LIVE_SCALPING_PILOT", "off").strip().lower()
     if pilot_mode not in {"off", "collect"}:
         raise ValueError("LIVE_SCALPING_PILOT must be off or collect")
-    if pilot_mode == "collect" or store.scalping_entry() is not None:
+    multi = os.getenv("LIVE_MULTI_PILOT", "off").strip().lower()
+    if multi not in {"off", "on"}:
+        raise ValueError("LIVE_MULTI_PILOT must be off or on")
+    if multi == "on":
+        if pilot_mode != "collect" or settings.stop_loss != Decimal("0.03"):
+            raise ValueError("The multi-coin pilot requires collect limits and a 3% stop")
+        from .live_multi import MultiWorker
+        worker = MultiWorker(store, settings)
+    elif _multi_unsettled(store):
+        raise ValueError("Cannot switch to BTC with an unresolved multi-coin position or order")
+    elif pilot_mode == "collect" or store.scalping_entry() is not None:
         from .live_scalping import ScalpingLiveWorker
 
         worker = ScalpingLiveWorker(store, settings, collect=pilot_mode == "collect")
@@ -554,17 +574,33 @@ async def run() -> None:
                     await worker.tick(client)
                 except VenueError as error:
                     retry_after = error.retry_after or 0
-                    if store.pending_order() is not None:
+                    if store.pending_order() is not None or (multi == "on" and worker.ledger.snapshot().pending):
                         worker.activity("pending", "Menunggu Tokocrypto untuk memastikan status order tertunda.")
                     else:
                         worker.activity("error", str(error))
-                except (sqlite3.Error, ValueError, ArithmeticError) as error:
+                except (sqlite3.Error, ValueError, ArithmeticError, OSError, httpx.HTTPError) as error:
                     error_code = getattr(error, "sqlite_errorname", None) or type(error).__name__
                     logger.error("Live worker paused this cycle (%s)", error_code)
                     worker.activity("error", "Pemeriksaan live terhenti. Periksa catatan worker.")
                 await asyncio.sleep(max(retry_after, worker.poll_delay()))
     finally:
+        if multi == "on":
+            await worker.close()
         worker.activity("offline", "Worker live berhenti.")
+
+
+async def run() -> None:
+    store = LiveStore(live_database_path())
+    store.initialize()
+    # Compose uses Linux. Hold the kernel lock for the entire lifespan, including recovery.
+    with store.path.with_suffix(".worker.lock").open("a+b") as lock:
+        if os.name == "posix":
+            import fcntl
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        elif os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        await _execute_worker(store)
 
 
 if __name__ == "__main__":

@@ -46,12 +46,15 @@ services:
       LIVE_DB_PATH: /app/live/live.db
       LIVE_INTRABAR_STOP_MODE: "${LIVE_INTRABAR_STOP_MODE:-shadow}"
       LIVE_SCALPING_PILOT: "${LIVE_SCALPING_PILOT:-off}"
+      LIVE_MULTI_PILOT: "${LIVE_MULTI_PILOT:-off}"
+      RESEARCH_DIR: /app/research
       TOKOCRYPTO_TRADE_API_KEY: "${TOKOCRYPTO_TRADE_API_KEY:-}"
       TOKOCRYPTO_TRADE_API_SECRET: "${TOKOCRYPTO_TRADE_API_SECRET:-}"
     volumes:
       # The read-only SQLite connection still needs the directory to manage WAL sidecars.
       - bot-data:/app/data
       - live-data:/app/live
+      - research-data:/app/research:ro
     command: ["python", "-m", "bot.live_worker"]
 
   api:
@@ -60,6 +63,7 @@ services:
       <<: *paper-environment
       LIVE_DB_PATH: /app/live/live.db
       LIVE_SCALPING_PILOT: "${LIVE_SCALPING_PILOT:-off}"
+      LIVE_MULTI_PILOT: "${LIVE_MULTI_PILOT:-off}"
       RESEARCH_DIR: /app/research
       APP_BIND: "${APP_BIND:-127.0.0.1}"
       DB_CONNECTION: "${DB_CONNECTION:-pgsql}"

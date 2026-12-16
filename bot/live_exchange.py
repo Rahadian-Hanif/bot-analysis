@@ -1,4 +1,4 @@
-"""Tokocrypto spot access for the BTC/USDT live worker."""
+"""Tokocrypto spot access for one explicitly selected USDT market per operation."""
 
 import asyncio
 import hmac
@@ -18,8 +18,8 @@ from .market import _TIME_URL
 
 _PRIVATE = "https://www.tokocrypto.com/open/v1"
 _PUBLIC = "https://www.tokocrypto.site/api/v3"
-_SYMBOL = "BTC_USDT"
-_PUBLIC_SYMBOL = "BTCUSDT"
+_NEXT = "https://cloudme-toko.2meta.app/api/v1"
+_DEFAULT_PAIR = "BTC/USDT"
 _ZERO = Decimal(0)
 _UNAVAILABLE = "Tokocrypto sementara tidak dapat dihubungi."
 _INVALID = "Respons Tokocrypto tidak dapat diverifikasi."
@@ -65,6 +65,38 @@ class OrderRejected(VenueError):
     ):
         super().__init__(message, retry_after=retry_after, http_status=http_status, exchange_code=exchange_code)
         self.permission_denied = permission_denied
+
+
+@dataclass(frozen=True, slots=True)
+class _Instrument:
+    """Keep exchange, public feed and base-asset identifiers bound to the same pair."""
+
+    pair: str = _DEFAULT_PAIR
+    kind: int = 1
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.kind) is not int or self.kind not in (1, 3)
+            or type(self.pair) is not str or not re.fullmatch(r"[A-Z0-9\u3400-\u9fff]{1,46}/USDT", self.pair)
+            or self.pair == "USDT/USDT" or (self.pair == _DEFAULT_PAIR and self.kind != 1)
+        ):
+            raise VenueError("Pasangan atau jenis pasar spot tidak valid.")
+
+    @property
+    def base(self) -> str:
+        return self.pair[:-5]
+
+    @property
+    def signed(self) -> str:
+        return self.base + "_USDT"
+
+    @property
+    def public(self) -> str:
+        return self.base + "USDT"
+
+    def matches(self, row: dict) -> bool:
+        return (row.get("symbol") in (self.signed, self.public)
+                and ("symbolType" not in row or str(row["symbolType"]) == str(self.kind)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,9 +194,10 @@ async def _get(client: httpx.AsyncClient, url: str, *, headers: dict | None = No
     return _object(await _get_response(client, url, headers=headers))
 
 
-async def _depth(client: httpx.AsyncClient) -> tuple[dict, int]:
+async def _depth(client: httpx.AsyncClient, instrument: _Instrument = _Instrument()) -> tuple[dict, int]:
+    host = _PUBLIC if instrument.kind == 1 else _NEXT
     response = await _get_response(
-        client, f"{_PUBLIC}/depth?symbol={_PUBLIC_SYMBOL}&limit=5", headers={"Cache-Control": "no-cache"},
+        client, f"{host}/depth?symbol={instrument.public}&limit=5", headers={"Cache-Control": "no-cache"},
     )
     try:
         response_date = parsedate_to_datetime(response.headers.get("Date", ""))
@@ -178,9 +211,17 @@ async def _depth(client: httpx.AsyncClient) -> tuple[dict, int]:
     if not re.fullmatch(r"[0-9]{1,9}", age_header) or response_ms > now + 2_000:
         raise VenueError(_STALE_BOOK)
     expires = min(response_ms, now - int(age_header) * 1000) + _BOOK_MAX_AGE_MS
+    book = _object(response)
+    if ("symbol" in book or instrument.kind == 3) and not instrument.matches(book):
+        raise VenueError(_INVALID)
+    if "E" in book:
+        event_ms = book["E"]
+        if type(event_ms) is not int or event_ms > now + 2_000:
+            raise VenueError(_STALE_BOOK)
+        expires = min(expires, event_ms + _BOOK_MAX_AGE_MS)
     if expires <= now:
         raise VenueError(_STALE_BOOK)
-    return _object(response), expires
+    return book, expires
 
 
 async def _exchange_timestamp(client: httpx.AsyncClient) -> int:
@@ -212,7 +253,7 @@ async def _signed_get(client: httpx.AsyncClient, credentials: Credentials, path:
     return data
 
 
-def _balances(account: dict) -> tuple[Decimal, Decimal, bool]:
+def _balances(account: dict, instrument: _Instrument) -> tuple[Decimal, Decimal, bool]:
     rows, can_trade = account.get("accountAssets"), account.get("canTrade")
     if not isinstance(rows, list) or type(can_trade) not in (int, bool) or can_trade not in (0, 1):
         raise VenueError(_INVALID)
@@ -221,13 +262,13 @@ def _balances(account: dict) -> tuple[Decimal, Decimal, bool]:
         if not isinstance(row, dict):
             raise VenueError(_INVALID)
         asset = row.get("asset")
-        if not isinstance(asset, str) or asset.upper() not in {"BTC", "USDT"}:
+        if not isinstance(asset, str) or asset.upper() not in {instrument.base, "USDT"}:
             continue
         asset = asset.upper()
         if asset in balances:
             raise VenueError(_INVALID)
         balances[asset] = _amount(row.get("free"))
-    return balances.get("BTC", _ZERO), balances.get("USDT", _ZERO), bool(can_trade)
+    return balances.get(instrument.base, _ZERO), balances.get("USDT", _ZERO), bool(can_trade)
 
 
 def _best_level(book: dict, side: str) -> tuple[Decimal, Decimal]:
@@ -245,19 +286,21 @@ def _best_price(book: dict, side: str) -> Decimal:
     return _best_level(book, side)[0]
 
 
-def _filters(metadata: dict) -> dict:
+def _filters(metadata: dict, instrument: _Instrument) -> dict:
     symbols = metadata.get("symbols")
     if not isinstance(symbols, list) or len(symbols) != 1 or not isinstance(symbols[0], dict):
         raise VenueError(_INVALID)
     market = symbols[0]
     if (
-        (market.get("symbol"), market.get("baseAsset"), market.get("quoteAsset")) != (_PUBLIC_SYMBOL, "BTC", "USDT")
+        (market.get("symbol"), market.get("baseAsset"), market.get("quoteAsset"))
+        != (instrument.public, instrument.base, "USDT")
+        or not instrument.matches(market)
         or market.get("status") != "TRADING"
         or market.get("isSpotTradingAllowed") is not True
         or not isinstance(market.get("orderTypes"), list)
         or "LIMIT" not in market["orderTypes"]
     ):
-        raise VenueError("Pasar spot BTC/USDT belum menerima order limit.")
+        raise VenueError(f"Pasar spot {instrument.pair} belum menerima order limit.")
     filters = market.get("filters")
     if not isinstance(filters, list):
         raise VenueError(_INVALID)
@@ -271,18 +314,22 @@ def _filters(metadata: dict) -> dict:
     return result
 
 
-async def read_public_market(client: httpx.AsyncClient) -> MarketSnapshot:
-    """Read current BTC/USDT quotes, displayed depth, and order rules."""
-    metadata, (depth, expires) = await asyncio.gather(
-        _get(client, f"{_PUBLIC}/exchangeInfo?symbol={_PUBLIC_SYMBOL}"),
-        _depth(client),
-    )
-    filters = _filters(metadata)
+async def _market_rules(client: httpx.AsyncClient, instrument: _Instrument) -> MarketSnapshot:
+    if instrument.kind == 3:
+        # The main exchange can have a different instrument with the same ticker.
+        from .full_universe import parse_universe
+
+        directory = await _get(client, f"{_PRIVATE}/common/symbols")
+        try:
+            listing = parse_universe(directory).get(instrument.pair)
+        except ValueError:
+            raise VenueError(_INVALID) from None
+        if not listing or listing.kind != 3 or not listing.rules:
+            raise VenueError(_INVALID)
+        return listing.rules
+    metadata = await _get(client, f"{_PUBLIC}/exchangeInfo?symbol={instrument.public}")
+    filters = _filters(metadata, instrument)
     price, lot = filters["PRICE_FILTER"], filters["LOT_SIZE"]
-    bid, bid_quantity = _best_level(depth, "bids")
-    ask, ask_quantity = _best_level(depth, "asks")
-    if bid > ask:
-        raise VenueError(_INVALID)
     minimum_notional = max(
         (_amount(filters[key].get("minNotional")) for key in ("MIN_NOTIONAL", "NOTIONAL") if key in filters),
         default=_ZERO,
@@ -292,27 +339,48 @@ async def read_public_market(client: httpx.AsyncClient) -> MarketSnapshot:
     price_max = _amount(price.get("maxPrice")) or None
     quantity_min = _amount(lot.get("minQty"))
     quantity_max = _amount(lot.get("maxQty")) or None
+    tick, step = _amount(price.get("tickSize")), _amount(lot.get("stepSize"))
     if (
-        (max_notional is not None and minimum_notional > max_notional)
+        min(tick, step, minimum_notional) <= 0
+        or (max_notional is not None and minimum_notional > max_notional)
         or (price_max is not None and price_min > price_max)
         or (quantity_max is not None and quantity_min > quantity_max)
     ):
         raise VenueError(_INVALID)
     return MarketSnapshot(
-        bid=bid, ask=ask, free_base=_ZERO, free_quote=_ZERO, price_tick=_amount(price.get("tickSize")),
+        bid=_ZERO, ask=_ZERO, free_base=_ZERO, free_quote=_ZERO, price_tick=tick,
         price_min=price_min, price_max=price_max, quantity_min=quantity_min, quantity_max=quantity_max,
-        quantity_step=_amount(lot.get("stepSize")), min_notional=minimum_notional,
-        max_notional=max_notional, quote_expires_ms=expires,
-        bid_quantity=bid_quantity, ask_quantity=ask_quantity,
+        quantity_step=step, min_notional=minimum_notional, max_notional=max_notional,
     )
 
 
-async def read_market(client: httpx.AsyncClient, credentials: Credentials) -> MarketSnapshot:
+async def read_public_market(
+    client: httpx.AsyncClient, *, pair: str = _DEFAULT_PAIR, kind: int = 1,
+) -> MarketSnapshot:
+    """Read current quotes, displayed depth and rules on the selected venue."""
+    instrument = _Instrument(pair, kind)
+    rules, (depth, expires) = await asyncio.gather(_market_rules(client, instrument), _depth(client, instrument))
+    bid, bid_quantity = _best_level(depth, "bids")
+    ask, ask_quantity = _best_level(depth, "asks")
+    if bid > ask:
+        raise VenueError(_INVALID)
+    if expires <= time.time_ns() // 1_000_000:
+        raise VenueError(_STALE_BOOK)
+    return replace(rules, bid=bid, ask=ask, bid_quantity=bid_quantity, ask_quantity=ask_quantity,
+                   quote_expires_ms=expires)
+
+
+async def read_market(
+    client: httpx.AsyncClient, credentials: Credentials, *, pair: str = _DEFAULT_PAIR, kind: int = 1,
+) -> MarketSnapshot:
     """Combine public market rules with authenticated available balances."""
+    instrument = _Instrument(pair, kind)
     market, account = await asyncio.gather(
-        read_public_market(client), _signed_get(client, credentials, "/account/spot", {}),
+        read_public_market(client, pair=pair, kind=kind), _signed_get(client, credentials, "/account/spot", {}),
     )
-    base, quote, can_trade = _balances(account)
+    base, quote, can_trade = _balances(account, instrument)
+    if market.quote_expires_ms is None or market.quote_expires_ms <= time.time_ns() // 1_000_000:
+        raise VenueError(_STALE_BOOK)
     return replace(market, free_base=base, free_quote=quote, account_can_trade=can_trade)
 
 
@@ -322,11 +390,11 @@ def _matches_client_id(value: object, client_id: str) -> bool:
     return value == client_id
 
 
-def _order_report(row: object, client_id: str) -> OrderReport:
+def _order_report(row: object, client_id: str, instrument: _Instrument) -> OrderReport:
     if (
         not isinstance(row, dict)
         or not _matches_client_id(row.get("clientId"), client_id)
-        or row.get("symbol") not in {_SYMBOL, _PUBLIC_SYMBOL}
+        or not instrument.matches(row)
     ):
         raise VenueError(_INVALID)
     order_id = str(row.get("orderId"))
@@ -338,6 +406,37 @@ def _order_report(row: object, client_id: str) -> OrderReport:
     if bool(executed_qty) != bool(executed_quote) or (status == "filled" and not executed_qty):
         raise VenueError(_INVALID)
     return OrderReport(order_id, status, executed_qty, executed_quote, fees_complete=status in _TERMINAL and not executed_qty)
+
+
+def _check_terms(
+    row: dict, report: OrderReport, side: str | None, quantity: Decimal | None, price: Decimal | None,
+    *, fill_or_kill: bool, require_terms: bool = True,
+) -> None:
+    """Never attribute a conflicting order or an execution outside the submitted limit."""
+    if side is not None:
+        code = {"BUY": "0", "SELL": "1"}.get(side)
+        if code is None or ((require_terms or "side" in row) and str(row.get("side")) != code):
+            raise VenueError(_INVALID)
+        if "type" in row and str(row["type"]) != "1":
+            raise VenueError(_INVALID)
+        if "timeInForce" in row and str(row["timeInForce"]) != ("3" if fill_or_kill else "2"):
+            raise VenueError(_INVALID)
+    if quantity is not None and (
+        not quantity.is_finite() or quantity <= _ZERO
+        or ((require_terms or "origQty" in row) and _amount(row.get("origQty")) != quantity)
+        or report.executed_qty > quantity
+        or (report.status == "filled" and report.executed_qty != quantity)
+    ):
+        raise VenueError(_INVALID)
+    if price is not None:
+        if (not price.is_finite() or price <= _ZERO
+                or ((require_terms or "price" in row) and _amount(row.get("price")) != price)):
+            raise VenueError(_INVALID)
+        gross = price * report.executed_qty
+        if (side == "BUY" and report.executed_quote > gross) or (side == "SELL" and report.executed_quote < gross):
+            raise VenueError(_INVALID)
+    if report.status == "rejected" and report.executed_qty:
+        raise VenueError(_INVALID)
 
 
 def _permission_denied(payload: dict) -> bool:
@@ -380,14 +479,22 @@ async def submit_order(
     price: Decimal, quantity: Decimal, client_id: str,
     latest_submission_ms: int | None = None,
     before_post: Callable[[], None] | None = None,
+    pair: str = _DEFAULT_PAIR, kind: int = 1, fill_or_kill: bool = False,
 ) -> OrderReport:
-    """Send exactly one limit IOC order for a previously recorded client ID."""
+    """Send one recorded limit order. Only BUY can opt into fill-or-kill."""
+    try:
+        instrument = _Instrument(pair, kind)
+    except VenueError as error:
+        raise OrderNotSent(str(error)) from None
+    if type(fill_or_kill) is not bool or (fill_or_kill and side != "BUY"):
+        raise OrderNotSent("Fill-or-kill hanya tersedia untuk BUY.")
     if side not in {"BUY", "SELL"} or not re.fullmatch(r"[1-9][0-9]{17}", client_id):
         raise OrderNotSent("Sisi atau ID order tidak valid.")
     if not (price.is_finite() and price > 0 and quantity.is_finite() and quantity > 0):
         raise OrderNotSent("Harga atau kuantitas order tidak valid.")
     fields = {
-        "symbol": _SYMBOL, "side": 0 if side == "BUY" else 1, "type": 1, "timeInForce": 2,
+        "symbol": instrument.signed, "side": 0 if side == "BUY" else 1, "type": 1,
+        "timeInForce": 3 if fill_or_kill else 2,
         "price": _wire_decimal(price), "quantity": _wire_decimal(quantity), "clientId": client_id,
     }
     try:
@@ -415,7 +522,11 @@ async def submit_order(
         raise VenueError(_UNKNOWN, retry_after=retry_after, **diagnostic)
     if response.is_success and exchange_code == 0:
         try:
-            return _order_report(payload.get("data"), client_id)
+            row = payload.get("data")
+            report = _order_report(row, client_id, instrument)
+            _check_terms(row, report, side, quantity, price, fill_or_kill=fill_or_kill,
+                         require_terms=fill_or_kill or pair != _DEFAULT_PAIR)
+            return report
         except VenueError:
             raise VenueError(_UNKNOWN, **diagnostic) from None
     if _explicit_rejection(response, payload):
@@ -430,17 +541,21 @@ async def submit_order(
     raise VenueError(_UNKNOWN, **diagnostic)
 
 
-def _fees(report: OrderReport, details: dict, trades: dict) -> OrderReport:
+def _fees(report: OrderReport, details: dict, trades: dict, instrument: _Instrument) -> OrderReport:
     """Use confirmed fills, tax, and exchange fees before settling the order."""
     rows = trades.get("list")
     if not isinstance(rows, list) or not rows or str(trades.get("rebateStatus", 10)) != "10":
         return report
     qty = quote = _ZERO
-    commissions = {"BTC": _ZERO, "USDT": _ZERO}
+    base = instrument.base
+    commissions = {base: _ZERO, "USDT": _ZERO}
     seen = set()
     try:
         for trade in rows:
             if not isinstance(trade, dict) or str(trade.get("orderId")) != report.order_id:
+                return report
+            if (("symbol" in trade and not instrument.matches(trade))
+                    or ("symbolType" in trade and str(trade["symbolType"]) != str(instrument.kind))):
                 return report
             trade_id = str(trade.get("tradeId"))
             if not re.fullmatch(r"[0-9]{1,30}", trade_id) or trade_id in seen or str(trade.get("rebateStatus", 10)) != "10":
@@ -451,7 +566,7 @@ def _fees(report: OrderReport, details: dict, trades: dict) -> OrderReport:
             fee = _amount(trade.get("commission"))
             if fee:
                 asset = trade.get("commissionAsset")
-                if asset not in ("BTC", "USDT"):
+                if asset not in (base, "USDT"):
                     return report
                 commissions[asset] += fee
         if (qty, quote) != (report.executed_qty, report.executed_quote):
@@ -460,7 +575,7 @@ def _fees(report: OrderReport, details: dict, trades: dict) -> OrderReport:
             tax = _amount(details["taxFee"])
             if tax:
                 asset = details.get("taxFeeAsset")
-                if asset not in ("BTC", "USDT"):
+                if asset not in (base, "USDT"):
                     return report
                 commissions[asset] += tax
         elif any(_amount(row.get("taxAmount")) for row in rows):
@@ -477,10 +592,10 @@ def _fees(report: OrderReport, details: dict, trades: dict) -> OrderReport:
             if "cfxFeeAsset" not in details:
                 # Tokocrypto deducts the exchange fee from proceeds. Its spot detail response
                 # can omit the currency, so confirm the received asset against the tax currency.
-                asset = {"0": "BTC", "1": "USDT"}.get(str(details.get("side")))
+                asset = {"0": base, "1": "USDT"}.get(str(details.get("side")))
                 if asset is None or asset != details.get("taxFeeAsset"):
                     return report
-            if asset not in ("BTC", "USDT"):
+            if asset not in (base, "USDT"):
                 return report
             if any(fee and currency not in (None, asset) for fee, currency in fill_cfx_fees):
                 return report
@@ -490,7 +605,7 @@ def _fees(report: OrderReport, details: dict, trades: dict) -> OrderReport:
     times = [str(row.get("time")) for row in rows]
     last_fill_ms = max(map(int, times)) if all(re.fullmatch(r"[1-9][0-9]{11,15}", value) for value in times) else None
     return replace(
-        report, commission_base=commissions["BTC"], commission_quote=commissions["USDT"],
+        report, commission_base=commissions[base], commission_quote=commissions["USDT"],
         fees_complete=True, last_fill_ms=last_fill_ms,
     )
 
@@ -515,10 +630,14 @@ async def find_order(
     created_ms: int, order_id: str | None = None,
     expected_side: str | None = None, expected_quantity: Decimal | None = None,
     expected_limit: Decimal | None = None,
+    pair: str = _DEFAULT_PAIR, kind: int = 1, fill_or_kill: bool = False,
 ) -> OrderReport | None:
     """Read the receipt for the exact client ID; never resend a missing order."""
+    instrument = _Instrument(pair, kind)
+    if type(fill_or_kill) is not bool or (fill_or_kill and expected_side != "BUY"):
+        raise VenueError(_INVALID)
     if order_id is None:
-        query = {"symbol": _SYMBOL, "type": -1, "limit": _RECONCILIATION_LIMIT}
+        query = {"symbol": instrument.signed, "type": -1, "limit": _RECONCILIATION_LIMIT}
         history = await _signed_get(client, credentials, "/orders", {
             **query, "startTime": max(0, created_ms - _SUBMISSION_CLOCK_SKEW_MS),
         })
@@ -530,58 +649,45 @@ async def find_order(
             return None
         if len(matched) != 1:
             raise VenueError("Lebih dari satu order memakai ID yang sama. Periksa riwayat Tokocrypto.")
-        order_id = _order_report(matched[0], client_id).order_id
+        match = _order_report(matched[0], client_id, instrument)
+        _check_terms(matched[0], match, expected_side, expected_quantity, expected_limit,
+                     fill_or_kill=fill_or_kill, require_terms=False)
+        order_id = match.order_id
 
     details = await _signed_get(client, credentials, "/orders/detail", {"orderId": order_id, "clientId": client_id})
-    report = _order_report(details, client_id)
+    report = _order_report(details, client_id, instrument)
     if report.order_id != order_id:
         raise VenueError(_INVALID)
-    if expected_side is not None:
-        side = {"BUY": "0", "SELL": "1"}.get(expected_side)
-        if side is None or str(details.get("side")) != side:
-            raise VenueError(_INVALID)
-    if expected_quantity is not None and (
-        not expected_quantity.is_finite() or expected_quantity <= _ZERO
-        or _amount(details.get("origQty")) != expected_quantity
-        or report.executed_qty > expected_quantity
-        or (report.status == "filled" and report.executed_qty != expected_quantity)
-    ):
-        raise VenueError(_INVALID)
-    if expected_limit is not None:
-        if not expected_limit.is_finite() or expected_limit <= _ZERO or _amount(details.get("price")) != expected_limit:
-            raise VenueError(_INVALID)
-        limit_quote = expected_limit * report.executed_qty
-        if (expected_side == "BUY" and report.executed_quote > limit_quote) or (
-            expected_side == "SELL" and report.executed_quote < limit_quote
-        ):
-            raise VenueError(_INVALID)
+    _check_terms(details, report, expected_side, expected_quantity, expected_limit, fill_or_kill=fill_or_kill)
     if expected_side is not None and expected_quantity is not None and expected_limit is not None:
-        if report.status == "rejected" and report.executed_qty:
-            raise VenueError(_INVALID)
         report = replace(report, details_confirmed=True)
     if report.status in _TERMINAL and report.executed_qty:
         try:
-            trades = await _signed_get(client, credentials, "/orders/trades", {"symbol": _SYMBOL, "orderId": order_id})
+            trades = await _signed_get(client, credentials, "/orders/trades", {
+                "symbol": instrument.signed, "orderId": order_id,
+            })
         except VenueError as error:
             if not report.details_confirmed:
                 raise
             return replace(report, fees_retry_after=error.retry_after)
-        return _fees(report, details, trades)
+        return _fees(report, details, trades, instrument)
     return report
 
 
 async def probe_unknown_submission(
     client: httpx.AsyncClient, credentials: Credentials, *, client_id: str, created_ms: int,
+    pair: str = _DEFAULT_PAIR, kind: int = 1,
 ) -> bool:
     """Look for a complete absence of exchange activity after the IOC submission window."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", client_id) or type(created_ms) is not int or created_ms <= 0:
         raise ValueError("Invalid pending order reference or creation time")
+    instrument = _Instrument(pair, kind)
     window_start = max(0, created_ms - _SUBMISSION_CLOCK_SKEW_MS)
     window_end = created_ms + _SUBMISSION_HISTORY_GRACE_MS
     now = await _exchange_timestamp(client)
     if now <= window_end:
         return False
-    query = {"symbol": _SYMBOL, "limit": _RECONCILIATION_LIMIT}
+    query = {"symbol": instrument.signed, "limit": _RECONCILIATION_LIMIT}
     interval = {"startTime": window_start, "endTime": window_end}
 
     # Distinct authenticated views detect an open order, historical order, or execution.
@@ -600,7 +706,7 @@ async def probe_unknown_submission(
         if _matches_client_id(row.get("clientId"), client_id):
             return False
         created = str(row.get("createTime"))
-        if row.get("symbol") not in {_SYMBOL, _PUBLIC_SYMBOL} or not re.fullmatch(r"[0-9]{1,20}", created):
+        if not instrument.matches(row) or not re.fullmatch(r"[0-9]{1,20}", created):
             raise VenueError(_INVALID)
         exchange_created_ms = int(created)
         if not 0 < exchange_created_ms <= now:
@@ -609,11 +715,11 @@ async def probe_unknown_submission(
             return False
 
     account = await _signed_get(client, credentials, "/account/spot", {})
-    _balances(account)
+    _balances(account, instrument)
     for row in account["accountAssets"]:
         asset = row.get("asset")
         if not isinstance(asset, str) or not asset:
             raise VenueError(_INVALID)
-        if asset.upper() in {"BTC", "USDT"} and _amount(row.get("locked")):
+        if asset.upper() in {instrument.base, "USDT"} and _amount(row.get("locked")):
             return False
     return True

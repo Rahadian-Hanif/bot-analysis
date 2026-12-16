@@ -85,6 +85,16 @@ Saldo tersebut dibaca langsung dari Tokocrypto saat tab dibuka atau disegarkan. 
 
 Di tab yang sama, pilih **Simulasikan order** untuk memeriksa keputusan paper terbaru. Untuk BTC/USDT, calon beli memakai USDT tersedia dan calon jual memakai BTC tersedia, hingga kuantitas yang diusulkan strategi paper. Pemeriksaan memakai batas strategi paper, aturan ukuran Tokocrypto, serta estimasi harga dari candle terakhir dan biaya dari `FEE_BPS`. Hasil simulasi tampil di panel melalui akses baca akun. [Aturan pasar Tokocrypto](https://www.tokocrypto.com/apidocs/#filters)
 
+## Pilot live multi-koin
+
+`LIVE_MULTI_PILOT=on` pada layanan live dan API mengganti pilot BTC dengan satu portofolio spot USDT, termasuk BTC. Nilai awalnya `off`. Mode ini memerlukan `LIVE_SCALPING_PILOT=collect`, stop-loss 3%, dan Full Market Scanner yang aktif. Sebelum beralih, pastikan posisi lama selesai, seluruh order dan biaya sudah terkonfirmasi, serta hanya ada satu worker live. Status dan pembatasan tersimpan di volume live yang sama, terpisah dari tabel posisi BTC lama.
+
+Worker membaca kandidat yang lolos dari 20 pasangan teratas. Setiap BUY memerlukan sinyal 5 menit baru setelah aktivasi, pemodelan ulang skor dengan model yang dibekukan, pemeriksaan saldo, aturan pasar, bid/ask, volume dan minimum jual. BUY limit FOK menggunakan maksimal 8 USDT termasuk cadangan biaya. Batas gabungan satu posisi, dua BUY terisi per hari WIB dan ambang rugi 1 USDT per hari. Pengaturan yang lebih rendah tetap berlaku. Ketika periode scanner menyisakan kurang dari 15 menit atau data terhenti, BUY baru diblokir.
+
+Worker memantau bid untuk SELL limit IOC saat tren melemah, bid turun dari puncak yang menguntungkan, stop-loss terpicu, ambang rugi tercapai atau waktu pegang mencapai 15 menit. Stop-loss berjalan di VPS. Harga dan waktu eksekusi bergantung pada jaringan, saldo, minimum transaksi dan likuiditas. Hasil bersih menggunakan biaya terkonfirmasi. Selama penyesuaian biaya BUY, sebagian aset dicadangkan dan BUY baru diblokir. Order yang belum pasti diperiksa kembali tanpa pengiriman ulang.
+
+Gunakan **Jeda BUY** di **Trading Live** untuk mempertahankan pemantauan SELL. **Jeda semua** juga menghentikan pengiriman SELL. Tunggu seluruh posisi, biaya dan order selesai sebelum mengganti mode.
+
 ## Trading live BTC/USDT
 
 Tab **Trading Live** menyimpan batas per pembelian dengan nilai awal **8 USDT**. Dana berasal dari saldo USDT spot yang tersedia. Worker menyisihkan cadangan biaya 1% di dalam batas tersebut dan memakai order limit IOC untuk membatasi harga. Bot menjual posisi BTC yang tercatat dari transaksi worker, memakai `STOP_LOSS_PCT` dan `MAX_DAILY_LOSS_QUOTE`, dan menghitung batas harian pada hari kalender WIB. [Biaya Tokocrypto](https://support.tokocrypto.com/hc/id/articles/360004044591-Informasi-Biaya-Transaksi-di-Tokocrypto) [Aturan order](https://www.tokocrypto.com/apidocs/#new-order-signed)

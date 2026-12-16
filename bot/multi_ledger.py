@@ -1,0 +1,506 @@
+"""Atomic accounting for one live USDT position across all scanner markets.
+
+The BTC ledger remains read-only. The worker must reserve before sending, authorize
+exactly once immediately before POST, then reconcile exclusively by that client ID.
+"""
+
+import re
+import secrets
+import sqlite3
+from contextlib import closing
+from dataclasses import dataclass, replace
+from datetime import datetime
+from decimal import Decimal
+from pathlib import Path
+
+from .live_exchange import MarketSnapshot, OrderReport
+from .live_store import (
+    SCALPING_DUST_FRACTION, SCALPING_DUST_MAX_USDT, SCALPING_PILOT_MAX_DAILY_BUYS,
+    SCALPING_PILOT_MAX_DAILY_LOSS, SCALPING_PILOT_MAX_ORDER, LiveStore,
+    _apply_fill, _daily_buy_orders, _read_state, _with_fill,
+)
+from .live_worker import FEE_RESERVE, JAKARTA, TERMINAL, _size
+
+
+_ZERO = Decimal(0)
+_MARK_MS = 15_000
+_FILL = ("executed_qty", "executed_quote", "commission_base", "commission_quote")
+_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS multi_state (
+        id INTEGER PRIMARY KEY CHECK(id=1),
+        market TEXT, opened_ms INTEGER, peak_bid TEXT, exit_reason TEXT,
+        realized TEXT NOT NULL DEFAULT '0', day TEXT, daily_ref TEXT,
+        halted INTEGER NOT NULL DEFAULT 0, last_signal_ms INTEGER, marked_ms INTEGER,
+        equity TEXT, loss_limit TEXT, initial_qty TEXT
+    )""",
+    """CREATE TABLE IF NOT EXISTS multi_lots (
+        market TEXT PRIMARY KEY, kind INTEGER NOT NULL CHECK(kind IN (1,3)),
+        quantity TEXT NOT NULL, cost TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS multi_orders (
+        client_id TEXT PRIMARY KEY, market TEXT NOT NULL, kind INTEGER NOT NULL CHECK(kind IN (1,3)),
+        side TEXT NOT NULL CHECK(side IN ('BUY','SELL')), quantity TEXT NOT NULL, price TEXT NOT NULL,
+        created_ms INTEGER NOT NULL, revision INTEGER NOT NULL, signal_ms INTEGER UNIQUE, reason TEXT NOT NULL,
+        submitted_ms INTEGER, order_id TEXT, status TEXT NOT NULL DEFAULT 'pending'
+            CHECK(status IN ('pending','filled','expired','canceled','rejected')),
+        executed_qty TEXT NOT NULL DEFAULT '0', executed_quote TEXT NOT NULL DEFAULT '0',
+        commission_base TEXT NOT NULL DEFAULT '0', commission_quote TEXT NOT NULL DEFAULT '0',
+        filled_day TEXT, realized_usdt TEXT, UNIQUE(market,order_id)
+    )""",
+    "CREATE UNIQUE INDEX IF NOT EXISTS multi_pending ON multi_orders(status) WHERE status='pending'",
+    "CREATE INDEX IF NOT EXISTS multi_fills ON multi_orders(filled_day,side)",
+    """CREATE TABLE IF NOT EXISTS multi_deferred (
+        client_id TEXT PRIMARY KEY REFERENCES multi_orders(client_id),
+        quantity TEXT NOT NULL, cost TEXT NOT NULL, realized TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1, reference_bid TEXT
+    )""",
+    "CREATE UNIQUE INDEX IF NOT EXISTS multi_one_deferral ON multi_deferred(active) WHERE active=1",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Lot:
+    quantity: Decimal
+    cost: Decimal
+    kind: int
+
+
+@dataclass(frozen=True, slots=True)
+class Order:
+    client_id: str
+    market: str
+    kind: int
+    side: str
+    quantity: Decimal
+    price: Decimal
+    created_ms: int
+    order_id: str | None
+    reason: str
+    submitted_ms: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class State:
+    holdings: dict[str, Lot]
+    realized: Decimal
+    market: str | None
+    opened_ms: int | None
+    peak_bid: Decimal | None
+    pending: Order | None
+    day: str | None
+    daily_ref: Decimal | None
+    halted: bool
+    last_signal_ms: int | None
+    daily_buys: int
+    exit_reason: str | None
+    marked_ms: int | None
+    equity: Decimal | None
+
+
+def _day(now: int) -> str:
+    if type(now) is not int or now <= 0:
+        raise ValueError("Invalid live timestamp")
+    return datetime.fromtimestamp(now / 1000, JAKARTA).date().isoformat()
+
+
+def _positive(value) -> bool:
+    return isinstance(value, Decimal) and value.is_finite() and value > 0
+
+
+def _validate_deferred(report: OrderReport, *, final: bool):
+    if (report.details_confirmed is not True or report.fees_complete is not final
+            or report.status not in ("filled", "expired", "canceled")
+            or not _positive(report.executed_qty) or not _positive(report.executed_quote)
+            or not isinstance(report.order_id, str) or not re.fullmatch("[0-9]{1,30}", report.order_id)
+            or any(not isinstance(f, Decimal) or not f.is_finite() or f < 0
+                   for f in (report.commission_base, report.commission_quote))):
+        raise ValueError("Invalid deferred BUY receipt")
+
+
+def _order(row: sqlite3.Row) -> Order:
+    return Order(row["client_id"], row["market"], row["kind"], row["side"], Decimal(row["quantity"]),
+                 Decimal(row["price"]), row["created_ms"], row["order_id"], row["reason"], row["submitted_ms"])
+
+
+def _find(db, client_id):
+    row = db.execute("SELECT * FROM multi_orders WHERE client_id=?", (client_id,)).fetchone()
+    if not row:
+        raise ValueError("Order has no reservation")
+    return row
+
+
+def _deferred(db):
+    return db.execute("""SELECT multi_orders.* FROM multi_orders JOIN multi_deferred USING(client_id)
+                       WHERE active=1""").fetchone()
+
+
+def _dust(db, quantity, price):
+    initial = Decimal(db.execute("SELECT initial_qty FROM multi_state WHERE id=1").fetchone()[0])
+    pending = _deferred(db)
+    # A provisional BUY may release its entire base reserve on confirmation.
+    reserve = Decimal(pending["commission_base"]) if pending else _ZERO
+    return ((quantity + reserve) <= (initial + reserve) * SCALPING_DUST_FRACTION
+            and (quantity + reserve) * price <= SCALPING_DUST_MAX_USDT)
+
+
+def _read(db, now: int | None = None) -> State:
+    state = dict(db.execute("SELECT * FROM multi_state WHERE id=1").fetchone())
+    lots = {name: Lot(Decimal(qty), Decimal(cost), kind) for name, kind, qty, cost in
+            db.execute("SELECT market,kind,quantity,cost FROM multi_lots") if Decimal(qty) > 0}
+    pending = db.execute("SELECT * FROM multi_orders WHERE status='pending'").fetchone()
+    stamp = now if now is not None else max(state["marked_ms"] or 0, state["opened_ms"] or 0)
+    day = _day(stamp) if stamp else state["day"]
+    buys = db.execute("SELECT count(*) FROM multi_orders WHERE side='BUY' AND filled_day=?", (day,)).fetchone()[0]
+    if stamp:
+        buys += _daily_buy_orders(db, stamp)
+    for key in ("equity", "peak_bid", "realized", "daily_ref"):
+        if state[key] is not None:
+            state[key] = Decimal(state[key])
+    return State(lots, state["realized"], state["market"], state["opened_ms"], state["peak_bid"],
+                 _order(pending) if pending else None, state["day"], state["daily_ref"], bool(state["halted"]),
+                 state["last_signal_ms"], buys, state["exit_reason"], state["marked_ms"], state["equity"])
+
+
+def _controls(db, now, revision, side):
+    live = _read_state(db)
+    if not live.enabled or live.revision != revision or live.enabled_since_ms >= now:
+        raise ValueError("Pengaturan live berubah atau dinonaktifkan.")
+    if db.execute("""SELECT EXISTS(SELECT 1 FROM live_orders WHERE status='pending')
+                  OR EXISTS(SELECT 1 FROM live_buy_fee_deferrals WHERE finalized=0)""").fetchone()[0]:
+        raise ValueError("Menunggu rekonsiliasi order BTC.")
+    if side == "BUY":
+        if live.buy_paused or (live.daily_halted and live.day == _day(now)):
+            raise ValueError("BUY dihentikan.")
+        if live.entry_cost > SCALPING_DUST_MAX_USDT:
+            raise ValueError("Posisi lama BTC belum selesai.")
+    return live
+
+
+def _check_buy(db, state, live, now, signal_ms):
+    if (state.market or state.halted or _deferred(db) or state.day != _day(now) or state.equity is None
+            or not state.marked_ms or not 0 <= now - state.marked_ms <= _MARK_MS):
+        raise ValueError("Posisi masih terbuka atau acuan risiko belum valid.")
+    if (type(signal_ms) is not int or signal_ms != now // 300_000 * 300_000 - 1
+            or not 0 < now - signal_ms <= 60_000
+            or signal_ms <= max(live.enabled_since_ms, live.buy_resumed_since_ms)):
+        raise ValueError("Menunggu sinyal baru dari candle 5 menit yang sudah ditutup.")
+    if (state.daily_buys >= SCALPING_PILOT_MAX_DAILY_BUYS
+            or live.max_daily_buy_orders is not None and state.daily_buys >= live.max_daily_buy_orders):
+        raise ValueError("Batas BUY harian tercapai.")
+    return Decimal(db.execute("SELECT loss_limit FROM multi_state WHERE id=1").fetchone()[0])
+
+
+class Ledger:
+    def __init__(self, path: Path):
+        self.store = LiveStore(path)
+
+    def initialize(self) -> None:
+        with self.store._write() as db:
+            _read_state(db)
+            for statement in _SCHEMA:
+                db.execute(statement)
+            db.execute("INSERT OR IGNORE INTO multi_state(id) VALUES(1)")
+
+    def snapshot(self, now: int | None = None) -> State:
+        with closing(self.store._connect(read_only=True)) as db:
+            db.execute("BEGIN")
+            return _read(db, now)
+
+    def deferred(self) -> Order | None:
+        with closing(self.store._connect(read_only=True)) as db:
+            row = _deferred(db)
+            return _order(row) if row else None
+
+    def mark(self, now: int, bids: dict[str, Decimal], loss_limit: Decimal) -> State:
+        return self._mark(now, bids, loss_limit, partial=False)
+
+    def mark_partial(self, now: int, bids: dict[str, Decimal], loss_limit: Decimal) -> State:
+        """Keep protective exits running if dust quotes disappear. Never authorize entry on this mark."""
+        return self._mark(now, bids, loss_limit, partial=True)
+
+    def _mark(self, now, bids, loss_limit, *, partial):
+        day = _day(now)
+        with self.store._write() as db:
+            state, live = _read(db, now), _read_state(db)
+            if (state.pending or now < (state.marked_ms or 0) or (state.day and day < state.day)
+                    or partial and not state.market
+                    or any(not _positive(bids.get(n)) for n in state.holdings
+                           if not partial or n == state.market or n in bids)):
+                raise ValueError("Menunggu harga semua aset dan konfirmasi order.")
+            if not _positive(loss_limit):
+                raise ValueError("Invalid daily loss limit")
+            limit = min(SCALPING_PILOT_MAX_DAILY_LOSS, loss_limit, live.daily_loss_limit(loss_limit))
+            pnl, peak = state.realized, state.peak_bid
+            for name, lot in state.holdings.items():
+                net = lot.quantity * bids.get(name, _ZERO) * (1 - FEE_RESERVE) - lot.cost
+                pnl += net
+                if name == state.market and net > 0:
+                    peak = max(peak or _ZERO, bids[name])
+            ref, halted = state.daily_ref, state.halted
+            if state.day != day and not partial:
+                ref, halted = pnl, False
+                pending = _deferred(db)
+                if pending:
+                    db.execute("UPDATE multi_deferred SET reference_bid=? WHERE active=1",
+                               (str(bids.get(pending["market"], _ZERO)),))
+                # Carry same-day legacy losses conservatively. Unmanaged BTC dust is not spendable.
+                if live.day == day and live.day_start_equity is not None:
+                    ref += max(_ZERO, live.day_start_equity - live.realized_pnl + live.entry_cost)
+            halted = halted or (ref is not None and pnl <= ref - limit) or (live.day == day and live.daily_halted)
+            db.execute("""UPDATE multi_state SET marked_ms=?,equity=?,day=?,daily_ref=?,halted=?,
+                       peak_bid=?,loss_limit=? WHERE id=1""",
+                       (now, None if partial else str(pnl), state.day if partial else day,
+                        str(ref) if ref is not None else None, halted, str(peak) if peak else None, str(limit)))
+            return _read(db, now)
+
+    def reserve(
+        self, now: int, market: str, kind: int, side: str, quantity: Decimal, price: Decimal,
+        reason: str, revision: int, *, signal_ms: int | None = None, bid: Decimal | None = None,
+    ) -> Order:
+        if (not isinstance(market, str) or not market.endswith("/USDT") or not market[:-5].isalnum()
+                or market != market.upper() or market == "USDT/USDT" or len(market) > 51
+                or type(kind) is not int or kind not in (1, 3) or side not in ("BUY", "SELL")
+                or not _positive(quantity) or not _positive(price) or not reason):
+            raise ValueError("Invalid order reservation")
+        with self.store._write() as db:
+            live = _controls(db, now, revision, side)
+            state = _read(db, now)
+            lot = state.holdings.get(market)
+            if state.pending or (lot and lot.kind != kind):
+                raise ValueError("Menunggu konfirmasi order atau kecocokan pasar.")
+            if side == "BUY":
+                limit = _check_buy(db, state, live, now, signal_ms)
+                if signal_ms <= (state.last_signal_ms or 0) or not _positive(bid) or bid > price:
+                    raise ValueError("Sinyal sudah dipakai atau harga tidak valid.")
+                cost = quantity * price * (1 + FEE_RESERVE)
+                proceeds = quantity * bid * (1 - FEE_RESERVE)
+                if (cost > min(live.order_limit, SCALPING_PILOT_MAX_ORDER)
+                        or state.equity + proceeds - cost <= state.daily_ref - limit
+                        or proceeds <= cost * Decimal("0.97")):
+                    raise ValueError("Batas order, risiko harian atau stop-loss terlampaui.")
+                db.execute("UPDATE multi_state SET last_signal_ms=? WHERE id=1", (signal_ms,))
+            else:
+                if (signal_ms is not None or state.market != market or not lot
+                        or quantity * (1 + FEE_RESERVE) > lot.quantity):
+                    raise ValueError("SELL melebihi aset posisi yang dikelola.")
+                db.execute("UPDATE multi_state SET exit_reason=coalesce(exit_reason,?) WHERE id=1", (reason,))
+            # The BTC worker uses prefix 705. The venue accepts 18 numeric digits but does not deduplicate them.
+            client_id = f"706{secrets.randbelow(10**15):015d}"
+            db.execute("""INSERT INTO multi_orders(client_id,market,kind,side,quantity,price,created_ms,
+                       revision,signal_ms,reason) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                       (client_id, market, kind, side, str(quantity), str(price), now, revision, signal_ms, reason))
+            return _order(_find(db, client_id))
+
+    def authorize(self, client_id: str, now: int) -> str:
+        """The only transition to sent. A crash after this commit must never cause another POST."""
+        with self.store._write() as db:
+            row = _find(db, client_id)
+            if row["status"] != "pending" or row["order_id"] is not None or row["submitted_ms"] is not None:
+                return "in_flight"
+            if not 0 <= now - row["created_ms"] < 10_000:
+                return "blocked"
+            try:
+                live = _controls(db, now, row["revision"], row["side"])
+                if row["side"] == "BUY":
+                    _check_buy(db, _read(db, now), live, now, row["signal_ms"])
+            except ValueError:
+                return "blocked"
+            db.execute("UPDATE multi_orders SET submitted_ms=? WHERE client_id=?", (now, client_id))
+            return "allowed"
+
+    def remember(self, client_id: str, order_id: str) -> None:
+        if not re.fullmatch("[0-9]{1,30}", order_id):
+            raise ValueError("Invalid order ID")
+        with self.store._write() as db:
+            row = _find(db, client_id)
+            if row["order_id"] == order_id:
+                return
+            if row["order_id"] is not None or row["status"] != "pending":
+                raise ValueError("Conflicting order ID")
+            db.execute("UPDATE multi_orders SET order_id=? WHERE client_id=?", (order_id, client_id))
+
+    def cancel_unsent(self, client_id: str, now: int) -> bool:
+        with self.store._write() as db:
+            return db.execute("""UPDATE multi_orders SET status='rejected', reason='Reservasi kedaluwarsa sebelum kirim'
+                              WHERE client_id=? AND submitted_ms IS NULL AND order_id IS NULL
+                              AND status='pending' AND created_ms<=?""", (client_id, now - 10_000)).rowcount == 1
+
+    def rejected(self, client_id: str, reason: str) -> None:
+        """Only for a certain rejection or a failure strictly before sending."""
+        with self.store._write() as db:
+            row = _find(db, client_id)
+            if row["order_id"] is not None or row["status"] not in ("pending", "rejected"):
+                raise ValueError("Order already acknowledged")
+            db.execute("UPDATE multi_orders SET status='rejected', reason=? WHERE client_id=?", (reason, client_id))
+
+    def latch_exit(self, market: str, reason: str) -> None:
+        with self.store._write() as db:
+            if not reason or _read(db).market != market:
+                raise ValueError("Unknown active position")
+            db.execute("UPDATE multi_state SET exit_reason=coalesce(exit_reason,?) WHERE id=1", (reason,))
+
+    def close_dust(self, market: str, book: MarketSnapshot) -> None:
+        with self.store._write() as db:
+            state = _read(db)
+            lot = state.holdings.get(market)
+            if state.market != market or state.pending or not lot or not _positive(book.bid):
+                raise ValueError("Unknown or unsettled position")
+            previous = db.execute("""SELECT executed_qty FROM multi_orders WHERE market=? AND side='SELL'
+                                   AND created_ms>=?""", (market, state.opened_ms))
+            if (not _dust(db, lot.quantity, book.bid)
+                    or not any(Decimal(row[0]) > 0 for row in previous)
+                    or _size(lot.quantity / (1 + FEE_RESERVE), book.bid, book)
+                    or (lot.quantity >= book.quantity_min and lot.quantity * book.bid >= book.min_notional)):
+                raise ValueError("Unconfirmed or tradable residual")
+            _close(db)
+
+    def settle(self, client_id: str, report: OrderReport, now: int) -> None:
+        """Apply a terminal receipt exactly once. Caller has verified symbol, side and quantity."""
+        self._settle(client_id, report, now, defer=False)
+
+    def defer_buy(self, client_id: str, report: OrderReport, now: int) -> None:
+        """Protect a verified fill before commissions arrive. Never expose the reserve to SELL."""
+        _validate_deferred(report, final=False)
+        base = report.executed_qty * FEE_RESERVE
+        if report.commission_base > base or report.commission_quote > report.executed_quote * FEE_RESERVE:
+            raise ValueError("Known fees exceed the reserve")
+        # Reserve the BUY fee once. An additional estimated quote fee here would
+        # nearly consume the stop-loss allowance after reserving the SELL fee.
+        provisional = replace(report, commission_base=base, fees_complete=True)
+        self._settle(client_id, provisional, now, defer=True)
+
+    def _settle(self, client_id, report, now, *, defer):
+        values = tuple(getattr(report, field) for field in _FILL)
+        qty, quote, base_fee, quote_fee = values
+        if (report.status not in TERMINAL or report.fees_complete is not True
+                or not isinstance(report.order_id, str) or not re.fullmatch("[0-9]{1,30}", report.order_id)
+                or any(not isinstance(v, Decimal) or not v.is_finite() or v < 0 for v in values)
+                or (not qty and (any(values[1:]) or report.status == "filled"))
+                or (qty and (not quote or report.status == "rejected" or report.details_confirmed is not True))):
+            raise ValueError("Order receipt incomplete")
+        with self.store._write() as db:
+            row = _find(db, client_id)
+            order = _order(row)
+            if defer and order.side != "BUY":
+                raise ValueError("Only BUY fees may be deferred")
+            if order.order_id is not None and order.order_id != report.order_id:
+                raise ValueError("Order ID changed")
+            if row["status"] != "pending":
+                if (row["status"] != report.status or order.order_id != report.order_id
+                        or tuple(Decimal(row[k]) for k in _FILL) != values):
+                    raise ValueError("Conflicting settlement")
+                return
+            buy = order.side == "BUY"
+            if (now < order.created_ms or qty > order.quantity or report.status == "filled" and qty != order.quantity
+                    or (quote > qty * order.price if buy else quote < qty * order.price)):
+                raise ValueError("Fill conflicts with order")
+            filled_day = realized = None
+            if qty:
+                state = _read(db, now)
+                lot = state.holdings.get(order.market, Lot(_ZERO, _ZERO, order.kind))
+                if (state.market != (None if buy else order.market) or lot.kind != order.kind):
+                    raise ValueError("Order market conflicts with the active position")
+                filled_ms = report.last_fill_ms or order.submitted_ms or order.created_ms
+                filled_day = _day(filled_ms)
+                if defer:
+                    db.execute("""INSERT INTO multi_deferred(client_id,quantity,cost,realized)
+                               VALUES(?,?,?,?)""", (client_id, str(lot.quantity), str(lot.cost), str(state.realized)))
+                prior = replace(_read_state(db), quantity=lot.quantity, entry_cost=lot.cost, realized_pnl=state.realized)
+                remaining, cost, pnl = _apply_fill(prior, order.side, qty, quote, base_fee, quote_fee)
+                db.execute("""INSERT INTO multi_lots VALUES(?,?,?,?) ON CONFLICT(market) DO UPDATE SET
+                            quantity=excluded.quantity,cost=excluded.cost,kind=excluded.kind""",
+                           (order.market, order.kind, str(remaining), str(cost)))
+                db.execute("UPDATE multi_state SET realized=?, equity=NULL WHERE id=1", (str(pnl),))
+                if buy:
+                    db.execute("""UPDATE multi_state SET market=?, opened_ms=?, initial_qty=?,
+                               peak_bid=NULL,exit_reason=NULL WHERE id=1""",
+                               (order.market, min(order.created_ms, filled_ms), str(remaining)))
+                else:
+                    realized = str(pnl - state.realized)
+                    if not remaining or (qty == order.quantity and _dust(db, remaining, order.price)):
+                        _close(db)
+            db.execute("""UPDATE multi_orders SET order_id=?,status=?,executed_qty=?,executed_quote=?,
+                        commission_base=?,commission_quote=?,filled_day=?,realized_usdt=? WHERE client_id=?""",
+                       (report.order_id, report.status, *map(str, values), filled_day, realized, client_id))
+
+    def finalize_buy(self, client_id: str, report: OrderReport) -> None:
+        """Replay the single position with actual fees, including every intervening protective SELL."""
+        _validate_deferred(report, final=True)
+        with self.store._write() as db:
+            row = _find(db, client_id)
+            prior = db.execute("SELECT * FROM multi_deferred WHERE client_id=?", (client_id,)).fetchone()
+            if (not prior or row["side"] != "BUY" or row["order_id"] != report.order_id
+                    or row["status"] != report.status or Decimal(row["executed_qty"]) != report.executed_qty
+                    or Decimal(row["executed_quote"]) != report.executed_quote):
+                raise ValueError("Receipt does not match deferred BUY")
+            if not prior["active"]:
+                if (Decimal(row["commission_base"]) != report.commission_base
+                        or Decimal(row["commission_quote"]) != report.commission_quote):
+                    raise ValueError("Final fees changed")
+                return
+            state = _read(db)
+            if state.pending or state.market not in (None, row["market"]):
+                raise ValueError("Protective SELL must be reconciled first")
+            account = replace(_read_state(db), quantity=Decimal(prior["quantity"]), entry_cost=Decimal(prior["cost"]),
+                              realized_pnl=Decimal(prior["realized"]))
+            account = _with_fill(account, "BUY", report.executed_qty, report.executed_quote,
+                                 report.commission_base, report.commission_quote)
+            initial = account.quantity
+            # No later BUY is permitted until this transaction commits.
+            sales = db.execute("""SELECT * FROM multi_orders WHERE rowid >
+                               (SELECT rowid FROM multi_orders WHERE client_id=?) ORDER BY rowid""", (client_id,)).fetchall()
+            for sale in sales:
+                if sale["side"] != "SELL" or sale["market"] != row["market"] or sale["kind"] != row["kind"]:
+                    raise ValueError("Unexpected order following deferred BUY")
+                if not Decimal(sale["executed_qty"]):
+                    continue
+                before = account.realized_pnl
+                account = _with_fill(account, "SELL", *(Decimal(sale[k]) for k in _FILL))
+                db.execute("UPDATE multi_orders SET realized_usdt=? WHERE client_id=?",
+                           (str(account.realized_pnl - before), sale["client_id"]))
+            ref = state.daily_ref
+            if prior["reference_bid"] is not None:
+                # Fees known after midnight change the opening mark as well as today's equity.
+                ref += (Decimal(row["commission_base"]) - report.commission_base) * (
+                    Decimal(prior["reference_bid"]) * (1 - FEE_RESERVE)
+                ) + Decimal(row["commission_quote"]) - report.commission_quote
+            db.execute("UPDATE multi_orders SET commission_base=?,commission_quote=? WHERE client_id=?",
+                       (str(report.commission_base), str(report.commission_quote), client_id))
+            db.execute("UPDATE multi_lots SET quantity=?,cost=? WHERE market=?",
+                       (str(account.quantity), str(account.entry_cost), row["market"]))
+            db.execute("""UPDATE multi_state SET realized=?,equity=NULL,daily_ref=?,initial_qty=? WHERE id=1""",
+                       (str(account.realized_pnl), str(ref), str(initial) if state.market else None))
+            if state.market and not account.quantity:
+                _close(db)
+            db.execute("UPDATE multi_deferred SET active=0 WHERE client_id=?", (client_id,))
+
+    def report(self, now: int) -> dict:
+        with closing(self.store._connect(read_only=True)) as db:
+            db.execute("BEGIN")
+            state = _read(db, now)
+            fee_pending = _deferred(db) is not None
+            rows = db.execute("""SELECT market,side,price,quantity,executed_quote,executed_qty,
+                               commission_base,commission_quote,order_id,created_ms,reason,status,realized_usdt,
+                               EXISTS(SELECT 1 FROM multi_deferred d WHERE d.active=1 AND
+                                      d.client_id=multi_orders.client_id) AS fee_accounting_pending
+                               FROM multi_orders ORDER BY rowid DESC LIMIT 40""").fetchall()
+        today = state.day == _day(now)
+        pnl = None
+        if (today and not state.pending and not fee_pending and state.equity is not None and state.marked_ms
+                and 0 <= now - state.marked_ms <= 45_000):
+            pnl = str(state.equity - state.daily_ref)
+        return {
+            "mode": "multi", "market": state.market, "fee_pending": fee_pending,
+            "quantity": str(state.holdings[state.market].quantity) if state.market else "0",
+            "opened_ms": state.opened_ms, "realized_usdt": str(state.realized), "daily_buys": state.daily_buys,
+            "daily_pnl_usdt": pnl, "halted": today and state.halted, "pending": state.pending is not None,
+            "marked_ms": state.marked_ms, "last_signal_ms": state.last_signal_ms, "exit_reason": state.exit_reason,
+            "orders": [dict(row) for row in rows],
+            "holdings": [dict(market=name, kind=lot.kind, quantity=str(lot.quantity), cost_usdt=str(lot.cost))
+                         for name, lot in state.holdings.items()],
+        }
+
+
+def _close(db):
+    db.execute("""UPDATE multi_state SET market=NULL, opened_ms=NULL, peak_bid=NULL,
+               exit_reason=NULL, initial_qty=NULL WHERE id=1""")

@@ -230,6 +230,15 @@ services:
       - research-data:/app/research
     command: ["python", "-m", "bot.hold_trial"]
 
+  loss-exit:
+    <<: *python-service
+    profiles: [research]
+    environment:
+      RESEARCH_DIR: /app/research
+    volumes:
+      - research-data:/app/research
+    command: ["python", "-m", "bot.loss_exit"]
+
   exit-trial:
     <<: *python-service
     profiles: [research]

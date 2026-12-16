@@ -73,14 +73,14 @@ def liquidation_net(portfolio: _Portfolio, market: MarketSnapshot, fee_rate: Dec
 
 def _exit_reason(
     state: Arm, adaptive: bool, market: MarketSnapshot, config: ForwardConfig,
-    now: int, signal: str, assessment: dict | None, max_hold_minutes: int,
+    now: int, signal: str, assessment: dict | None, max_hold_minutes: int | None,
     exit_policy: Callable[[str], str | None] | None = None,
 ) -> str | None:
     if state.opened_ms is None:
         return None
     if state.pending_exit:
         return state.pending_exit
-    if now - state.opened_ms >= max_hold_minutes * 60_000:
+    if max_hold_minutes is not None and now - state.opened_ms >= max_hold_minutes * 60_000:
         return f"Batas pegang {max_hold_minutes} menit."
     if exit_policy is not None:
         return exit_policy(signal)
@@ -133,7 +133,8 @@ def advance(
     state: Arm, name: str, config: ForwardConfig, market: MarketSnapshot, observed: int,
     signal_ms: int | None, signal: str, trend_block: str | None, assessment: dict | None,
     *, other_value: Decimal = Decimal(0), other_risk_pnl: Decimal = Decimal(0),
-    max_hold_minutes: int = MAX_HOLD_MINUTES, entry_rejection: str | None = None,
+    max_hold_minutes: int | None = MAX_HOLD_MINUTES, entry_rejection: str | None = None,
+    entry_window_minutes: int | None = None,
     exit_policy: Callable[[str], str | None] | None = None,
 ) -> dict | None:
     """Apply one quote. Automatic loss protection runs even without a new candle."""
@@ -158,7 +159,9 @@ def advance(
     filtered = False
     if buy_signal:
         state.buy_signals += 1
-        block = _buy_block(state, adaptive, config, observed, trend_block, assessment, max_hold_minutes)
+        # Paired paper exits may share an entry cutoff even when only one has a hard time cap.
+        window = entry_window_minutes if entry_window_minutes is not None else (max_hold_minutes or 0)
+        block = _buy_block(state, adaptive, config, observed, trend_block, assessment, window)
         if not block and not exit_reason:
             entry = estimate_entry_cost(
                 bid=market.bid, ask=market.ask, fee_rate=config.fee_rate, slippage=config.slippage,

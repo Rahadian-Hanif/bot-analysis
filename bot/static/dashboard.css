@@ -414,7 +414,27 @@ tbody tr:hover { background: #142237; }
 .historical-criteria summary { color: #eef4fd; cursor: pointer; }
 .historical-criteria ul { margin: 8px 0 0; padding-left: 20px; color: var(--muted); font-size: 0.8rem; line-height: 1.7; }
 
-#market-scanner-status, #adaptive-paper-status, #hold-trial-status, #exit-trial-status { white-space: normal; }
+#market-scanner-status, #adaptive-paper-status, #hold-trial-status, #exit-trial-status, #loss-exit-status { white-space: normal; }
+.loss-exit-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 375px), 1fr)); gap: 4px 20px; }
+.loss-exit-groups > div { min-width: 0; }
+.loss-exit-groups .adaptive-heading { align-items: center; gap: 5px 10px; }
+.loss-exit-groups .signal-context { margin-top: 5px; }
+.loss-exit-table { overflow: auto; border: 1px solid var(--border); border-radius: 9px; }
+.loss-exit-table table { min-width: 310px; table-layout: fixed; }
+.loss-exit-table :is(th, td) { padding: 9px 6px; font-size: 0.81rem; }
+.loss-exit-table thead th { border: 0; }
+.loss-exit-table th:first-child { width: 29%; padding-left: 10px; white-space: normal; }
+.loss-exit-table :is(th, td):last-child { padding-right: 10px; }
+.loss-exit-table tbody th { background: transparent; font-weight: 500; }
+.loss-exit-table tr > :nth-child(2) { background: #102c31; }
+.loss-exit-table thead th:nth-child(2) { color: var(--accent); }
+.loss-exit-table small { display: block; margin-top: 3px; font-size: 0.73rem; font-weight: 500; }
+.loss-exit-table small[data-pnl="flat"] { color: var(--muted); }
+.loss-exit-table .loss-exit-open { color: var(--fast); }
+@media (max-width: 440px) {
+  .loss-exit-table :is(th, td) { padding-inline: 3px; font-size: 0.77rem; }
+  .loss-exit-table small { font-size: 0.69rem; }
+}
 #exit-trial .adaptive-heading { align-items: center; gap: 8px 14px; }
 #exit-trial .segmented { max-width: 100%; }
 #exit-trial .segmented button { min-height: 36px; font-weight: 640; }

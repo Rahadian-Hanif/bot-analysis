@@ -38,6 +38,7 @@ from .live_pnl_attribution import attribution_report
 from .live_reconciliation_source import load_reconciliation
 from .live_shadow import read_shadow_report
 from .live_store import LiveSettingsConflict, LiveStore, live_database_path
+from .loss_exit import read_loss_exit_report
 from .market_scanner import read_scanner_report
 from .meme_paper import read_meme_paper_report
 from .order_market import MarketRulesError
@@ -384,6 +385,14 @@ def market_scanner_report() -> dict:
         return {"report": read_scanner_report()}
     except (OSError, sqlite3.Error, ValueError, ArithmeticError):
         raise HTTPException(503, "Laporan AI Market Scanner sementara tidak tersedia.") from None
+
+
+@app.get("/api/research/loss-exit", dependencies=[Depends(require_login)])
+def loss_exit_report() -> dict:
+    try:
+        return {"report": read_loss_exit_report()}
+    except (OSError, sqlite3.Error, ValueError, ArithmeticError):
+        raise HTTPException(503, "Laporan Exit BTC 30 dan 45 menit sementara tidak tersedia.") from None
 
 
 @app.get("/api/research/exit-trial", dependencies=[Depends(require_login)])

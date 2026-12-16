@@ -6,10 +6,11 @@
   <meta name="color-scheme" content="dark">
   <title>Dashboard · Bot Analisis Tokocrypto</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/dashboard.css?v=18">
+  <link rel="stylesheet" href="/static/dashboard.css?v=19">
   <script src="/static/dashboard.js?v=4" defer></script>
   <script src="/static/evaluation.js?v=4" defer></script>
   <script src="/static/market_scanner.js?v=3" defer></script>
+  <script src="/static/loss_exit.js?v=1" defer></script>
   <script src="/static/exit_trial.js?v=1" defer></script>
   <script src="/static/hold_trial.js?v=1" defer></script>
   <script src="/static/adaptive_paper.js?v=1" defer></script>
@@ -189,6 +190,7 @@
       </header>
       <nav class="section-links" aria-label="Bagian evaluasi strategi">
         <button type="button" data-dashboard-jump="market-scanner">AI Market Scanner</button>
+        <button type="button" data-dashboard-jump="loss-exit">Exit BTC 30 dan 45 menit</button>
         <button type="button" data-dashboard-jump="exit-trial">Adaptive SELL &amp; Shadow BUY</button>
         <button type="button" data-dashboard-jump="hold-trial">Durasi &amp; volatilitas BTC</button>
         <button type="button" data-dashboard-jump="adaptive-paper">AI Adaptive Scalping</button>
@@ -280,6 +282,57 @@
               <p id="market-scanner-policy" class="subtle signal-context"></p>
             </details>
           </div>
+        </div>
+      </section>
+
+      <section id="loss-exit" class="panel history-panel historical-backtest featured-panel" aria-labelledby="loss-exit-title" aria-busy="false">
+        <div class="panel-heading">
+          <div>
+            <h2 id="loss-exit-title">Exit BTC/USDT 30 dan 45 menit · Paper</h2>
+            <p class="subtle" id="loss-exit-period"></p>
+          </div>
+          <button id="loss-exit-refresh" class="button" type="button" aria-label="Segarkan uji Exit BTC 30 dan 45 menit">Segarkan</button>
+        </div>
+        <p id="loss-exit-status" class="health signal-context" role="status">Menunggu laporan…</p>
+        <div id="loss-exit-report" hidden>
+          <p class="signal-context subtle">Tiap varian mengecek posisi sekali pada menit ke-30 atau ke-45 setelah BUY terisi. Jika masih rugi setelah biaya, bot menjual. Jika sudah impas atau untung, bot menunggu sinyal SELL.</p>
+          <div class="loss-exit-groups">
+            <div>
+              <div class="adaptive-heading">
+                <h3 id="loss-exit-sma-title">SMA 9/21 · 15 menit</h3>
+                <span class="subtle" id="loss-exit-sma-signals"></span>
+              </div>
+              <p class="subtle signal-context">Acuan mengikuti SELL SMA tanpa batas waktu.</p>
+              <div id="loss-exit-sma" class="loss-exit-table" role="region" aria-labelledby="loss-exit-sma-title" tabindex="0"></div>
+            </div>
+            <div>
+              <div class="adaptive-heading">
+                <h3 id="loss-exit-pilot-title">Pilot · 5 menit, tren 15 menit</h3>
+                <span class="subtle" id="loss-exit-pilot-signals"></span>
+              </div>
+              <p class="subtle signal-context">Cek rugi mengganti batas pegang 15 menit pada pilot.</p>
+              <div id="loss-exit-pilot" class="loss-exit-table" role="region" aria-labelledby="loss-exit-pilot-title" tabindex="0"></div>
+            </div>
+          </div>
+          <template id="loss-exit-table">
+            <table aria-describedby="loss-exit-note">
+              <thead><tr>
+                <th scope="col">Hasil</th>
+                <th scope="col" class="number">Acuan</th>
+                <th scope="col" class="number">30 mnt</th>
+                <th scope="col" class="number">45 mnt</th>
+              </tr></thead>
+              <tbody></tbody>
+            </table>
+          </template>
+          <p id="loss-exit-note" class="subtle signal-context">Δ menunjukkan selisih terhadap acuan di tabel yang sama. Drawdown yang lebih kecil lebih baik. Selisihnya dalam poin persentase (pp). Tanda — berarti belum ada transaksi atau metrik tidak berlaku.</p>
+          <details class="adaptive-details">
+            <summary>Aturan simulasi dan biaya <span id="loss-exit-limits" class="subtle"></span></summary>
+            <p id="loss-exit-risk" class="signal-context subtle"></p>
+            <p class="signal-context subtle">Pilot memakai SMA 9/21 pada candle 5 menit dengan konfirmasi tren 15 menit. Aturan BUY tiap kelompok sama untuk acuan dan kedua varian.</p>
+            <p class="signal-context subtle">Semua strategi memakai bid, ask dan volume yang sama. Neto mencakup posisi terbuka dan sisa BTC pada bid terakhir setelah perkiraan biaya jual. Drawdown maksimum dihitung dari puncak ekuitas tiap strategi.</p>
+            <p id="loss-exit-timing" class="signal-context subtle"></p>
+          </details>
         </div>
       </section>
 

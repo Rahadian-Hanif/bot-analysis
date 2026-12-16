@@ -43,6 +43,7 @@ from .live_watch import read_watch_report
 from .live_watch_risk import effective_limits
 from .loss_exit import read_loss_exit_report
 from .market_scanner import read_scanner_report
+from .full_scanner import read_full_report
 from .meme_paper import read_meme_paper_report
 from .order_market import MarketRulesError
 from .order_preview import preview_spot_order
@@ -380,6 +381,14 @@ def scalping_ai_report() -> dict:
         return {"report": read_scalping_ai_report()}
     except (OSError, sqlite3.Error, ValueError, ArithmeticError):
         raise HTTPException(503, "Laporan model scalping BTC sementara tidak tersedia.") from None
+
+
+@app.get("/api/research/full-scanner", dependencies=[Depends(require_login)])
+def full_scanner_report() -> dict | None:
+    try:
+        return read_full_report()
+    except (OSError, sqlite3.Error, ValueError, ArithmeticError):
+        raise HTTPException(503, "Laporan Full Market Scanner sementara tidak tersedia.") from None
 
 
 @app.get("/api/research/market-scanner", dependencies=[Depends(require_login)])

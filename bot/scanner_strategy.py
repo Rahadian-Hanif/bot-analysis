@@ -58,10 +58,11 @@ class Scanner:
 
     def scan(
         self, books: dict[str, MarketSnapshot], candles: dict[str, list[Candle]], now: int,
+        *, markets: tuple[str, ...] = MARKETS,
     ) -> tuple[dict[str, MarketSnapshot], list[dict]]:
-        fresh = {name: b for name, b in books.items() if name in MARKETS and _fresh(b, now)}
+        fresh = {name: b for name, b in books.items() if name in markets and _fresh(b, now)}
         rows = []
-        for name in MARKETS:
+        for name in markets:
             model = self.models[name]
             row = {
                 "market": name, "samples": model["samples"], "signal": None, "admitted": False,

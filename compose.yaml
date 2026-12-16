@@ -203,6 +203,15 @@ services:
       - research-data:/app/research
     command: ["python", "-m", "bot.scalping_paper"]
 
+  full-scanner:
+    <<: *python-service
+    profiles: [research]
+    environment:
+      RESEARCH_DIR: /app/research
+    volumes:
+      - research-data:/app/research
+    command: ["python", "-m", "bot.full_scanner"]
+
   market-scanner:
     <<: *python-service
     profiles: [research]

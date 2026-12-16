@@ -6,9 +6,10 @@
   <meta name="color-scheme" content="dark">
   <title>Dashboard · Bot Analisis Tokocrypto</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/dashboard.css?v=21">
+  <link rel="stylesheet" href="/static/dashboard.css?v=22">
   <script src="/static/dashboard.js?v=4" defer></script>
   <script src="/static/evaluation.js?v=4" defer></script>
+  <script src="/static/full_scanner.js?v=1" defer></script>
   <script src="/static/market_scanner.js?v=3" defer></script>
   <script src="/static/loss_exit.js?v=1" defer></script>
   <script src="/static/exit_trial.js?v=1" defer></script>
@@ -191,6 +192,7 @@
         </div>
       </header>
       <nav class="section-links" aria-label="Bagian evaluasi strategi">
+        <button type="button" data-dashboard-jump="full-scanner">Full Market Scanner</button>
         <button type="button" data-dashboard-jump="market-scanner">AI Market Scanner</button>
         <button type="button" data-dashboard-jump="loss-exit">Exit BTC 30 dan 45 menit</button>
         <button type="button" data-dashboard-jump="exit-trial">Adaptive SELL &amp; Shadow BUY</button>
@@ -203,6 +205,87 @@
         <button type="button" data-dashboard-jump="meme-paper">DOGE dan PEPE</button>
         <button type="button" data-dashboard-jump="evaluation-data">Kesiapan data</button>
       </nav>
+      <section id="full-scanner" class="panel history-panel historical-backtest featured-panel" aria-labelledby="full-scanner-title" aria-busy="false">
+        <div class="panel-heading">
+          <div>
+            <h2 id="full-scanner-title">Full Market Scanner · Paper</h2>
+            <p class="subtle" id="full-scanner-period">Semua pasangan USDT Tokocrypto dibandingkan dengan scanner 8 koin</p>
+          </div>
+          <button id="full-scanner-refresh" class="button" type="button" aria-label="Segarkan Full Market Scanner">Segarkan</button>
+        </div>
+        <p id="full-scanner-status" class="health signal-context" role="status">Menunggu laporan…</p>
+        <div id="full-scanner-report" hidden>
+          <dl class="evaluation-periods scanner-summary" aria-label="Hasil bersih pada periode yang sama">
+            <div>
+              <dt>Semua USDT · neto</dt>
+              <dd class="pnl-value" id="full-scanner-full-net"></dd>
+              <dd class="subtle" id="full-scanner-full-orders"></dd>
+            </div>
+            <div>
+              <dt>8 koin · neto</dt>
+              <dd class="pnl-value" id="full-scanner-eight-net"></dd>
+              <dd class="subtle" id="full-scanner-eight-orders"></dd>
+            </div>
+            <div>
+              <dt>Selisih setelah biaya</dt>
+              <dd class="pnl-value" id="full-scanner-delta"></dd>
+              <dd class="subtle" id="full-scanner-delta-note"></dd>
+            </div>
+          </dl>
+          <p class="subtle signal-context" id="full-scanner-risk"></p>
+          <details class="adaptive-details">
+            <summary>Realisasi, biaya, dan drawdown <span class="subtle" id="full-scanner-fee"></span></summary>
+            <div class="table-scroll historical-table" tabindex="0" role="region" aria-label="Rincian perbandingan kedua portofolio paper">
+              <table class="adaptive-comparison">
+                <thead><tr><th scope="col">Hasil paper</th><th scope="col" class="number">Semua USDT</th><th scope="col" class="number">8 koin</th></tr></thead>
+                <tbody id="full-scanner-comparison"></tbody>
+              </table>
+            </div>
+            <p class="subtle signal-context" id="full-scanner-basis"></p>
+          </details>
+          <div class="adaptive-heading scanner-heading">
+            <h3>Cakupan pasar USDT</h3>
+            <span class="subtle" id="full-scanner-source"></span>
+          </div>
+          <dl id="full-scanner-coverage">
+            <div><dt>Terdaftar</dt><dd id="full-scanner-total"></dd></div>
+            <div><dt>Minimum sesuai</dt><dd id="full-scanner-eligible"></dd></div>
+            <div><dt>Data pasar valid</dt><dd id="full-scanner-tickers"></dd></div>
+            <div><dt>Kandidat AI</dt><dd id="full-scanner-shortlisted"></dd></div>
+            <div><dt>AI siap</dt><dd id="full-scanner-ready"></dd></div>
+            <div><dt>Pembanding siap</dt><dd id="full-scanner-eight-ready"></dd></div>
+          </dl>
+          <p class="subtle signal-context" id="full-scanner-note"></p>
+          <div id="full-scanner-candidates" hidden>
+            <div class="adaptive-heading scanner-heading">
+              <h3 id="full-scanner-ranked">Peringkat kandidat USDT</h3>
+              <span class="subtle">Estimasi 15 menit setelah biaya</span>
+            </div>
+            <div class="table-scroll historical-table scanner-markets" tabindex="0" role="region" aria-labelledby="full-scanner-ranked">
+              <table>
+                <thead><tr><th scope="col">Koin</th><th scope="col">Sinyal</th><th scope="col" class="number">Neto (USDT)</th><th scope="col" class="number">Peluang untung</th><th scope="col">Penilaian</th><th scope="col" class="number">Spread</th><th scope="col" class="number" id="full-scanner-volume">Volume 24 jam (USDT)</th></tr></thead>
+                <tbody id="full-scanner-rows"></tbody>
+              </table>
+            </div>
+          </div>
+          <details class="adaptive-details">
+            <summary>Keputusan terakhir <span class="subtle" id="full-scanner-latest"></span></summary>
+            <div id="full-scanner-history" class="table-scroll historical-table" tabindex="0" role="region" aria-label="Riwayat keputusan Full Market Scanner dan pembanding" hidden>
+              <table>
+                <thead><tr><th scope="col">Waktu (WIB)</th><th scope="col">Strategi</th><th scope="col">Pasar</th><th scope="col">Aksi</th><th scope="col" class="number">Realisasi (USDT)</th><th scope="col">Alasan</th></tr></thead>
+                <tbody id="full-scanner-decisions"></tbody>
+              </table>
+            </div>
+          </details>
+          <details class="adaptive-details">
+            <summary>Cara memilih pasangan</summary>
+            <p class="subtle signal-context">Scanner memeriksa pasangan USDT dari daftar Tokocrypto. Kelayakan nominal dan ketersediaan data pasar dihitung terpisah. Maksimal 20 kandidat dipilih berdasarkan momentum, volume, dan spread. Sebelum BUY, scanner juga memeriksa ukuran order dan volume pada bid dan ask.</p>
+            <p class="subtle signal-context">Kedua portofolio memakai sinyal SMA 9/21 pada candle 5 menit, tren 15 menit, dan filter AI. Peringkat mempertimbangkan kelayakan BUY dan estimasi laba bersih. Peluang untung dihitung dari hasil historis pada kondisi serupa.</p>
+            <p class="subtle signal-context" id="full-scanner-cutoff"></p>
+          </details>
+        </div>
+      </section>
+
       <section id="market-scanner" class="panel history-panel historical-backtest featured-panel" aria-labelledby="market-scanner-title" aria-busy="false">
         <div class="panel-heading">
           <div>

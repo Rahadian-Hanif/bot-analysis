@@ -46,6 +46,7 @@ from .loss_exit import read_loss_exit_report
 from .market_scanner import read_scanner_report
 from .full_scanner import read_full_report
 from .horizon_paper import HorizonPaper
+from .paper180 import Paper180
 from .meme_paper import read_meme_paper_report
 from .order_market import MarketRulesError
 from .order_preview import preview_spot_order
@@ -390,7 +391,12 @@ def full_scanner_report() -> dict | None:
     try:
         report = read_full_report()
         if report is not None:
-            report["horizons"] = HorizonPaper(research_directory()).report(time.time_ns() // 1_000_000)
+            now = time.time_ns() // 1_000_000
+            report["horizons"] = HorizonPaper(research_directory()).report(now)
+            try:
+                report["paper180"] = Paper180(research_directory()).report(now)
+            except (OSError, sqlite3.Error, ValueError, ArithmeticError, KeyError, TypeError):
+                report["paper180"] = None
         return report
     except (OSError, sqlite3.Error, ValueError, ArithmeticError):
         raise HTTPException(503, "Laporan Full Market Scanner sementara tidak tersedia.") from None

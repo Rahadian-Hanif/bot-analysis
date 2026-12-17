@@ -46,7 +46,7 @@ class FullComparisonTests(unittest.IsolatedAsyncioTestCase):
         cutoff = freeze(self.root, self.config.model_generated_ms)
         self.assertEqual(cutoff, self.cutoff)
         async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
-            api = Public(client)
+            api = Public(client, spacing=0)
             api.get = AsyncMock(wraps=api.get)
             for _ in range(2):
                 bank = ModelBank(self.root, cutoff, api, Scanner(self.config, {}))

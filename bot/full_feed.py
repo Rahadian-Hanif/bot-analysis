@@ -2,11 +2,13 @@
 
 import asyncio
 import logging
+import sqlite3
 from dataclasses import replace
 
 import httpx
 
 from .aggressive_paper_market import _PUBLIC, _quote_expiry
+from .candle_cache import CandleCache
 from .forward_paper import ForwardConfig
 from .full_stream import MarketStream
 from .full_universe import Pair, Ticker, eligible, parse_universe, shortlist
@@ -114,10 +116,10 @@ async def _candles(api: Public, pair: Pair, end: int, limit: int) -> list:
     return rows
 
 
-async def _next_ticker(api: Public, pair: Pair, end: int) -> Ticker:
+async def _next_ticker(api: Public, pair: Pair, end: int) -> tuple[Ticker, list[Candle]]:
     # Type 3 has no common bulk ticker. Derive the trailing day from 288 closed candles.
     rows = await _candles(api, pair, end, 288)
-    _history(rows, end, 288)
+    history = _history(rows, end, 288)
     rows.sort(key=lambda row: row[0])
     if any(len(row) < 8 for row in rows):
         raise ValueError("Missing quote volume")
@@ -126,12 +128,13 @@ async def _next_ticker(api: Public, pair: Pair, end: int) -> Ticker:
     if not first or not last:
         raise ValueError("Invalid daily range")
     level = await _next_book(api, pair)
-    return Ticker(market=pair.market, last=last, change_pct=100 * (last / first - 1), volume=volume,
+    tick = Ticker(market=pair.market, last=last, change_pct=100 * (last / first - 1), volume=volume,
                   bid=level.bid, ask=level.ask, bid_qty=level.bid_quantity, ask_qty=level.ask_quantity)
+    return tick, history[-100:]
 
 
 class Feed:
-    def __init__(self, api: Public, config: ForwardConfig):
+    def __init__(self, api: Public, config: ForwardConfig, cache: CandleCache | None = None):
         self.api = api
         self.stream = MarketStream()
         self.pending = {}
@@ -145,6 +148,37 @@ class Feed:
         self.dynamic_selected: list[str] = []
         self.candles: dict[str, list[Candle]] = {}
         self.reason = None
+        self.cache = cache
+        self.cache_ok = False
+        self.cached = 0
+        self.saved = {}
+        self.standby: list[str] = []
+        self.preview_ms = 0
+        self.background = []
+
+    async def _directory(self, pairs: dict[str, Pair], end: int) -> None:
+        # A relisted symbol on another venue must start with its own history.
+        changed = {n for n, p in self.pairs.items() if n not in pairs or not pairs[n].rules
+                   or p.kind != pairs[n].kind or p.symbol != pairs[n].symbol}
+        for n in changed:
+            if task := self.pending.pop(n, None):
+                task.cancel()
+            self.candles.pop(n, None)
+            self.retry.pop(n, None)
+            self.saved.pop(n, None)
+        self.pairs = pairs
+        self.stream.configure(pairs)
+        if not self.cache:
+            return
+        new = [p for n, p in pairs.items() if p.rules and n not in self.candles]
+        try:
+            restored = await asyncio.to_thread(self.cache.restore, new, end)
+            self.candles.update(restored)
+            self.saved.update({n: bars[-1].close_time + 1 for n, bars in restored.items()})
+            self.cached, self.cache_ok = len(self.saved), True
+        except (sqlite3.Error, OSError, ValueError) as error:
+            self.cache_ok = False
+            logger.warning("Candle cache restore unavailable (%s)", type(error).__name__)
 
     async def refresh(self, now: int) -> None:
         end = _expected_close(now, "5m") + 1
@@ -156,8 +190,8 @@ class Feed:
                 pairs = parse_universe(payload)
                 if not pairs or not any(p.rules for p in pairs.values()):
                     raise ValueError("No valid spot rules")
-                self.pairs, self.universe_ms = pairs, now
-                self.stream.configure(pairs)
+                await self._directory(pairs, end)
+                self.universe_ms = now
             except _ERRORS as error:
                 logger.warning("Listing refresh delayed (%s)", type(error).__name__)
                 if not self.pairs or now - self.universe_ms >= 2 * _HOUR:
@@ -170,14 +204,48 @@ class Feed:
             return
         alternate = [p for p in self.pairs.values() if p.kind == 3 and p.rules]
         for value in await asyncio.gather(*(_next_ticker(self.api, p, end) for p in alternate), return_exceptions=True):
-            if isinstance(value, Ticker):
-                tickers[value.market] = value
+            if isinstance(value, tuple):
+                tick, history = value
+                tickers[tick.market] = tick
+                self.candles[tick.market] = history
         prior = self.tickers if self.end == end - BAR_MS else {}
         self.selected = shortlist(tickers, self.pairs, self.config, prior)
         if self.dynamic:
             self.dynamic_selected = shortlist(tickers, self.pairs, self.config, prior, dynamic=True)
         self.tickers, self.end, self.ticker_ms = tickers, end, now
+        self.standby = []
+        self.background = [n for n, p in self.pairs.items() if p.rules and p.kind == 1]
         self.reason = None
+
+    def _prepare(self, now: int) -> None:
+        # Preview the next ranking on the existing WebSocket feed. Never publish
+        # these names, ticker timestamps or prices as actual signal candidates.
+        if (not self.dynamic or self.reason or not 60_000 <= now - self.end < BAR_MS - 60_000
+                or now - self.preview_ms < 45_000):
+            return
+        self.preview_ms = now
+        preview = shortlist(self.stream.tickers(now), self.pairs, self.config, self.tickers, dynamic=True)
+        active = set((*MARKETS, *self.selected, *self.dynamic_selected))
+        self.standby = [name for name in preview if name not in active][:8]
+
+    async def _persist(self, names, end: int) -> None:
+        if not self.cache:
+            return
+        # Gradually roll inactive markets forward on streaming data alone. No
+        # extra REST calls or batches of hundreds of writes at a candle close.
+        if _now_ms() - end >= 60_000:
+            batch, self.background = self.background[:40], self.background[40:]
+            names = set(names) | {n for n in batch if n in self.pairs and self._merge(n, end)}
+        entries = [(self.pairs[n], self.candles[n]) for n in names if self.saved.get(n) != end]
+        if not entries and self.cache_ok:
+            return
+        try:
+            self.cached = await asyncio.to_thread(self.cache.save, entries, end)
+            self.saved.update({pair.market: end for pair, _ in entries})
+            self.cache_ok = True
+        except (sqlite3.Error, OSError, ValueError) as error:
+            self.cache_ok = False
+            logger.warning("Candle cache write unavailable (%s)", type(error).__name__)
 
     async def _books(self, pairs: list[Pair]) -> dict[str, MarketSnapshot]:
         other = [p for p in pairs if p.kind == 3]
@@ -192,8 +260,11 @@ class Feed:
         # Match the last 100 closed candles, keeping all gaps visible until backfilled.
         merged = {b.open_time: b for b in self.candles.get(name, [])}
         for bar in self.stream.closed(name):
+            if not end - 100 * BAR_MS <= bar.open_time < end:
+                continue
             if bar.open_time in merged and bar.close != merged[bar.open_time].close:
                 self.candles.pop(name, None)
+                self.saved.pop(name, None)
                 return False
             merged[bar.open_time] = bar
         window = [merged[t] for t in range(end - 100 * BAR_MS, end, BAR_MS) if t in merged]
@@ -204,8 +275,19 @@ class Feed:
 
     async def _backfill(self, pair: Pair, end: int) -> None:
         try:
-            rows = await _candles(self.api, pair, end, 100)
-            self.candles[pair.market] = _history(rows, end, 100)
+            # A short outage needs only the missing suffix plus one shared
+            # close. A different close invalidates the cached prefix.
+            previous = self.candles.get(pair.market, [])
+            gap = (end - previous[-1].close_time - 1) // BAR_MS if previous else 100
+            count = gap + 1 if 0 < gap < 99 else 100
+            bars = _history(await _candles(self.api, pair, end, count), end, count)
+            if count < 100:
+                if previous[-1].close != bars[0].close:
+                    self.candles.pop(pair.market, None)
+                    self.saved.pop(pair.market, None)
+                    return
+                bars = previous[gap:-1] + bars
+            self.candles[pair.market] = bars
         except _ERRORS:
             self.retry[pair.market] = _now_ms() + 75_000
 
@@ -219,13 +301,22 @@ class Feed:
                     task.result()
             elif n not in active:
                 task.cancel()
+        ready = {n for n in active if self._merge(n, end)}
+        for n in ready & self.pending.keys():
+            self.pending[n].cancel()
+        # Keep the shared REST queue short so that a rotated shortlist, model
+        # training and urgent gaps don't wait behind dozens of speculative jobs.
+        queued = sum(not t.done() and self.pairs[n].kind == 1 for n, t in self.pending.items())
         for pair in pairs:
             n = pair.market
-            if n in self.pending or self._merge(n, end) or now < self.retry.get(n, 0):
+            if n in self.pending or n in ready or now < self.retry.get(n, 0):
                 continue
-            if (pair.kind == 1 and now - end < 15_000 and n in self.candles
-                    and self.candles[n][-1].close_time == end - BAR_MS - 1):
-                continue
+            if pair.kind == 1:
+                if now - end < 15_000 and n in self.candles and self.candles[n][-1].close_time == end - BAR_MS - 1:
+                    continue
+                if self.api.spacing and queued >= 2:
+                    continue
+                queued += 1
             self.pending[n] = asyncio.create_task(self._backfill(pair, end))
         if self.pending:
             await asyncio.wait(self.pending.values(), timeout=0.25)
@@ -234,10 +325,22 @@ class Feed:
     async def snapshot(self, required: set[str]):
         now = _now_ms()
         await self.refresh(now)
+        self._prepare(_now_ms())
         end = _expected_close(_now_ms(), "5m") + 1
-        names = tuple(dict.fromkeys((*sorted(required), *MARKETS, *self.selected, *self.dynamic_selected)))
+        names = tuple(dict.fromkeys((*sorted(required), *self.dynamic_selected, *self.selected, *MARKETS)))
         pairs = [self.pairs[n] for n in names if n in self.pairs and self.pairs[n].rules]
-        candles = await self._update(pairs, end)
+        warm = [self.pairs[n] for n in self.standby if n in self.pairs and n not in names]
+        # After the entry window, give one likely newcomer a turn even when
+        # coverage is partial. Holdings always get first access to the queue.
+        if warm and 150_000 <= now - end < 210_000:
+            held = [pair for pair in pairs if pair.market in required]
+            rest = [pair for pair in pairs if pair.market not in required]
+            work = held + warm[:1] + rest + warm[1:]
+        else:
+            work = pairs + warm
+        available = await self._update(work, end)
+        await self._persist(available.keys(), end)
+        candles = {n: available[n] for n in names if n in available}
         books = await self._books(pairs)
         stamp = _now_ms()
         coverage = dict(

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 
+from .candle_cache import CandleCache
 from .full_feed import Feed, Public, _ERRORS
 from .horizon_scan import HorizonScan
 from .full_models import ModelBank, freeze
@@ -60,12 +61,19 @@ def _compare(scanner, books, candles, now, selected, required, tickers, coverage
 
 async def _observe(feed: Feed, bank: ModelBank, store: FullScannerStore, horizons=None) -> int | None:
     required = await asyncio.to_thread(store.required)
-    extra = await asyncio.to_thread(horizons.paper.required) if horizons else set()
+    extra = await asyncio.to_thread(horizons.required) if horizons else set()
     books, candles, coverage = await feed.snapshot(required | extra)
     now = _now_ms()
     added = feed.dynamic_selected if horizons else []
-    names = tuple(dict.fromkeys((*MARKETS, *feed.selected, *sorted(required), *added)))
+    names = tuple(dict.fromkeys((*added, *MARKETS, *feed.selected, *sorted(required), *feed.standby)))
     bank.sync(feed.pairs, names, now)
+    # Consume local model hits on the first scan after rotation. Never wait
+    # for a network training job to finish before publishing the shortlist.
+    loading = [bank.pending[n][1] for n in added if n in bank.pending]
+    if loading:
+        await asyncio.wait(loading, timeout=0.2)
+        now = _now_ms()
+        bank.sync(feed.pairs, names, now)
     full, eight = await asyncio.to_thread(
         _compare, bank.scanner, books, candles, now, feed.selected if not coverage["reason"] else [],
         required, feed.tickers, coverage, bank.cutoff,
@@ -86,7 +94,7 @@ async def run() -> None:
     logger.info("Paired paper period %d to %d, training cutoff %d", config.started_ms, config.ends_ms, cutoff)
     async with httpx.AsyncClient(timeout=6, trust_env=False, follow_redirects=False) as client:
         api = Public(client)
-        feed = Feed(api, config)
+        feed = Feed(api, config, CandleCache(directory))
         stream = asyncio.create_task(feed.stream.run())
         bank = ModelBank(directory, cutoff, api, Scanner(config, {}))
         feed.dynamic = os.getenv("PAPER_MULTI_OPPORTUNITIES", "off").strip().lower() == "on"
@@ -107,6 +115,8 @@ async def run() -> None:
         tasks = [stream, *feed.pending.values(), *(task for _, task in bank.pending.values())]
         if horizons and horizons.job:
             tasks.append(horizons.job[1])
+        if horizons and horizons.experimental.job:
+            tasks.append(horizons.experimental.job[1])
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

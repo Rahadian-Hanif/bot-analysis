@@ -22,7 +22,9 @@ HORIZONS = (30, 60, 120)
 _VERSION = 1
 
 
-def train_horizons(bars: list[TrainingBar], cutoff_ms: int) -> dict:
+def train_horizons(
+    bars: list[TrainingBar], cutoff_ms: int, *, horizons: tuple[int, ...] = HORIZONS,
+) -> dict:
     """Each label spans a complete, non-overlapping open-to-close interval."""
     if type(cutoff_ms) is not int or cutoff_ms <= 0:
         raise ValueError("A positive training cutoff is required.")
@@ -31,7 +33,7 @@ def train_horizons(bars: list[TrainingBar], cutoff_ms: int) -> dict:
         _validate_bars(history)
     closes = [bar.close for bar in history]
     models = {}
-    for minutes in HORIZONS:
+    for minutes in horizons:
         duration = minutes * 60_000
         stride = duration // BAR_MS
         examples = []
@@ -55,15 +57,17 @@ def train_horizons(bars: list[TrainingBar], cutoff_ms: int) -> dict:
     return {"version": _VERSION, "cutoff_ms": cutoff_ms, "models": models}
 
 
-def decode_horizons(payload: dict, cutoff_ms: int) -> dict[int, MoveEstimator]:
+def decode_horizons(
+    payload: dict, cutoff_ms: int, *, horizons: tuple[int, ...] = HORIZONS,
+) -> dict[int, MoveEstimator]:
     """Reject mismatched periods and labels extending beyond the frozen cutoff."""
     decoded = {}
     try:
         if (type(cutoff_ms) is not int or cutoff_ms <= 0 or type(payload["cutoff_ms"]) is not int
                 or payload["cutoff_ms"] != cutoff_ms or type(payload["version"]) is not int
-                or payload["version"] != _VERSION or set(payload["models"]) != set(map(str, HORIZONS))):
+                or payload["version"] != _VERSION or set(payload["models"]) != set(map(str, horizons))):
             raise ValueError("Invalid horizon model metadata.")
-        for minutes in HORIZONS:
+        for minutes in horizons:
             record = payload["models"][str(minutes)]
             count = record["samples"]
             if (type(count) is not int or count < 0 or type(record["minutes"]) is not int
@@ -102,6 +106,7 @@ def _volatility(prices: list[Decimal], minutes: int) -> float:
 
 def forecasts(
     models: dict[int, MoveEstimator], history: list[Candle], config: ForwardConfig, book: MarketSnapshot,
+    *, horizons: tuple[int, ...] = HORIZONS,
 ) -> list[dict]:
     """Recompute entry gates and net estimates against this particular executable quote."""
     bars = history[-100:]
@@ -122,7 +127,7 @@ def forecasts(
     )
     hurdle = cost.required_rise_bps
     results = []
-    for minutes in HORIZONS:
+    for minutes in horizons:
         duration = minutes * 60_000
         volatility = _volatility(prices, minutes)
         if not isfinite(volatility):

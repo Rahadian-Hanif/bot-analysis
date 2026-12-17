@@ -565,6 +565,58 @@ tbody tr:hover { background: #142237; }
 .historical-criteria ul { margin: 8px 0 0; padding-left: 20px; color: var(--muted); font-size: 0.8rem; line-height: 1.7; }
 
 #full-scanner-status, #market-scanner-status, #adaptive-paper-status, #hold-trial-status, #exit-trial-status, #loss-exit-status { white-space: normal; }
+scanner-readiness {
+  display: block;
+  margin: 15px 0;
+  padding: 13px 15px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-inset);
+  font-variant-numeric: tabular-nums;
+}
+scanner-readiness .adaptive-heading { margin: 0; }
+scanner-readiness dl {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px 20px;
+  margin: 13px 0;
+}
+scanner-readiness dl div { display: flex; flex-direction: column; }
+scanner-readiness dt { flex: 1; color: var(--muted); font-size: 0.79rem; }
+scanner-readiness dd { margin: 3px 0 0; font-weight: 680; }
+scanner-readiness progress { display: block; width: 100%; height: 6px; accent-color: var(--accent); }
+scanner-readiness[data-stale="true"] progress { accent-color: var(--muted); }
+scanner-readiness[data-stale="true"] [data-field="time"] { color: var(--fast); }
+scanner-readiness p { margin: 5px 0 0; font-size: 0.83rem; line-height: 1.5; }
+scanner-readiness [data-state="error"] { color: var(--sell); }
+#full-scanner-paper180, #full-scanner-horizons { padding-bottom: 14px; border-bottom: 1px solid var(--border-strong); }
+#full-scanner-paper180 .adaptive-delta { margin-top: 12px; }
+#full-scanner-paper180-status, #full-scanner-horizon-status { font-size: 0.83rem; }
+#full-scanner .horizon-summary tbody th { background: transparent; white-space: normal; }
+#full-scanner .horizon-summary tbody tr:first-child th { color: var(--accent); }
+#full-scanner .horizon-summary td:last-child { overflow-wrap: anywhere; }
+@media (max-width: 750px) {
+  scanner-readiness dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #full-scanner .horizon-summary, #full-scanner .horizon-summary tbody { display: block; }
+  #full-scanner .horizon-summary thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  #full-scanner .horizon-summary tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 14px;
+    padding: 12px var(--panel-padding);
+    border-top: 1px solid var(--border);
+  }
+  #full-scanner .horizon-summary tbody :is(th, td) { padding: 0; border: none; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+  #full-scanner .horizon-summary tbody th { grid-column: 1 / -1; }
+  #full-scanner .horizon-summary td::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 2px;
+    color: var(--muted);
+    font-weight: 450;
+    font-size: 0.74rem;
+  }
+}
 #full-scanner-coverage {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));

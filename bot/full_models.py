@@ -136,6 +136,16 @@ class ModelBank:
         self.lanes = asyncio.Lock()
         self.next_download = 0
         self.train_longer = False
+        self.recent = {}
+
+    async def longer(self, pair, bars):
+        models = await asyncio.to_thread(fit_horizons, self.path, pair, bars, self.cutoff)
+        # Allow the independent 180m experiment to reuse a recent training
+        # page. Never write experimental data into the live model tables.
+        self.recent[pair.market, pair.kind] = bars
+        if len(self.recent) > 24:
+            self.recent.pop(next(iter(self.recent)))
+        return models
 
     async def _load(self, pair: Pair):
         model = await asyncio.to_thread(_read, self.path, pair)
@@ -148,7 +158,7 @@ class ModelBank:
                 model = await asyncio.to_thread(_fit, self.path, pair, bars, self.cutoff)
                 if self.train_longer and model["status"] == "ready":
                     # Use the same pre-trial candles for new listings, without a second download.
-                    await asyncio.to_thread(fit_horizons, self.path, pair, bars, self.cutoff)
+                    await self.longer(pair, bars)
                 logger.info("Trained %s from %d closed candles, %d samples", pair.market, len(bars), model["samples"])
         return await asyncio.to_thread(_decode, model, self.cutoff)
 

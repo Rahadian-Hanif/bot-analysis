@@ -127,6 +127,9 @@ class _Wallet(Portfolio):
         self.initial_qty = str(self.holdings[self.open_market].quantity)
         return event
 
+    def _next_minutes(self, plan: Hold, opened: int) -> int | None:
+        return plan.next_minutes(opened)
+
     def _exit(self, config, now, books, history, candidate):
         from .multi_signals import exit_reason
 
@@ -157,7 +160,7 @@ class _Wallet(Portfolio):
         elif not reason and self.hold_minutes > 15 and not positive:
             reason = "Laba bersih atau volume jual tidak lagi memadai."
         if not reason and now >= deadline:
-            following = plan.next_minutes(opened)
+            following = self._next_minutes(plan, opened)
             recover = plan.can_recover(net, basis)
             if (following and complete and now - deadline <= REVIEW_GRACE_MS and (positive or recover)
                     and rising(history, now)):
@@ -185,10 +188,14 @@ class _Wallet(Portfolio):
         self.hold_minutes, self.horizon_minutes, self.recovery = 15, None, False
         return dict(event, reason=reason, duration_ms=now - opened)
 
-    def advance(self, config, now, books, candles, rows, coverage, candidate):
+    def _select(self, config, now, rows, coverage):
         # Local import keeps this paper store independent of the scanner loop.
         from .multi_signals import pick
 
+        return pick(dict(mode="paper", status="running", started_ms=config.started_ms, ends_ms=config.ends_ms,
+                         coverage=coverage, markets=rows, last_observed_ms=now), now)
+
+    def advance(self, config, now, books, candles, rows, coverage, candidate):
         risk = self._mark(config, now, books)
         events = []
         occupied = self.open_market
@@ -198,8 +205,7 @@ class _Wallet(Portfolio):
             if event:
                 events.append(dict(event, market=occupied, horizon_minutes=horizon))
         close = _expected_close(now, "5m")
-        selected = pick(dict(mode="paper", status="running", started_ms=config.started_ms, ends_ms=config.ends_ms,
-                             coverage=coverage, markets=rows, last_observed_ms=now), now)
+        selected = self._select(config, now, rows, coverage)
         for row in rows:
             market = row["market"]
             if (row.get("signal") != "BUY" or row.get("tracking_only") or row.get("signal_ms") != close
@@ -234,8 +240,12 @@ class _Wallet(Portfolio):
 
 
 class HorizonPaper:
+    _filename = "horizon-paper.db"
+    # Wallet implementation and whether it uses depth sizing and recovery.
+    _policies = {"candidate": (_Wallet, True), "baseline": (_Wallet, False)}
+
     def __init__(self, directory: Path):
-        self.path = directory / "horizon-paper.db"
+        self.path = directory / self._filename
 
     def _connect(self, *, read_only=True):
         target = self.path.resolve().as_uri() + "?mode=ro" if read_only else self.path
@@ -278,8 +288,9 @@ class HorizonPaper:
                 raise ValueError("The multi-horizon comparison's frozen settings changed")
             wallets, missing, deadlines = {}, [], []
             for arm, feed, stats in (("candidate", markets, coverage), ("baseline", baseline, reference)):
-                wallet = _Wallet.decode(previous[arm]) if previous else _Wallet()
-                for event in wallet.advance(cfg, now, fresh, candles, feed, stats, arm == "candidate"):
+                wallet_type, adaptive = self._policies[arm]
+                wallet = wallet_type.decode(previous[arm]) if previous else wallet_type()
+                for event in wallet.advance(cfg, now, fresh, candles, feed, stats, adaptive):
                     db.execute("INSERT INTO decisions(event) VALUES(?)", (_pack(dict(event, arm=arm, observed_ms=now)),))
                 if wallet.holdings.keys() - fresh.keys():
                     missing.append(arm)
@@ -314,7 +325,8 @@ class HorizonPaper:
         status = "finished" if finished else "stale" if stale else "partial" if partial else "running"
         arms = {}
         for name in _ARMS:
-            arm = _Wallet.decode(state[name]).report()
+            wallet_type, _ = self._policies[name]
+            arm = wallet_type.decode(state[name]).report()
             if stale or name in missing:
                 arm.update(equity_usdt=None, net_usdt=None)
             arms[name] = arm

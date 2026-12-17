@@ -6,9 +6,12 @@ import sqlite3
 import zlib
 
 from .full_feed import _ERRORS
-from .full_models import _history, fit_horizons, load_horizons
+from .full_models import _history, load_horizons
 from .horizon_paper import HorizonPaper
 from .horizon_rules import opportunity
+from .paper180 import Paper180, rank_180
+from .paper180_bank import PaperBank
+from .scanner_readiness import Readiness
 from .scanner_strategy import _rank
 
 
@@ -34,6 +37,9 @@ def ranked(scanner, extra, names, books, candles, now):
 class HorizonScan:
     def __init__(self, directory, bank):
         self.paper = HorizonPaper(directory)
+        self.trial = Paper180(directory)
+        self.experimental = PaperBank(directory, bank)
+        self.readiness = Readiness()
         self.bank = bank
         self.bank.train_longer = True
         self.models = {}
@@ -44,7 +50,15 @@ class HorizonScan:
         # Reuse the rate-limited public client. Never block scanner observations
         # while older listings without cached long horizons are being upgraded.
         bars = await _history(self.bank.api, pair, self.bank.cutoff)
-        return await asyncio.to_thread(fit_horizons, self.bank.path, pair, bars, self.bank.cutoff)
+        return await self.bank.longer(pair, bars)
+
+    def required(self):
+        required = self.paper.required()
+        try:
+            return required | self.trial.required()
+        except (sqlite3.Error, OSError, ValueError, KeyError):
+            logger.warning("Paper 180m holdings unavailable")
+            return required
 
     async def sync(self, pairs, selected, now):
         if self.job and self.job[1].done():
@@ -76,8 +90,23 @@ class HorizonScan:
 
     async def observe(self, feed, now, books, candles, baseline, coverage):
         names = feed.dynamic_selected if not coverage.get("reason") else []
-        extra = await self.sync(feed.pairs, names, now)
+        extra = await self.sync(feed.pairs, [*names, *feed.standby], now)
         rows = await asyncio.to_thread(ranked, self.bank.scanner, extra, names, books, candles, now)
+        readiness = self.readiness.measure(feed, names, rows, self.bank.scanner.estimators, extra,
+                                           books, candles, now)
         stats = dict(coverage, shortlisted=len(names), ready=sum(r["status"] == "ready" for r in rows),
-                     horizon_ready=sum(len(m) == 3 for m in extra.values()))
-        return await asyncio.to_thread(self.paper.observe, feed.config, now, books, candles, rows, baseline, stats)
+                     horizon_ready=len(names) - readiness["missing_horizons"], readiness=readiness)
+        # Publish the original signal first. Experimental rows and trades stay
+        # in an independent database that the live worker never reads.
+        deadline = await asyncio.to_thread(self.paper.observe, feed.config, now, books, candles, rows, baseline, stats)
+        try:
+            eligible = [n for n in names if n in extra and len(extra[n]) == 3]
+            models = await self.experimental.sync(feed.pairs, eligible, now)
+            candidate = await asyncio.to_thread(rank_180, rows, models, candles, feed.config, books, now=now)
+            other = await asyncio.to_thread(self.trial.observe, feed.config, now, books, candles, candidate, rows,
+                                            dict(stats, model180_ready=len(models)))
+            if other and (not deadline or other < deadline):
+                deadline = other
+        except (*_ERRORS, sqlite3.Error, KeyError, TypeError) as error:
+            logger.warning("Paper 180m observation delayed (%s)", type(error).__name__)
+        return deadline

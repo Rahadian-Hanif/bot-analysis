@@ -1,10 +1,13 @@
+import tempfile
 import unittest
 from decimal import Decimal
 from email.utils import formatdate
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
 
+from bot.candle_cache import CandleCache
 from bot.full_feed import Feed, Public, _quiet_delay
 from bot.full_stream import MarketStream
 from bot.training_strategy import BAR_MS
@@ -66,6 +69,47 @@ class FullFeedTests(unittest.IsolatedAsyncioTestCase):
     def test_history_requests_avoid_close_and_live_checks(self):
         for offset, wait in [(0, 90), (1, 89), (89, 1), (90, 0), (239, 0), (240, 150), (299, 91)]:
             self.assertEqual(_quiet_delay(_NOW + offset * 1000), wait)
+
+    async def test_restart_and_gap_repair_use_only_the_missing_suffix(self):
+        with tempfile.TemporaryDirectory() as d:
+            cache = self.feed.cache = CandleCache(Path(d))
+            _, bars, _ = await self.feed.snapshot(set())
+            self.assertEqual(self.feed.cached, 2)
+            self.requests.clear()
+            another = Feed(self.feed.api, _CONFIG, cache)
+            another.stream = self.feed.stream
+            _, restored, _ = await another.snapshot(set())
+            self.assertEqual(bars, restored)
+            self.assertFalse(any(r.url.params.get("symbol") == "BTCUSDT" for r in self.requests))
+            self.now += BAR_MS * 3
+            _, current, _ = await another.snapshot(set())
+            request, = [r for r in self.requests if r.url.params.get("symbol") == "BTCUSDT"]
+            self.assertEqual(request.url.params["limit"], "4")
+            self.assertEqual(len(current["BTC/USDT"]), 100)
+            self.assertEqual(current["BTC/USDT"][-1].close_time, _NOW + 3 * BAR_MS - 1)
+
+    async def test_warm_names_are_never_added_to_active_books_or_rankings(self):
+        self.rows += [_row("NEW")]
+        self.feed.dynamic = True
+        with patch("bot.full_feed.shortlist", side_effect=[["BTC/USDT"], ["BTC/USDT"], ["NEW/USDT"]]):
+            await self.feed.snapshot(set())
+            self.now += 90_000
+            books, candles, coverage = await self.feed.snapshot(set())
+        self.assertEqual(self.feed.standby, ["NEW/USDT"])
+        self.assertEqual(self.feed.dynamic_selected, ["BTC/USDT"])
+        self.assertIn("NEW/USDT", self.feed.candles)
+        self.assertNotIn("NEW/USDT", candles)
+        self.assertNotIn("NEW/USDT", books)
+        self.assertEqual(coverage["shortlisted"], 1)
+        self.assertEqual(coverage["ticker_ms"], _NOW + 6000)
+
+    async def test_cache_io_failure_keeps_public_scanner_usable(self):
+        self.feed.cache = CandleCache(Path("unavailable"))
+        with patch.object(CandleCache, "restore", side_effect=OSError), patch.object(
+                CandleCache, "save", side_effect=OSError):
+            _, bars, _ = await self.feed.snapshot(set())
+        self.assertFalse(self.feed.cache_ok)
+        self.assertIn("BTC/USDT", bars)
 
     async def test_venues_use_separate_books_and_only_final_five_minute_candles(self):
         books, candles, coverage = await self.feed.snapshot(set())

@@ -233,6 +233,7 @@
     const fresh = Number.isFinite(observed) && age >= -5000 && age <= 25_000;
     const row = fresh ? candidate : null;
     const horizons = multi.opportunities_enabled === true;
+    field("readiness").update?.(horizons ? coverage : null, observed);
     text("expected-label", row?.horizon_minutes ? `Estimasi neto ${row.horizon_minutes} menit`
       : horizons ? "Estimasi neto" : "Estimasi neto 15 menit");
     text("forecast-policy", horizons

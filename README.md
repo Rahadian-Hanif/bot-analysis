@@ -120,6 +120,14 @@ Untuk posisi baru, `LIVE_MULTI_OPPORTUNITIES=on` pada worker dan API menggunakan
 
 Gunakan **Jeda BUY** di **Trading Live** untuk mempertahankan pemantauan SELL. **Jeda semua** juga menghentikan pengiriman SELL. Tunggu seluruh posisi, biaya dan order selesai sebelum mengganti mode.
 
+### Kesiapan scanner dan uji 180 menit
+
+Layanan `full-scanner` menyimpan 100 candle 5 menit tertutup per pasangan dan jenis pasar di `scanner-candles.db` pada volume riset. Setelah restart, scanner memeriksa kesinambungan waktu dan harga penutupan yang tumpang tindih. Celah dilengkapi lewat WebSocket atau permintaan riwayat dengan pembatasan laju yang sama. Bid dan ask harus tetap baru. Hingga delapan kandidat tambahan disiapkan dari ticker berjalan tanpa ikut pemeringkatan BUY pada siklus itu.
+
+**Trading Live** dan **Evaluasi Strategi → Full Market Scanner** menampilkan kelengkapan candle, harga, model, status cache, dan pengamatan terbaik dalam 60 detik pertama setelah penutupan candle. Angka kesiapan menghitung pasangan yang bisa dinilai. Satu pasangan bisa kekurangan beberapa jenis data sekaligus.
+
+Dengan `PAPER_MULTI_OPPORTUNITIES=on`, uji di `paper-180.db` membandingkan dua dompet baru sejak pengamatan yang sama. Acuan memakai AI Multi-Horizon sampai 120 menit. Kandidat juga dapat memilih prediksi 180 menit. Hanya BUY yang memilih prediksi itu dapat diperpanjang dari 120 ke 180 menit jika syarat tren, likuiditas, risiko dan laba bersih tetap terpenuhi. SELL dapat terjadi lebih cepat. Model eksperimen di `paper-180-models.db` memilih 25 pembanding dari hingga 2.000 candle sebelum batas pelatihan semula. Worker live tetap membaca `horizon-paper.db` dan hanya menerima durasi 15, 30, 60 atau 120 menit.
+
 ## Trading live BTC/USDT
 
 Tab **Trading Live** menyimpan batas per pembelian dengan nilai awal **8 USDT**. Dana berasal dari saldo USDT spot yang tersedia. Worker menyisihkan cadangan biaya 1% di dalam batas tersebut dan memakai order limit IOC untuk membatasi harga. Bot menjual posisi BTC yang tercatat dari transaksi worker, memakai `STOP_LOSS_PCT` dan `MAX_DAILY_LOSS_QUOTE`, dan menghitung batas harian pada hari kalender WIB. [Biaya Tokocrypto](https://support.tokocrypto.com/hc/id/articles/360004044591-Informasi-Biaya-Transaksi-di-Tokocrypto) [Aturan order](https://www.tokocrypto.com/apidocs/#new-order-signed)

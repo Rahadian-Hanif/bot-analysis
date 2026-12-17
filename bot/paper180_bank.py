@@ -56,7 +56,7 @@ class PaperBank:
         self.retry = {}
         self.next_start = 0
 
-    async def _train(self, pair):
+    async def history(self, pair):
         # A single 1,000-bar page yields only 25 disjoint labels. Use up to
         # 2,000 bars so the nearest 25 can be chosen from a larger population.
         bars = self.bank.recent.get((pair.market, pair.kind))
@@ -65,9 +65,16 @@ class PaperBank:
         if len(bars) == _BARS:
             older = await _history(self.bank.api, pair, bars[0].open_ms)
             bars = older + bars
+        return bars
+
+    async def _train(self, pair):
+        bars = await self.history(pair)
         return await asyncio.to_thread(save_model, self.path, pair, bars, self.bank.cutoff)
 
-    async def sync(self, pairs, names, now):
+    def _read(self, missing):
+        return read_models(self.path, missing, self.bank.cutoff)
+
+    async def sync(self, pairs, names, now, *, train=True):
         if self.job and self.job[1].done():
             key, task = self.job
             self.job = None
@@ -80,11 +87,11 @@ class PaperBank:
         self.models = {k: v for k, v in self.models.items() if k in desired}
         missing = [k for k in desired if k not in self.models and self.retry.get(k, 0) <= now]
         if missing:
-            self.models.update(await asyncio.to_thread(read_models, self.path, missing, self.bank.cutoff))
+            self.models.update(await asyncio.to_thread(self._read, missing))
         # Prefer idle capacity, but don't starve the trial indefinitely when
         # listings rotate constantly. All requests still obey Public.get.
         idle = not self.bank.api.pace.locked()
-        if not self.job and now >= self.next_start and (idle or now - self.next_start >= 300_000):
+        if train and not self.job and now >= self.next_start and (idle or now - self.next_start >= 300_000):
             for key in missing:
                 if key not in self.models:
                     self.job = key, asyncio.create_task(self._train(desired[key]))

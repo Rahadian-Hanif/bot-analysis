@@ -553,6 +553,12 @@ async def _execute_worker(store: LiveStore) -> None:
     multi = os.getenv("LIVE_MULTI_PILOT", "off").strip().lower()
     if multi not in {"off", "on"}:
         raise ValueError("LIVE_MULTI_PILOT must be off or on")
+    combined = os.getenv("LIVE_MULTI_COMBINED", "off").strip().lower()
+    if combined not in ("off", "on"):
+        raise ValueError("LIVE_MULTI_COMBINED must be off or on")
+    if combined == "on" and (multi != "on" or os.getenv("LIVE_MULTI_HOLD", "").strip().lower() != "adaptive"
+                             or os.getenv("LIVE_MULTI_OPPORTUNITIES", "").strip().lower() != "on"):
+        raise ValueError("Combined spot mode requires the adaptive multi-horizon pilot")
     if multi == "on":
         if pilot_mode != "collect" or settings.stop_loss != Decimal("0.03"):
             raise ValueError("The multi-coin pilot requires collect limits and a 3% stop")

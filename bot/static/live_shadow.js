@@ -2,6 +2,7 @@
   "use strict";
 
   const panel = document.getElementById("live-trading-view");
+  const btcReports = document.getElementById("trading-btc-reports");
   const section = document.getElementById("live-shadow");
   const field = (name) => document.getElementById(`live-shadow-${name}`);
   const refresh = field("refresh");
@@ -171,7 +172,7 @@
   }
 
   function active() {
-    return !panel.hidden && document.visibilityState !== "hidden";
+    return !panel.hidden && btcReports.open && document.visibilityState !== "hidden";
   }
 
   async function load() {
@@ -218,6 +219,7 @@
   }
 
   refresh.addEventListener("click", load);
+  btcReports.addEventListener("toggle", updateVisibility);
   panel.addEventListener("dashboard:tab-activated", updateVisibility);
   panel.addEventListener("dashboard:tab-deactivated", updateVisibility);
   document.addEventListener("visibilitychange", updateVisibility);

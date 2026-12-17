@@ -57,6 +57,8 @@ def _order_alert(monitor, row, entry, provisional: bool, now: int) -> Alert | No
             elapsed = max(0, (row["created_ms"] - entry["created_ms"]) // 1000)
             lines.append(f"Estimasi hold {elapsed // 60} menit {elapsed % 60} detik")
         lines.append(f"Alasan jual · {row['reason']}")
+    elif row["reason"].startswith("BUY Gabungan"):
+        lines.append(row["reason"])
     if provisional:
         lines.append("Biaya BUY belum final. Hasil bersih menunggu konfirmasi.")
         return Alert(f"{key}:provisional", "\n".join(lines))
@@ -110,16 +112,23 @@ def _orders(db, monitor, now, last_order, events):
     return last_order
 
 
+def _hold_rows(db):
+    source = "SELECT rowid AS seq,* FROM multi_hold_events"
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='multi_long_hold_events'").fetchone():
+        source += " UNION ALL SELECT rowid AS seq,* FROM multi_long_hold_events"
+    return source
+
+
 def _holds(db, last_hold, events):
     # The initial 15-minute row is written before execution, even for failed BUYs.
-    for row in db.execute("""
-        SELECT h.rowid AS seq,h.*,b.market,b.created_ms FROM multi_hold_events h
-        JOIN multi_orders b USING(signal_ms) WHERE h.rowid>? AND h.minutes>15
-        AND b.side='BUY' AND b.filled_day IS NOT NULL ORDER BY h.rowid
+    for row in db.execute(f"""
+        SELECT h.*,b.market,b.created_ms FROM ({_hold_rows(db)}) h
+        JOIN multi_orders b USING(signal_ms) WHERE h.seq>? AND h.minutes>15
+        AND b.side='BUY' AND b.filled_day IS NOT NULL ORDER BY h.seq
     """, (last_hold,)):
         last_hold = row["seq"]
         minutes = row["minutes"]
-        previous = {30: 15, 60: 30, 120: 60}[minutes]
+        previous = {30: 15, 60: 30, 120: 60, 180: 120, 240: 180}[minutes]
         deadline = row["created_ms"] + minutes * 60_000
         label = "Adaptive Recovery" if minutes == 30 and Decimal(row["net"]) <= 0 else "Adaptive Hold"
         alert = Alert(
@@ -150,7 +159,7 @@ def multi_alerts(monitor: sqlite3.Connection, live_path: str, now: int) -> list[
                    THEN rowid END)-1, max(rowid), 0) FROM multi_orders
             """, (since,)).fetchone()[0]
             last_hold = db.execute(
-                "SELECT coalesce(max(rowid),0) FROM multi_hold_events WHERE decided_ms<?", (since,)
+                f"SELECT coalesce(max(seq),0) FROM ({_hold_rows(db)}) WHERE decided_ms<?", (since,)
             ).fetchone()[0]
         else:
             last_order, last_hold = cursor["last_order"], cursor["last_hold"]

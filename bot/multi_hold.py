@@ -12,6 +12,9 @@ from .strategy import analyze
 
 
 STAGES = (15, 30, 60, 120)
+COMBINED_STAGES = (*STAGES, 180, 240)
+TARGET = Decimal("0.002")
+FAST_EXIT = "Fast Profit · Target bersih 0,002 USDT tercapai."
 MINUTE = 60_000
 REVIEW_GRACE_MS = 30_000
 HOLD_SCHEMA = """
@@ -28,6 +31,24 @@ CREATE TABLE IF NOT EXISTS multi_recovery_entries (
     signal_ms INTEGER PRIMARY KEY REFERENCES multi_orders(signal_ms)
 )
 """
+COMBINED_SCHEMA = """
+CREATE TABLE IF NOT EXISTS multi_combined_entries (
+    signal_ms INTEGER PRIMARY KEY REFERENCES multi_orders(signal_ms),
+    trigger TEXT NOT NULL, exit_policy TEXT NOT NULL CHECK(exit_policy IN ('fast', 'adaptive')),
+    defer_until_ms INTEGER
+)
+"""
+# The legacy table has a CHECK constraint through 120 minutes. Never rebuild
+# that ledger or grant an existing position a longer time limit on upgrade.
+LONG_HOLD_SCHEMA = """
+CREATE TABLE IF NOT EXISTS multi_long_hold_events (
+    signal_ms INTEGER NOT NULL REFERENCES multi_combined_entries(signal_ms),
+    minutes INTEGER NOT NULL CHECK(minutes IN (180,240)),
+    pilot_end_ms INTEGER NOT NULL, decided_ms INTEGER NOT NULL,
+    bid TEXT, net TEXT, note TEXT NOT NULL,
+    PRIMARY KEY(signal_ms,minutes)
+)
+"""
 
 
 def adaptive_enabled() -> bool:
@@ -37,6 +58,12 @@ def adaptive_enabled() -> bool:
     return mode == "adaptive"
 
 
+def combined_enabled() -> bool:
+    from .combined_strategy import enabled
+
+    return adaptive_enabled() and opportunities_enabled() and enabled()
+
+
 @dataclass(frozen=True, slots=True)
 class Hold:
     minutes: int = 15
@@ -44,6 +71,9 @@ class Hold:
     note: str | None = None
     recovery_enabled: bool = False
     recovery_active: bool = False
+    trigger: str | None = None
+    exit_policy: str | None = None
+    defer_until_ms: int | None = None
 
     def can_recover(self, net: Decimal | None, basis: Decimal) -> bool:
         """Allow a new recovery only at the original 15-minute review."""
@@ -56,15 +86,22 @@ class Hold:
     def maximum(self, opened_ms: int) -> int:
         if not self.pilot_end_ms:
             return 15
-        return max((m for m in STAGES if opened_ms + m * MINUTE <= self.pilot_end_ms), default=15)
+        stages = COMBINED_STAGES if self.exit_policy else STAGES
+        return max((m for m in stages if opened_ms + m * MINUTE <= self.pilot_end_ms), default=15)
 
     def next_minutes(self, opened_ms: int) -> int | None:
-        return next((m for m in STAGES if self.minutes < m <= self.maximum(opened_ms)), None)
+        if self.defer_until_ms is not None:
+            return None
+        maximum = self.maximum(opened_ms)
+        return next((m for m in COMBINED_STAGES if self.minutes < m <= maximum), None)
 
     def public(self, opened_ms: int | None) -> dict:
         enabled = self.pilot_end_ms is not None if opened_ms else adaptive_enabled()
-        maximum = self.maximum(opened_ms) if opened_ms else (120 if enabled else 15)
+        combined = bool(self.exit_policy) if opened_ms else combined_enabled()
+        maximum = self.maximum(opened_ms) if opened_ms else (240 if combined else 120 if enabled else 15)
         return dict(adaptive_hold=enabled, hold_minutes=self.minutes, max_hold_minutes=maximum,
+                    combined=combined, trigger=self.trigger, exit_policy=self.exit_policy,
+                    sell_defer_until_ms=self.defer_until_ms,
                     hold_deadline_ms=self.deadline(opened_ms) if opened_ms else None, hold_note=self.note,
                     recovery_enabled=self.recovery_enabled if opened_ms else enabled and opportunities_enabled(),
                     recovery_active=self.recovery_active)
@@ -81,10 +118,18 @@ def read_hold(db, state) -> Hold:
             ).fetchone() and db.execute(
                 "SELECT 1 FROM multi_recovery_entries WHERE signal_ms=?", (state.last_signal_ms,)
             ).fetchone())
+            policy = None
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='multi_combined_entries'").fetchone():
+                policy = db.execute("""SELECT trigger,exit_policy,defer_until_ms FROM multi_combined_entries
+                                       WHERE signal_ms=?""", (state.last_signal_ms,)).fetchone()
+            if policy:
+                row = db.execute("""SELECT minutes,pilot_end_ms,note,net FROM multi_long_hold_events
+                                    WHERE signal_ms=? ORDER BY minutes DESC LIMIT 1""",
+                                 (state.last_signal_ms,)).fetchone() or row
             minutes, end, note, net = row
             active = (eligible and minutes == 30 and net is not None and Decimal(net) <= 0
                       and not state.exit_reason)
-            return Hold(minutes, end, note, eligible, active)
+            return Hold(minutes, end, note, eligible, active, *(policy or (None, None, None)))
     # Legacy positions never acquire an extension on upgrade.
     return Hold()
 
@@ -109,6 +154,15 @@ def current_history(history, now: int) -> bool:
         bar.close_time == close - i * 300_000 and bar.close > 0
         for i, bar in enumerate(reversed(history))
     )
+
+
+def supports_deferral(history, now: int) -> bool:
+    """An SMA cross alone may wait. Never hide a simultaneous momentum exit."""
+    if not current_history(history, now):
+        return False
+    prices = [bar.close for bar in history]
+    return (_trend_gap(prices, history[-1].close_time + 1) > 0
+            and prices[-1] > prices[-13] and prices[-1] > prices[-2] * Decimal("0.998"))
 
 
 def rising(history, now: int) -> bool:

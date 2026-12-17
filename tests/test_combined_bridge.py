@@ -1,0 +1,151 @@
+import os
+import tempfile
+import unittest
+from dataclasses import replace
+from decimal import Decimal as D
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from bot.combined_models import FILENAME, load_models, save_models
+from bot.combined_scan import CombinedScan, publish, read_report
+from bot.full_feed import Public
+from bot.full_models import ModelBank, _fit, freeze
+from bot.full_scanner_store import FullScannerStore
+from bot.live_exchange import OrderReport
+from bot.live_multi import MultiWorker
+from bot.live_store import LiveStore
+from bot.multi_signals import confirm, display, opportunity_report, pick
+from bot.scanner_strategy import Scanner
+from tests.test_adaptive_model import _START, _history
+from tests.test_full_universe import _pairs, _row
+from tests.test_horizon_model import _bars
+from tests.test_multi_signals import _NAME, _NOW, _SETTINGS, _BARS
+
+
+class CombinedBridgeTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.store = FullScannerStore(self.root)
+        self.config = self.store.initialize(_START)
+        self.cutoff = freeze(self.root, self.config.model_generated_ms)
+        self.pair = _pairs(_row("0G"))[_NAME]
+        self.feed = SimpleNamespace(pairs={_NAME: self.pair}, config=self.config, standby=[], cached=1, cache_ok=True)
+        self.stats = dict(ready=1, eight_ready=0, shortlisted=1, ticker_ms=_NOW, reason=None, cutoff_ms=self.cutoff)
+        self.book = replace(self.pair.rules, ask=D(110), bid=D("109.99"), bid_quantity=D(5),
+                            ask_quantity=D(5), quote_expires_ms=_NOW + 9_000, account_can_trade=True, free_quote=D(8))
+        flags = patch.dict(os.environ, LIVE_MULTI_COMBINED="on", LIVE_MULTI_OPPORTUNITIES="on",
+                           LIVE_MULTI_HOLD="adaptive", LIVE_MULTI_PILOT="on")
+        flags.start()
+        self.addCleanup(flags.stop)
+
+    async def report(self, outcome=111, bars=_BARS):
+        model = _fit(self.root / "full-models.db", self.pair, _history(outcome), self.cutoff)
+        bank = ModelBank(self.root, self.cutoff, Public(AsyncMock()), Scanner(self.config, {_NAME: model}))
+        save_models(self.root / FILENAME, self.pair, _bars(2000), self.cutoff)
+        scanner = CombinedScan(self.root, bank)
+        books = {_NAME: self.book}
+        self.store.observe(self.config, _NOW, books, [], [], self.stats)
+        await scanner.observe(self.feed, _NOW, [_NAME], books, {_NAME: bars}, {}, self.stats)
+        bank.api.client.get.assert_not_awaited()
+        return opportunity_report(self.root, _NOW)
+
+    def verify(self, report, *, book=None, bars=_BARS, now=_NOW):
+        return confirm(self.root, _SETTINGS, report, report["markets"][0], self.pair, book or self.book,
+                       bars, D(8), now)
+
+    async def test_recompute_long_model_and_never_replay_when_signal_or_model_changes(self):
+        report = await self.report()
+        row = pick(report, _NOW)
+        self.assertIn(row["horizon_minutes"], (180, 240))
+        self.assertEqual(row["trigger"], "SMA 9/21")
+        quantity = self.verify(report)
+        self.assertGreater(quantity, 0)
+        self.assertLessEqual(quantity * self.book.ask * D("1.01"), 8)
+        self.assertEqual(self.verify(report, book=replace(self.book, free_quote=D("7"))), 0)
+        self.assertEqual(self.verify(report, book=replace(self.book, bid_quantity=D(".001"))), 0)
+        self.assertEqual(self.verify(report, book=replace(self.book, bid=D(100))), 0)
+        self.assertEqual(self.verify(report, now=_NOW + 26000), 0)
+        self.assertEqual(self.verify(report, bars=_BARS[:-1]), 0)
+        with patch("bot.combined_models.load_models", return_value={}):
+            self.assertEqual(self.verify(report), 0)
+        for change in (dict(trigger="SMA 5/13"), dict(kind=3), dict(horizon_minutes=120),
+                       dict(dynamic_trend=True), dict(estimated_net_usdt=0), dict(order_limit_usdt="8.01")):
+            self.assertEqual(self.verify(dict(report, markets=[dict(row, **change)])), 0)
+        self.assertEqual(self.verify(dict(report, mode="paper")), 0)
+        self.assertIsNone(pick(report, report["ends_ms"]))
+        self.assertFalse(load_models(self.root / FILENAME, [(_NAME, 3)], self.cutoff))
+        self.assertFalse(load_models(self.root / FILENAME, [(_NAME, 1)], self.cutoff + 1))
+        with patch.dict(os.environ, LIVE_MULTI_COMBINED="off"):
+            self.assertIsNone(pick(report, _NOW))
+            self.assertEqual(self.verify(report), 0)
+
+    async def test_fast_signal_confirmation_requires_matching_trigger_and_same_candle(self):
+        bars = [replace(b, close=D(v)) for b, v in zip(_BARS, [90] * 79 + [100] * 20 + [110])]
+        report = await self.report(112, bars)
+        self.assertEqual(pick(report, _NOW)["trigger"], "SMA 5/13")
+        self.assertGreater(self.verify(report, bars=bars), 0)
+        self.assertEqual(self.verify(report), 0)
+        view = display(self.root, _NOW)
+        self.assertTrue(view["strategies"])
+        self.assertEqual(view["last_decisions"][0]["trigger"], "SMA 5/13")
+        self.assertEqual(view["coverage"]["model240_ready"], 1)
+
+    async def test_newer_empty_snapshot_never_selects_historical_buy(self):
+        report = await self.report()
+        self.assertIsNotNone(pick(report, _NOW))
+        self.store.observe(self.config, _NOW + 1, {_NAME: self.book}, [], [], self.stats)
+        self.assertIsNone(opportunity_report(self.root, _NOW + 1))
+        publish(self.root, self.config, _NOW + 1, [], dict(report["coverage"], ready=0))
+        publish(self.root, self.config, _NOW, report["markets"], report["coverage"])
+        view = display(self.root, _NOW + 1)
+        self.assertIsNone(view["candidate"])
+        self.assertEqual(len(view["last_decisions"]), 1)
+        self.assertEqual(read_report(self.root, _NOW + 26000)["status"], "stale")
+
+    async def _run_worker(self, *, replace_signal):
+        report = await self.report(112)
+        self.assertTrue(pick(report, _NOW))
+        store = LiveStore(self.root / "live.db")
+        store.initialize()
+        store.set_settings(True, D(8), _NOW - 300_000)
+
+        async def read(*args, **kwargs):
+            if replace_signal:
+                publish(self.root, self.config, _NOW + 1, [], dict(report["coverage"], ready=0))
+            return self.book
+
+        async def send(*args, **order):
+            order["before_post"]()
+            self.assertTrue(order["fill_or_kill"])
+            self.assertEqual((order["pair"], order["side"]), (_NAME, "BUY"))
+            qty = order["quantity"]
+            self.assertLessEqual(qty * order["price"] * D("1.01"), 8)
+            return OrderReport("345", "filled", qty, qty * order["price"], D(0), D(".03"), True, True)
+
+        with (patch.dict(os.environ, RESEARCH_DIR=str(self.root), LIVE_SCALPING_PILOT="collect",
+                         TOKOCRYPTO_TRADE_API_KEY="local", TOKOCRYPTO_TRADE_API_SECRET="local"),
+              patch("bot.live_multi.now_ms", return_value=_NOW),
+              patch("bot.live_worker.now_ms", return_value=_NOW),
+              patch("bot.live_multi.directory", return_value={_NAME: self.pair}),
+              patch("bot.live_multi.candles", return_value=_BARS),
+              patch("bot.live_multi.venue.read_market", side_effect=read),
+              patch("bot.live_multi.venue.submit_order", side_effect=send) as submit):
+            worker = MultiWorker(store, _SETTINGS)
+            worker.start = _NOW - 300_000
+            await worker.tick(None)
+            self.assertEqual(submit.await_count, 0 if replace_signal else 1)
+            return worker.ledger.report(_NOW)
+
+    async def test_only_one_combined_buy_reaches_mock_exchange(self):
+        status = await self._run_worker(replace_signal=False)
+        self.assertEqual(status["market"], _NAME)
+        self.assertEqual(status["max_hold_minutes"], 240)
+        self.assertEqual(status["trigger"], "SMA 9/21")
+        self.assertEqual(status["exit_policy"], "adaptive")
+
+    async def test_replaced_snapshot_blocks_order_even_if_price_is_unchanged(self):
+        status = await self._run_worker(replace_signal=True)
+        self.assertFalse(status["orders"])

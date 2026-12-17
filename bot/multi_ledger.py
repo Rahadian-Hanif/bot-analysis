@@ -21,7 +21,10 @@ from .live_store import (
     _apply_fill, _daily_buy_orders, _read_state, _with_fill,
 )
 from .live_worker import FEE_RESERVE, JAKARTA, TERMINAL, _size
-from .multi_hold import HOLD_SCHEMA, MINUTE, RECOVERY_SCHEMA, REVIEW_GRACE_MS, Hold, adaptive_enabled, read_hold
+from .multi_hold import (
+    COMBINED_SCHEMA, FAST_EXIT, HOLD_SCHEMA, LONG_HOLD_SCHEMA, MINUTE, RECOVERY_SCHEMA, REVIEW_GRACE_MS,
+    TARGET, Hold, adaptive_enabled, combined_enabled, read_hold,
+)
 
 
 _ZERO = Decimal(0)
@@ -107,6 +110,13 @@ def _day(now: int) -> str:
 
 def _positive(value) -> bool:
     return isinstance(value, Decimal) and value.is_finite() and value > 0
+
+
+def _hold_sequence(db):
+    # Preserve monitor.db's existing cursor across both duration tables.
+    # All allocations and inserts happen in the same serialized write.
+    return db.execute("""SELECT max(coalesce((SELECT max(rowid) FROM multi_hold_events),0),
+                                    coalesce((SELECT max(rowid) FROM multi_long_hold_events),0))+1""").fetchone()[0]
 
 
 def _validate_deferred(report: OrderReport, *, final: bool):
@@ -202,6 +212,8 @@ class Ledger:
                 db.execute(statement)
             db.execute(HOLD_SCHEMA)
             db.execute(RECOVERY_SCHEMA)
+            db.execute(COMBINED_SCHEMA)
+            db.execute(LONG_HOLD_SCHEMA)
             db.execute("INSERT OR IGNORE INTO multi_state(id) VALUES(1)")
 
     def snapshot(self, now: int | None = None) -> State:
@@ -216,7 +228,33 @@ class Ledger:
 
     def hold(self, state: State) -> Hold:
         with closing(self.store._connect(read_only=True)) as db:
+            db.execute("BEGIN")
             return read_hold(db, state)
+
+    def adaptive_review(self, state: State, plan: Hold, now: int, revision: int,
+                        bid: Decimal, net: Decimal, basis: Decimal, expires_ms: int) -> bool:
+        """Persist an executable profit peak or one bounded pre-deadline SMA deferral."""
+        if (plan.exit_policy != "adaptive" or plan.defer_until_ms is not None
+                or not _positive(bid) or not _positive(basis) or not net.is_finite()):
+            return False
+        with self.store._write() as db:
+            current = _read(db, now)
+            controls = _read_state(db, multi=True)
+            if (not current.market or current != state or not controls.enabled or controls.revision != revision
+                    or current.pending or current.exit_reason or current.halted or _deferred(db)
+                    or current.equity is None or current.day != _day(now) or not current.marked_ms
+                    or not 0 <= now - current.marked_ms <= _MARK_MS or now >= expires_ms
+                    or basis > current.holdings[current.market].cost or read_hold(db, current) != plan):
+                return False
+            if net >= TARGET and bid > (current.peak_bid or _ZERO):
+                db.execute("UPDATE multi_state SET peak_bid=? WHERE id=1", (str(bid),))
+                return True
+            until = min(plan.deadline(current.opened_ms), now + 15 * MINUTE)
+            if now < until and net < 0 and plan.can_recover(net, basis):
+                return db.execute("""UPDATE multi_combined_entries SET defer_until_ms=?
+                                    WHERE signal_ms=? AND defer_until_ms IS NULL""",
+                                  (until, current.last_signal_ms)).rowcount == 1
+        return False
 
     def extend_hold(self, state: State, plan: Hold, now: int, revision: int,
                     bid: Decimal, net: Decimal, expires_ms: int, *, basis: Decimal = _ZERO) -> Hold | None:
@@ -245,10 +283,12 @@ class Ledger:
             else:
                 note = (f"Evaluasi menit {plan.minutes}. Tren naik, estimasi hasil bersih {net:+.5f} USDT. "
                         f"Lanjut hingga menit {minutes} selama syarat SELL belum terpenuhi.")
-            db.execute("""INSERT INTO multi_hold_events(signal_ms,minutes,pilot_end_ms,decided_ms,bid,net,note)
-                          VALUES(?,?,?,?,?,?,?)""",
-                       (current.last_signal_ms, minutes, plan.pilot_end_ms, now, str(bid), str(net), note))
-            return Hold(minutes, plan.pilot_end_ms, note, plan.recovery_enabled, recovery)
+            table = "multi_long_hold_events" if minutes > 120 else "multi_hold_events"
+            db.execute(f"""INSERT INTO {table}(rowid,signal_ms,minutes,pilot_end_ms,decided_ms,bid,net,note)
+                           VALUES(?,?,?,?,?,?,?,?)""",
+                       (_hold_sequence(db), current.last_signal_ms, minutes, plan.pilot_end_ms, now,
+                        str(bid), str(net), note))
+            return replace(plan, minutes=minutes, note=note, recovery_active=recovery)
 
     def mark(self, now: int, bids: dict[str, Decimal], loss_limit: Decimal) -> State:
         return self._mark(now, bids, loss_limit, partial=False)
@@ -295,7 +335,7 @@ class Ledger:
     def reserve(
         self, now: int, market: str, kind: int, side: str, quantity: Decimal, price: Decimal,
         reason: str, revision: int, *, signal_ms: int | None = None, bid: Decimal | None = None,
-        pilot_end_ms: int | None = None,
+        pilot_end_ms: int | None = None, trigger: str | None = None,
     ) -> Order:
         if (not isinstance(market, str) or not market.endswith("/USDT") or not market[:-5].isalnum()
                 or market != market.upper() or market == "USDT/USDT" or len(market) > 51
@@ -323,7 +363,12 @@ class Ledger:
                 if (signal_ms is not None or state.market != market or not lot
                         or quantity * (1 + FEE_RESERVE) > lot.quantity):
                     raise ValueError("SELL melebihi aset posisi yang dikelola.")
-                db.execute("UPDATE multi_state SET exit_reason=coalesce(exit_reason,?) WHERE id=1", (reason,))
+                if reason == FAST_EXIT:
+                    if (state.exit_reason or state.halted or _deferred(db)
+                            or read_hold(db, state).exit_policy != "fast"):
+                        raise ValueError("Target laba tidak berlaku untuk posisi ini.")
+                else:
+                    db.execute("UPDATE multi_state SET exit_reason=coalesce(exit_reason,?) WHERE id=1", (reason,))
             # The BTC worker uses prefix 705. The venue accepts 18 numeric digits but does not deduplicate them.
             client_id = f"706{secrets.randbelow(10**15):015d}"
             db.execute("""INSERT INTO multi_orders(client_id,market,kind,side,quantity,price,created_ms,
@@ -332,11 +377,18 @@ class Ledger:
             if side == "BUY" and adaptive_enabled():
                 if type(pilot_end_ms) is not int or now + 15 * MINUTE > pilot_end_ms:
                     raise ValueError("Sisa periode pilot tidak cukup untuk posisi baru.")
-                db.execute("""INSERT INTO multi_hold_events(signal_ms,minutes,pilot_end_ms,decided_ms,note)
-                              VALUES(?,15,?,?,?)""",
-                           (signal_ms, pilot_end_ms, now, "Evaluasi awal pada menit ke-15."))
+                db.execute("""INSERT INTO multi_hold_events(rowid,signal_ms,minutes,pilot_end_ms,decided_ms,note)
+                              VALUES(?,?,15,?,?,?)""",
+                           (_hold_sequence(db), signal_ms, pilot_end_ms, now, "Evaluasi awal pada menit ke-15."))
                 if opportunities_enabled():
                     db.execute("INSERT INTO multi_recovery_entries(signal_ms) VALUES(?)", (signal_ms,))
+                if combined_enabled():
+                    from .combined_strategy import FAST_TRIGGERS, TRIGGERS
+                    if trigger not in TRIGGERS:
+                        raise ValueError("Sumber sinyal gabungan tidak valid.")
+                    policy = "fast" if trigger in FAST_TRIGGERS else "adaptive"
+                    db.execute("INSERT INTO multi_combined_entries(signal_ms,trigger,exit_policy) VALUES(?,?,?)",
+                               (signal_ms, trigger, policy))
             return _order(_find(db, client_id))
 
     def authorize(self, client_id: str, now: int) -> str:
@@ -467,6 +519,11 @@ class Ledger:
                     realized = str(pnl - state.realized)
                     if not remaining or (qty == order.quantity and _dust(db, remaining, order.price)):
                         _close(db)
+                    elif order.reason == FAST_EXIT:
+                        # A zero-fill target expires with its quote. A partial
+                        # fill still needs the usual protective residual exit.
+                        db.execute("""UPDATE multi_state SET exit_reason=coalesce(exit_reason,?) WHERE id=1""",
+                                   ("Selesaikan sisa posisi setelah Fast Profit terisi sebagian.",))
             db.execute("""UPDATE multi_orders SET order_id=?,status=?,executed_qty=?,executed_quote=?,
                         commission_base=?,commission_quote=?,filled_day=?,realized_usdt=? WHERE client_id=?""",
                        (report.order_id, report.status, *map(str, values), filled_day, realized, client_id))

@@ -1,0 +1,118 @@
+"""Shared, deterministic admission for the combined multi-market pilot."""
+
+import os
+from dataclasses import replace
+from math import isfinite
+
+from .adaptive_model import _MIN_WINS, _NEIGHBORS, assess
+from .forward_paper import ForwardConfig
+from .hold_model import _trend
+from .horizon_model import HORIZONS, forecasts
+from .horizon_rules import sized_limit
+from .live_exchange import MarketSnapshot
+from .market import Candle
+from .scanner_activity import measure
+from .scanner_strategy import _fresh
+from .strategy import analyze
+from .training_strategy import BAR_MS, SIGNAL_MS
+
+
+_STANDARD = "SMA 9/21"
+_QUARTER = "SMA 9/21 15m"
+_SPIKE = "Volume Spike"
+_FAST = "SMA 5/13"
+FAST_TRIGGERS = (_SPIKE, _FAST)
+TRIGGERS = (_STANDARD, _QUARTER, *FAST_TRIGGERS)
+_QUARTER_MARKETS = {"BTC/USDT", "DOGE/USDT", "PEPE/USDT"}
+_LONGER = (*HORIZONS, 180, 240)
+_FIELDS = ("neighbors", "probability", "estimated_net_usdt", "volatility_ok", "admitted", "reason")
+
+
+def enabled() -> bool:
+    return os.getenv("LIVE_MULTI_COMBINED", "off").strip().lower() == "on"
+
+
+def _trigger(history, prices, market):
+    primary = analyze(prices, 9, 21).signal
+    fast = analyze(prices, 5, 13).signal
+    if "SELL" in (primary, fast):
+        return None, "SELL"
+    if primary == "BUY":
+        return _STANDARD, "BUY"
+    # The 15m BTC and meme rules only fire at the close of that quarter.
+    # Using its close again on a later 5m candle would replay an old trade.
+    if market in _QUARTER_MARKETS and (history[-1].close_time + 1) % SIGNAL_MS == 0:
+        quarters = prices[::-3][::-1]
+        if analyze(quarters, 9, 21).signal == "BUY":
+            return _QUARTER, "BUY"
+    if measure(history)["spike"] and prices[-1] > history[-2].high:
+        return _SPIKE, "BUY"
+    if fast == "BUY":
+        return _FAST, "BUY"
+    return None, "HOLD"
+
+
+def evaluate(
+    meta, estimator, models, history: list[Candle], config: ForwardConfig, book: MarketSnapshot,
+    *, market: str | None = None, now: int | None = None,
+) -> dict:
+    """Rebuild the trigger and price all horizons from the caller's own snapshot."""
+    history = history[-100:]
+    if len(history) != 100 or history[0].open_time % BAR_MS or any(
+        bar.open_time != history[0].open_time + i * BAR_MS or bar.close_time != bar.open_time + BAR_MS - 1
+        or not bar.close.is_finite() or bar.close <= 0 for i, bar in enumerate(history)
+    ):
+        raise ValueError("Combined admission needs 100 consecutive closed five-minute candles.")
+    close = history[-1].close_time
+    observed = close + 1 if now is None else now
+    prices = [b.close for b in history]
+    trigger, signal = _trigger(history, prices, market)
+    dynamic = trigger == _STANDARD and _trend(prices, close + 1)[1]
+    breakout = trigger is not None and trigger != _STANDARD
+    limit = sized_limit(book, config.order_limit, config.stop_loss)
+    sized = replace(config, order_limit=limit) if limit else config
+    base = assess(meta, history, sized, book, scanner_estimator=estimator, breakout=breakout)
+    current = dict(minutes=15, **{key: base[key] for key in _FIELDS})
+    choices = [current]
+    block = None
+    if not trigger:
+        if signal == "SELL":
+            block = "Sinyal SELL lima menit mendahului BUY."
+    elif not config.started_ms <= close < observed < config.ends_ms or observed - close > 60_000:
+        block = "Sinyal BUY di luar periode atau sudah lewat."
+    elif now is not None and not _fresh(book, observed):
+        block = "Bid atau ask tidak lagi valid."
+    elif not limit:
+        block = "Volume atau lot tidak cukup untuk BUY dan SELL saat stop-loss."
+    elif meta["status"] != "ready":
+        block = "Model dasar belum siap."
+    else:
+        # Only longer models were trained on both trend directions. The
+        # original 15m model always retains its strict positive trend gate.
+        choices.extend(forecasts(models or {}, history, sized, book, horizons=_LONGER,
+                                 breakout=breakout, dynamic_trend=dynamic))
+    if block:
+        current.update(admitted=False, reason=block)
+    for choice in choices:
+        if not choice["admitted"]:
+            continue
+        if observed + choice["minutes"] * 60_000 >= config.ends_ms:
+            choice.update(admitted=False, reason="Sisa waktu pilot tidak cukup.")
+        elif (not trigger or base["regime"] != "bullish" or not choice["volatility_ok"]
+              or not (base["trend_up"] or (dynamic and choice["minutes"] > 15))
+              or choice["neighbors"] != _NEIGHBORS or not _MIN_WINS / _NEIGHBORS <= choice["probability"] <= 1
+              or not isfinite(choice["estimated_net_usdt"]) or choice["estimated_net_usdt"] <= 0):
+            choice.update(admitted=False, reason="Skor, tren atau estimasi bersih belum memenuhi syarat.")
+    selected = current
+    if not current["admitted"]:
+        selected = max((f for f in choices[1:] if f["admitted"]),
+                       key=lambda f: f["estimated_net_usdt"], default=current)
+    result = dict(base, trigger=trigger, dynamic_trend=dynamic, signal=signal, forecasts=choices,
+                  horizon_minutes=selected["minutes"], order_limit_usdt=str(limit),
+                  volatility_bps=selected.get("volatility_bps", base["volatility_bps"]))
+    result.update({key: selected[key] for key in _FIELDS})
+    if result["admitted"]:
+        note = " · tren 15 menit pulih" if dynamic else ""
+        result["reason"] = (f"{trigger}{note} · estimasi bersih {selected['minutes']} menit lolos. "
+                            f"Batas BUY {limit.normalize():f} USDT.")
+    return result

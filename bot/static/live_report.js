@@ -3,6 +3,7 @@
 
   const node = (name) => document.getElementById(`live-report-${name}`);
   const tab = document.getElementById("live-trading-view");
+  const btcReports = document.getElementById("trading-btc-reports");
   const refresh = node("refresh");
   const reports = [
     { name: "decisions", columns: 4, render: renderDecisions },
@@ -268,7 +269,8 @@
     request = controller;
     refresh.disabled = true;
     try {
-      await Promise.all(reports.map((report) => load(report, controller, signal)));
+      const visible = reports.filter(report => btcReports.open || report.name === "settings-history");
+      await Promise.all(visible.map(report => load(report, controller, signal)));
     } finally {
       if (request === controller) {
         request = null;
@@ -290,11 +292,13 @@
   }
 
   refresh.addEventListener("click", loadReports);
-  tab.addEventListener("live:settings-saved", () => {
+  function reloadReports() {
     request?.abort();
     request = null;
     loadReports();
-  });
+  }
+  btcReports.addEventListener("toggle", reloadReports);
+  tab.addEventListener("live:settings-saved", reloadReports);
   tab.addEventListener("dashboard:tab-activated", updateVisibility);
   tab.addEventListener("dashboard:tab-deactivated", updateVisibility);
   document.addEventListener("visibilitychange", updateVisibility);

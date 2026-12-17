@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from dataclasses import replace
 from decimal import Decimal
 
 import httpx
@@ -17,7 +18,10 @@ from .live_worker import (
     FEE_RESERVE, TERMINAL, LiveWorker, SubmissionInFlight, _size, _valid_quote, now_ms,
 )
 from .multi_ledger import Ledger, Order
-from .multi_hold import REVIEW_GRACE_MS, adaptive_enabled, current_history, estimated_exit, rising
+from .multi_hold import (
+    FAST_EXIT, REVIEW_GRACE_MS, TARGET, adaptive_enabled, combined_enabled, current_history, estimated_exit,
+    rising, supports_deferral,
+)
 from .multi_signals import SIGNAL_MAX_MS, candles, confirm, exit_reason, opportunity_report, pick
 from .horizon_rules import enabled as horizon_entries
 from .research import research_directory
@@ -37,6 +41,17 @@ def limits(control, settings):
         min(control.daily_loss_limit(settings.max_daily_loss_quote), Decimal(1)),
         control.max_daily_buy_orders,
     )
+
+
+def _fast_target(lot, book, settings):
+    # The bid must support the sellable quantity after fees and slippage.
+    if not _valid_quote(book):
+        return False
+    net, _ = estimated_exit(lot, book, settings)
+    if net is None or net < TARGET:
+        return False
+    qty = _size(lot.quantity / (1 + FEE_RESERVE), book.bid, book)
+    return not _size((lot.quantity - qty) / (1 + FEE_RESERVE), book.bid, book)
 
 
 class MultiWorker(LiveWorker):
@@ -193,6 +208,8 @@ class MultiWorker(LiveWorker):
                     self.ledger.latch_exit(name, deadline_reason)
                 elif plan.recovery_active:
                     self.ledger.latch_exit(name, "Adaptive Recovery berakhir. Bid belum tersedia.")
+                elif plan.defer_until_ms is not None:
+                    self.ledger.latch_exit(name, "Adaptive SELL berakhir. Bid belum tersedia.")
             self.activity("watching", f"{name} menunggu bid baru untuk pemeriksaan SELL.")
             return
         book = books[name]
@@ -200,6 +217,14 @@ class MultiWorker(LiveWorker):
         close = _expected_close(now, "5m")
         reason = exit_reason(state, book, self.settings, now, [], check_time=False)
         net, basis = estimated_exit(lot, book, self.settings) if plan.pilot_end_ms else (None, Decimal(0))
+        if not reason and plan.defer_until_ms is not None:
+            if now >= plan.defer_until_ms:
+                reason = "Batas tunda Adaptive SELL tercapai."
+            elif (not _valid_quote(book) or state.equity is None or self.ledger.deferred()
+                  or net is None or net <= 0 and not plan.can_recover(net, basis)):
+                reason = "Adaptive SELL berakhir. Batas rugi atau data jual tidak memadai."
+            elif net > 0:
+                reason = "Adaptive SELL kembali untung setelah biaya."
         if not reason and plan.recovery_active:
             from .horizon_rules import recovery_ok
 
@@ -219,7 +244,7 @@ class MultiWorker(LiveWorker):
                 try:
                     self.history = await candles(client, self.rules[name], close)
                 except (httpx.HTTPError, venue.VenueError, ValueError, ArithmeticError):
-                    if now_ms() < self.exit_due and not plan.recovery_active:
+                    if now_ms() < self.exit_due and not plan.recovery_active and plan.defer_until_ms is None:
                         self.activity("watching", f"{name} menunggu data tren. Stop-loss tetap dipantau.")
                         return
             now = now_ms()
@@ -227,10 +252,31 @@ class MultiWorker(LiveWorker):
             if not reason and plan.recovery_active and (
                     not _valid_quote(book) or not current_history(self.history, now)):
                 reason = "Adaptive Recovery berakhir. Riwayat tren atau harga tidak mutakhir."
+            if (plan.exit_policy == "adaptive" and not state.exit_reason
+                    and reason in (None, "Sinyal SELL SMA 9/21.")):
+                if plan.defer_until_ms is not None:
+                    if now >= plan.defer_until_ms or not _valid_quote(book) or not supports_deferral(self.history, now):
+                        reason = "Adaptive SELL berakhir. Tenggat, tren atau harga tidak mendukung."
+                    else:
+                        reason = None
+                elif (reason and net is not None and net < 0 and plan.can_recover(net, basis)
+                      and _valid_quote(book) and supports_deferral(self.history, now)
+                      and self.ledger.adaptive_review(state, plan, now, control.revision, book.bid,
+                                                      net, basis, book.quote_expires_ms)):
+                    self.activity("watching", f"{name} · Adaptive SELL menunggu pemulihan dalam batas hold.")
+                    return
+        # Keep every existing protective signal above the optional profit rules.
+        if (not reason and plan.exit_policy == "adaptive" and net is not None and net >= TARGET
+                and book.bid > (state.peak_bid or 0) and _valid_quote(book)
+                and self.ledger.adaptive_review(state, plan, now_ms(), control.revision, book.bid,
+                                               net, basis, book.quote_expires_ms)):
+            state = replace(state, peak_bid=book.bid)
+        fast = (not reason and plan.exit_policy == "fast" and not self.ledger.deferred()
+                and _fast_target(lot, book, self.settings))
         if not reason and now >= self.exit_due:
             # No extension on stale quotes, unverified costs, failed trend data or a missed review.
             extended = None
-            if can_review and _valid_quote(book) and rising(self.history, now):
+            if not fast and can_review and _valid_quote(book) and rising(self.history, now):
                 extended = self.ledger.extend_hold(state, plan, now_ms(), control.revision,
                                                    book.bid, net, book.quote_expires_ms, basis=basis)
             if extended:
@@ -238,13 +284,27 @@ class MultiWorker(LiveWorker):
                 self.activity("watching", f"{name} · {extended.note}")
                 return
             reason = deadline_reason
-        if not reason:
+        if not reason and not fast:
             self.activity("watching", f"Memantau {name} untuk SELL, stop-loss, dan batas {plan.minutes} menit.")
             return
-        self.ledger.latch_exit(name, reason)
+        if reason:
+            self.ledger.latch_exit(name, reason)
         trade = await venue.read_market(client, credentials, pair=name, kind=lot.kind)
         if not trade.account_can_trade or not _valid_quote(trade):
             raise venue.VenueError(f"{name} belum bisa dijual pada harga terverifikasi.")
+        if not reason:
+            # A fast target can disappear between public signal and authenticated
+            # quote. Never make it sticky or sell below target on a stale estimate.
+            reason = exit_reason(state, trade, self.settings, now_ms(), [], check_time=False)
+            if not reason and now_ms() >= self.exit_due:
+                reason = deadline_reason
+            if reason:
+                self.ledger.latch_exit(name, reason)
+            elif _fast_target(lot, trade, self.settings):
+                reason = FAST_EXIT
+            else:
+                self.activity("watching", f"{name} belum mencapai target bersih pada bid terverifikasi.")
+                return
         quantity = _size(lot.quantity / (1 + FEE_RESERVE), trade.bid, trade)
         if not quantity:
             self.ledger.close_dust(name, trade)
@@ -301,16 +361,31 @@ class MultiWorker(LiveWorker):
                 or horizon_entries() and pick(report, now_ms()) != row):
             self.activity("waiting", "Harga berubah sebelum BUY. Menunggu sinyal berikutnya.")
             return
+        until = min(book.quote_expires_ms, stamp + SIGNAL_MAX_MS)
+        if combined_enabled():
+            # A newer scan may have vetoed this entry while the worker was
+            # rechecking the exchange. Never submit against a superseded row.
+            latest = opportunity_report(self.directory, now_ms())
+            if pick(latest, now_ms()) != row:
+                self.activity("waiting", "Kandidat berubah saat verifikasi. Menunggu sinyal baru.")
+                return
+            until = min(until, report["last_observed_ms"] + 25_000,
+                        report["ends_ms"] - row["horizon_minutes"] * 60_000)
+            if now_ms() >= until:
+                return
         self.ledger.mark(now, {n: b.bid for n, b in books.items()}, loss)
         self.rules[name] = pair
         reason = (f"BUY Multi-Horizon {row['horizon_minutes']} menit terverifikasi." if horizon_entries()
                   else "BUY Full Market Scanner terverifikasi.")
+        trigger = row.get("trigger") if combined_enabled() else None
+        if trigger:
+            reason = f"BUY Gabungan · {trigger} · Multi-Horizon {row['horizon_minutes']} menit terverifikasi."
         order = self.ledger.reserve(
             now, name, pair.kind, "BUY", qty, book.ask, reason,
             control.revision, signal_ms=stamp, bid=book.bid,
-            pilot_end_ms=report["ends_ms"] if self.adaptive else None,
+            pilot_end_ms=report["ends_ms"] if self.adaptive else None, trigger=trigger,
         )
-        await self._send(client, credentials, order, min(book.quote_expires_ms, stamp + SIGNAL_MAX_MS))
+        await self._send(client, credentials, order, until)
 
     async def tick(self, client):
         control = self.store.snapshot(multi=True)
@@ -331,8 +406,12 @@ class MultiWorker(LiveWorker):
         try:
             books = await self._prices(client, state)
         except (venue.VenueError, httpx.HTTPError, OSError, ValueError, ArithmeticError):
-            if state.market and self.ledger.hold(state).recovery_active:
-                self.ledger.latch_exit(state.market, "Adaptive Recovery berakhir. Bid belum tersedia.")
+            if state.market:
+                plan = self.ledger.hold(state)
+                if plan.recovery_active:
+                    self.ledger.latch_exit(state.market, "Adaptive Recovery berakhir. Bid belum tersedia.")
+                elif plan.defer_until_ms is not None:
+                    self.ledger.latch_exit(state.market, "Adaptive SELL berakhir. Bid belum tersedia.")
             raise
         _, loss, _ = limits(control, self.settings)
         bids = {n: b.bid for n, b in books.items()}

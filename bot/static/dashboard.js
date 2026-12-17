@@ -1,6 +1,10 @@
 "use strict";
 
 const byId = (id) => document.getElementById(id);
+const paperPanel = byId("overview-view");
+function paperVisible() {
+  return !paperPanel.hidden && document.visibilityState !== "hidden";
+}
 const reasons = new Map(Object.entries({
   bullish_crossover: "MA cepat menembus ke atas MA lambat.",
   bearish_crossover: "MA cepat menembus ke bawah MA lambat.",
@@ -94,6 +98,7 @@ function watchTicker(socket) {
 }
 
 function connectTicker() {
+  if (!paperVisible() || ticker.socket) return;
   if (!ticker.symbol || !navigator.onLine || typeof WebSocket === "undefined") {
     setTickerState("offline");
     return;
@@ -142,7 +147,10 @@ function connectTicker() {
 }
 
 function setTickerMarket(market) {
-  if (market === ticker.market) return;
+  if (market === ticker.market) {
+    if (!ticker.socket && !ticker.retryTimer) connectTicker();
+    return;
+  }
   stopTicker();
   const pair = /^([A-Z0-9]+)\/([A-Z0-9]+)$/.exec(market);
   ticker.market = market;
@@ -411,7 +419,7 @@ function setHealth(label, kind, notice = "") {
 }
 
 async function refresh() {
-  if (state.loading) return;
+  if (!paperVisible() || state.loading) return;
   state.loading = true;
   byId("refresh").disabled = true;
   try {
@@ -498,5 +506,17 @@ window.addEventListener("pagehide", stopTicker);
 window.addEventListener("pageshow", (event) => {
   if (event.persisted) connectTicker();
 });
-refresh();
-window.setInterval(refresh, 30000);
+let paperTimer;
+function displayPaper() {
+  clearInterval(paperTimer);
+  stopTicker();
+  ticker.retryTimer = null;
+  if (!paperVisible()) return;
+  if (ticker.symbol) connectTicker();
+  refresh();
+  paperTimer = window.setInterval(refresh, 30000);
+}
+paperPanel.addEventListener("dashboard:tab-activated", displayPaper);
+paperPanel.addEventListener("dashboard:tab-deactivated", displayPaper);
+document.addEventListener("visibilitychange", displayPaper);
+displayPaper();

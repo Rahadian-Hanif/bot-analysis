@@ -59,6 +59,8 @@
   let timer;
   const orderKeys = new Map();
   let holdingsKey;
+  let strategyKey;
+  let decisionKey;
 
   function text(name, value) {
     const node = field(name);
@@ -126,6 +128,13 @@
 
     const body = field(multi ? "multi-orders" : "orders");
     const rows = document.createDocumentFragment();
+    if (multi) {
+      const fills = orders.filter(order => Number(order.executed_qty) > 0);
+      const count = side => fills.filter(order => order.side === side).length;
+      text("fill-summary", orders.length
+        ? `Dari ${orders.length} order terakhir, ${count("BUY")} BUY dan ${count("SELL")} SELL terisi sebagian atau penuh. Laba/rugi per SELL tercantum di nilai terisi.`
+        : "Order yang dikirim ke Tokocrypto akan muncul di sini.");
+    }
     if (orders.length === 0) {
       const row = document.createElement("tr");
       const empty = addCell(row, "Belum ada order riil.");
@@ -181,7 +190,9 @@
       const quantity = addCell(row, amount(order.executed_qty, base), true);
       const quote = addCell(row, amount(order.executed_quote, "USDT"), true);
       if (multi && order.quantity != null) detail(quantity, "Diminta " + amount(order.quantity, base));
-      if (multi && order.realized_usdt != null) detail(quote, "P&L " + amount(order.realized_usdt, "USDT", 8));
+      if (multi && order.side === "SELL" && Number(order.executed_qty) > 0 && order.realized_usdt != null) {
+        detail(quote, "P&L neto " + amount(order.realized_usdt, "USDT", 8));
+      }
       addCell(row, order.fee_accounting_pending ? "Rekonsiliasi" : fees.join(" + ") || "—", true);
       if (multi) {
         const labels = ["Waktu (WIB)", "Pasangan", "Status", "Harga limit", "Jumlah terisi", "Nilai terisi", "Biaya"];
@@ -214,32 +225,115 @@
     field("btc-nav").hidden = multi;
     btcReports.open = !multi;
     text("overview", multi
-      ? "Pilot multi-koin · Satu posisi otomatis dengan saldo spot USDT Tokocrypto."
+      ? "Multi-koin · Order otomatis memakai saldo spot USDT Tokocrypto. Maksimal satu posisi terbuka."
       : "Order otomatis BTC/USDT memakai saldo spot Tokocrypto.");
-    text("settings-title", multi ? "Posisi dan batas pilot multi-koin" : "Pengaturan order riil");
+    text("settings-title", multi ? "Posisi dan risiko multi-koin" : "Pengaturan order riil");
     text("orders-title", multi ? "Order riil pilot BTC sebelumnya" : "Order riil terakhir");
     text("general-note", multi
-      ? "Kuota BUY harian hanya berlaku untuk pilot multi-koin. Batas nominal per BUY dan rugi harian tetap berlaku."
+      ? "Angka di atas menunjukkan batas efektif. Jika batas umum lebih tinggi, bot tetap mengikuti batas strategi."
       : btcGeneralNote);
     text("buy-toggle-note", multi
       ? "Jeda BUY tetap mengizinkan SELL. Jeda semua menghentikan BUY dan SELL baru, termasuk stop-loss. Bot tetap memeriksa order yang sudah dikirim."
       : btcBuyNote);
   }
 
+  function renderStrategies(multi) {
+    const combined = multi?.combined === true;
+    const rules = Array.isArray(multi?.strategies) ? multi.strategies : [];
+    const assessments = Array.isArray(multi?.last_decisions) ? multi.last_decisions : [];
+    field("strategy").hidden = field("strategy-link").hidden = !combined;
+    field("assessments").hidden = field("assessments-link").hidden = !combined;
+    if (!combined) return;
+
+    text("strategy-scope", rules.length ? `${rules.length} aturan terkonfigurasi` : "Menunggu daftar aturan");
+    const nextStrategy = JSON.stringify(rules);
+    if (strategyKey !== nextStrategy) {
+      field("rules").replaceChildren(...rules.map(rule => {
+        const item = document.createElement("div");
+        const label = document.createElement("dt");
+        const role = document.createElement("dd");
+        label.textContent = rule.label;
+        role.textContent = rule.role;
+        item.append(label, role);
+        return item;
+      }));
+      strategyKey = nextStrategy;
+    }
+
+    const nextDecisions = JSON.stringify(assessments);
+    if (decisionKey === nextDecisions) return;
+    field("assessments-empty").hidden = assessments.length > 0;
+    field("decisions").hidden = !assessments.length;
+    const entries = [...assessments].sort((a, b) => b.observed_ms - a.observed_ms).map(item => {
+      const row = document.createElement("li");
+      const market = document.createElement("strong");
+      market.textContent = item.market;
+      const observed = document.createElement("small");
+      observed.textContent = date(item.observed_ms);
+      market.append(observed);
+      const analysis = document.createElement("div");
+      const trigger = document.createElement("span");
+      trigger.textContent = (item.trigger || "Sinyal") + (item.dynamic_trend ? " · Tren dinamis" : "");
+      const verdict = document.createElement("b");
+      verdict.dataset.passed = String(item.admitted === true);
+      verdict.textContent = item.admitted === true ? "Lolos filter" : "Dilewati";
+      const reason = document.createElement("small");
+      reason.textContent = item.reason || "—";
+      analysis.append(trigger, verdict, reason);
+      const estimate = document.createElement("div");
+      estimate.className = "pnl-value";
+      const net = item.estimated_net_usdt;
+      estimate.textContent = net != null && net !== "" && Number.isFinite(Number(net))
+        ? `${netFormat.format(net)} USDT` : "—";
+      estimate.dataset.pnl = net > 0 ? "gain" : net < 0 ? "loss" : "flat";
+      const duration = document.createElement("small");
+      duration.textContent = item.horizon_minutes ? `Estimasi ${item.horizon_minutes} menit` : "Estimasi neto";
+      estimate.append(duration);
+      row.append(market, analysis, estimate);
+      return row;
+    });
+    field("decisions").replaceChildren(...entries);
+    decisionKey = nextDecisions;
+  }
+
   function renderScanner(multi) {
     const { candidate, last_observed_ms: observed, coverage } = multi;
-    const age = Date.now() - observed;
+    const now = Date.now();
+    const age = now - observed;
+    const end = multi.scanner_ends_ms;
+    const finished = multi.scanner_status === "finished" || (Number.isFinite(end) && end <= now);
+    const closing = Number.isFinite(end) && end - now <= 15 * 60_000;
+    const status = finished ? "finished" : multi.scanner_status;
     // Match the maximum scanner age accepted by multi_signals.pick().
-    const fresh = Number.isFinite(observed) && age >= -5000 && age <= 25_000;
-    const row = fresh ? candidate : null;
-    const horizons = multi.opportunities_enabled === true;
-    field("readiness").update?.(horizons ? coverage : null, observed);
+    const fresh = !finished && status !== "stale" && Number.isFinite(observed) && age >= -5000 && age <= 25_000;
+    const row = fresh && !closing ? candidate : null;
+    const combined = multi.combined === true;
+    const horizons = combined || multi.opportunities_enabled === true;
+    field("readiness").update?.(horizons ? coverage : null, observed, status);
+    field("pilot").hidden = !Number.isFinite(end) && !finished;
+    field("pilot").dataset.warning = String(finished || (Number.isFinite(end) && end - now <= 86_400_000));
+    text("pilot", finished
+      ? "Periode scanner berakhir. BUY baru menunggu periode berikutnya."
+      : closing ? `Waktu tersisa terlalu singkat untuk BUY baru. Scanner berakhir ${date(end)} WIB.`
+        : `Periode scanner berakhir ${date(end)} WIB. Setiap BUY memerlukan sisa waktu yang cukup sesuai durasinya.`);
     text("expected-label", row?.horizon_minutes ? `Estimasi neto ${row.horizon_minutes} menit`
       : horizons ? "Estimasi neto" : "Estimasi neto 15 menit");
-    text("forecast-policy", horizons
+    field("long-models").hidden = !combined;
+    if (combined) {
+      const total = coverage?.shortlisted;
+      const ratio = n => fresh && total > 0 && Number.isInteger(n) ? `${n} / ${total}` : "—";
+      text("model-180", ratio(coverage?.model180_ready));
+      text("model-240", ratio(coverage?.model240_ready));
+      text("model-complete", ratio(coverage?.long_ready));
+    }
+    text("forecast-policy", combined
+      ? "AI Multi-Horizon · 15, 30, 60, 120, 180 dan 240 menit. Ukuran BUY mengikuti volume yang tersedia."
+      : horizons
       ? `AI Multi-Horizon · 15, 30, 60 dan 120 menit. Ukuran BUY menyesuaikan volume. Model lengkap untuk ${coverage?.horizon_ready ?? 0} kandidat.`
       : "Estimasi bersih berdasarkan 15 menit.");
-    text("scan-time", observed ? `Diperbarui ${date(observed)} WIB` : "Menunggu pemindaian");
+    const scannerState = finished ? "Periode selesai" : !fresh ? "Data terlambat"
+      : status === "partial" ? "Cakupan sebagian" : "Diperbarui";
+    text("scan-time", observed ? `${scannerState} · ${date(observed)} WIB` : "Menunggu pemindaian");
     text("candidate", row?.market ?? "—");
     text("signal", row?.signal
       ? row.signal + (row.signal_ms ? ` · ${date(row.signal_ms)} WIB` : "") : "");
@@ -249,9 +343,9 @@
     const probability = row?.probability;
     text("probability", probability != null && probability >= 0 && probability <= 1 ? percent.format(probability) : "—");
     pnl("expected", row?.estimated_net_usdt);
-    text("reason", !fresh
-      ? "Menunggu data scanner terkini."
-      : row?.reason || coverage?.reason || "Belum ada kandidat BUY yang lolos.");
+    text("reason", finished || closing ? "Jendela BUY sudah ditutup untuk periode ini."
+      : !fresh ? "Menunggu data scanner terkini."
+        : row?.reason || coverage?.reason || "Belum ada kandidat BUY yang lolos.");
   }
 
   function renderHold(multi) {
@@ -259,7 +353,8 @@
     const opened = multi.opened_ms;
     const minutes = adaptive ? multi.hold_minutes ?? 15 : 15;
     const maximum = multi.max_hold_minutes ?? 120;
-    const review = adaptive && minutes < maximum;
+    const defer = Number.isFinite(multi.sell_defer_until_ms) ? multi.sell_defer_until_ms : null;
+    const review = adaptive && !defer && minutes < maximum;
     field("fixed-hold").hidden = adaptive;
     field("hold-estimate").hidden = !adaptive;
     field("hold-policy").hidden = !adaptive;
@@ -267,14 +362,18 @@
       const recovery = multi.recovery_enabled
         ? "Adaptive Recovery dapat memperpanjang sekali dari menit 15 ke 30 jika estimasi rugi paling banyak 0,5% dan tren naik. "
         : "";
-      text("hold-policy", recovery + `Adaptive Hold · Perpanjangan lain pada menit 15, 30, atau 60 perlu tren naik dan estimasi laba bersih positif. Batas akhir ${maximum} menit. SELL bisa terjadi lebih awal.`);
+      text("hold-policy", recovery + `Adaptive Hold · Perpanjangan lain memerlukan tren naik dan estimasi laba bersih positif. Batas akhir ${maximum} menit. SELL bisa terjadi lebih awal.`);
     }
     field("hold-note").hidden = !adaptive || !opened || !multi.hold_note;
     text("hold-note", adaptive && opened ? multi.hold_note || "" : "");
     field("hold-window").hidden = !opened;
     if (!opened) return;
-    const deadline = adaptive ? multi.hold_deadline_ms : opened + 15 * 60_000;
-    const label = multi.recovery_active ? "Adaptive Recovery · menit 30" : review ? `Evaluasi menit ke-${minutes}` : `Batas SELL · ${maximum} menit`;
+    const policy = { fast: "Fast Profit Exit", adaptive: "Adaptive SELL" }[multi.exit_policy];
+    field("exit-policy").hidden = !policy;
+    text("exit-policy", [multi.trigger, policy].filter(Boolean).join(" · "));
+    const deadline = defer ?? (adaptive ? multi.hold_deadline_ms : opened + 15 * 60_000);
+    const label = defer ? "Batas penundaan Adaptive SELL" : multi.recovery_active ? "Adaptive Recovery · menit 30"
+      : review ? `Evaluasi menit ke-${minutes}` : `Batas SELL · ${maximum} menit`;
     text("hold-label", adaptive ? `${label} (WIB)` : "Target keluar (WIB)");
     text("target", date(deadline));
     text("opened", "Masuk " + date(opened));
@@ -316,6 +415,8 @@
     snapshot = data;
     const multi = data.multi;
     setPilot(Boolean(multi));
+    renderStrategies(multi);
+    if (!multi) field("pilot").hidden = true;
     if (draftRevision === null) {
       cap.value = data.order_limit_usdt.replace(".", ",");
       lossCap.value = data.max_daily_loss_usdt.replace(".", ",");
@@ -323,6 +424,7 @@
     }
     // Editing uses the stored general values. Readouts reflect the worker's tighter pilot ceilings.
     const limits = data.effective_limits ?? data;
+    text("effective-cap", amount(limits.order_limit_usdt, "USDT"));
     field("general-note").hidden = !limits.pilot && !multi;
     text("buy-note", multi
       ? "Kosongkan untuk BUY tanpa kuota harian. Isi angka untuk membatasi jumlah BUY, atau 0 untuk menjeda BUY."
@@ -331,8 +433,10 @@
       ? `Batas efektif pilot ${amount(limits.order_limit_usdt, "USDT")}, termasuk biaya.`
       : `Batas tersimpan ${amount(data.order_limit_usdt, "USDT")}, termasuk biaya.`);
     const offline = multi && ["offline", "error"].includes(data.activity_state);
-    field("mode").dataset.state = offline ? "offline" : data.enabled ? "ready" : "waiting";
-    text("mode", offline ? "Periksa koneksi bot" : data.enabled ? "Live diaktifkan" : "Pengiriman order dijeda");
+    const buyPaused = data.buy_paused || (multi && (multi.halted || limits.max_daily_buy_orders === 0));
+    field("mode").dataset.state = offline ? "offline" : data.enabled && !buyPaused ? "ready" : "waiting";
+    text("mode", offline ? "Periksa koneksi bot" : !data.enabled ? "Pengiriman order dijeda"
+      : buyPaused ? "BUY dijeda" : "Live diaktifkan");
     field("buy-toggle-note").hidden = !data.enabled;
     field("buy-paused").hidden = !data.enabled || !data.buy_paused;
     text("worker-message", data.activity_message || "Menunggu status worker.");
@@ -401,6 +505,7 @@
       if (!controller.signal.aborted) {
         if (snapshot?.multi) {
           renderScanner({});
+          renderStrategies(null);
           field("mode").dataset.state = "offline";
           text("mode", "Status tertunda");
         }

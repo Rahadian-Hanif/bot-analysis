@@ -11,6 +11,7 @@ import httpx
 
 from .adaptive_model import assess, _features, _trend_gap
 from .adaptive_paper import trial_config
+from . import combined_models, combined_strategy
 from .config import Settings
 from .full_feed import _history, endpoint
 from .full_models import _decode, _read, load_horizons
@@ -29,11 +30,22 @@ from .strategy import analyze
 HOLD_MS = 15 * 60_000
 SIGNAL_MAX_MS = 60_000
 TRAILING = Decimal("0.0015")
+STRATEGIES = (
+    ("full", "Full Market Scanner", "20 kandidat USDT dan hingga 8 koin pantauan yang lolos filter pasar"),
+    ("sma", "SMA 9/21", "Sinyal 5 menit dan penutupan 15 menit untuk BTC, DOGE, PEPE"),
+    ("fast", "Scalping agresif", "SMA 5/13 pada candle 5 menit tertutup"),
+    ("spike", "Volume Spike", "Lonjakan volume dan volatilitas dengan penembusan harga"),
+    ("trend", "Tren dinamis", "Pemulihan tren hanya untuk SMA 9/21 dan prediksi 30 menit atau lebih"),
+    ("net", "AI Multi-Horizon", "Estimasi bersih 15, 30, 60, 120, 180 dan 240 menit sesuai model tersedia"),
+    ("adaptive", "Adaptive Hold dan Recovery", "Evaluasi pertama pada menit ke-15 dan perpanjangan bersyarat"),
+    ("exit", "Adaptive SELL dan Fast Profit", "Keluar sesuai pemicu BUY, dengan prioritas pada proteksi rugi"),
+)
 
 
 def pick(report: dict | None, now: int) -> dict | None:
     """Only consider an actual admission, not a displayed estimate or a past fill."""
-    if (not report or report.get("mode") != "paper" or report.get("status") not in {"running", "partial"}
+    combined = bool(report and report.get("mode") == "combined" and combined_strategy.enabled())
+    if (not report or (not combined and report.get("mode") != "paper") or report.get("status") not in {"running", "partial"}
             or not report.get("last_observed_ms") or not 0 <= now - report["last_observed_ms"] <= 25_000
             or not report["started_ms"] <= now < report["ends_ms"] - HOLD_MS):
         return None
@@ -45,10 +57,17 @@ def pick(report: dict | None, now: int) -> dict | None:
         return None
     for row in report["markets"]:
         minutes = row.get("horizon_minutes", 15)
-        if type(minutes) is not int or minutes not in (15, 30, 60, 120) or now + minutes * 60_000 > report["ends_ms"]:
+        allowed = (15, 30, 60, 120, 180, 240) if combined else (15, 30, 60, 120)
+        if type(minutes) is not int or minutes not in allowed or now + minutes * 60_000 > report["ends_ms"]:
             continue
+        if combined and (row.get("trigger") not in combined_strategy.TRIGGERS or row.get("kind") not in (1, 3)
+                         or now + minutes * 60_000 >= report["ends_ms"]):
+            continue
+        recovering = (combined and row.get("trigger") == "SMA 9/21" and minutes > 15
+                      and row.get("dynamic_trend") is True)
         if (row.get("status") == "ready" and row.get("signal") == "BUY" and row.get("admitted") is True
-                and not row.get("tracking_only") and row.get("signal_ms") == signal and row.get("trend_up") is True
+                and not row.get("tracking_only") and row.get("signal_ms") == signal
+                and (row.get("trend_up") is True or recovering)
                 and row.get("regime") == "bullish" and row.get("volatility_ok") is True and row.get("neighbors") == 25
                 and type(row.get("probability")) in (float, int) and 0.12 <= row["probability"] <= 1
                 and type(row.get("estimated_net_usdt")) in (float, int)
@@ -57,11 +76,16 @@ def pick(report: dict | None, now: int) -> dict | None:
     return None
 
 
-def opportunity_report(directory: Path, now: int) -> dict | None:
+def opportunity_report(directory: Path, now: int, *, history=False) -> dict | None:
     # Do not extend the pilot or activate an old candidate when the paired trial stops.
-    report = HorizonPaper(directory).report(now)
+    if combined_strategy.enabled():
+        from .combined_scan import read_report
+        report = read_report(directory, now, history=history)
+    else:
+        report = HorizonPaper(directory).report(now)
     original = read_full_report(directory, now_ms=now)
     if (not report or not original or original.get("status") not in ("running", "partial")
+            or (combined_strategy.enabled() and report["last_observed_ms"] != original["last_observed_ms"])
             or not original["started_ms"] <= report["started_ms"] <= now
             or report["ends_ms"] != original["ends_ms"]
             or report["coverage"].get("cutoff_ms") != original["coverage"].get("cutoff_ms")):
@@ -71,11 +95,15 @@ def opportunity_report(directory: Path, now: int) -> dict | None:
 
 def display(directory: Path, now: int) -> dict:
     try:
-        report = opportunity_report(directory, now) if enabled() else read_full_report(directory, now_ms=now)
+        report = opportunity_report(directory, now, history=True) if enabled() else read_full_report(directory, now_ms=now)
         candidate = pick(report, now)
     except (OSError, sqlite3.Error, ArithmeticError, ValueError, KeyError, TypeError):
         report = candidate = None
+    combined = enabled() and combined_strategy.enabled()
     return dict(candidate=candidate, opportunities_enabled=enabled(), coverage=(report or {}).get("coverage", {}),
+                strategies=[dict(id=k, label=v, role=r) for k, v, r in STRATEGIES] if combined else [],
+                last_decisions=(report or {}).get("last_decisions", []) if combined else [],
+                scanner_ends_ms=(report or {}).get("ends_ms"), scanner_status=(report or {}).get("status"),
                 last_observed_ms=(report or {}).get("last_observed_ms"))
 
 
@@ -93,6 +121,10 @@ def confirm(
     book: MarketSnapshot, history: list[Candle], budget: Decimal, now: int,
 ) -> Decimal:
     """Re-evaluate the same frozen model using independent candles and the actual executable ask."""
+    combined = combined_strategy.enabled()
+    if combined and (not enabled() or report.get("mode") != "combined" or row.get("kind") != pair.kind
+                     or type(row.get("kind")) is not int or not pair.rules):
+        return Decimal(0)
     if (row != pick(report, now) or row["market"] != pair.market or not eligible(pair, budget)
             or not _fresh(book, now) or not book.account_can_trade or not 0 < budget <= 8
             or not history or history[-1].close_time != row["signal_ms"]):
@@ -105,7 +137,7 @@ def confirm(
         if not model or model.get("status") != "ready":
             return Decimal(0)
         meta, estimator = _decode(model, cutoff)
-    except (KeyError, TypeError, ValueError, zlib.error):
+    except (KeyError, TypeError, ValueError, sqlite3.Error, zlib.error):
         return Decimal(0)
     cfg = replace(
         trial_config(cutoff), started_ms=report["started_ms"], ends_ms=report["ends_ms"],
@@ -114,15 +146,25 @@ def confirm(
     )
     if enabled():
         minutes = row.get("horizon_minutes")
-        if type(minutes) is not int or minutes not in (15, 30, 60, 120):
+        allowed = (15, 30, 60, 120, 180, 240) if combined else (15, 30, 60, 120)
+        if type(minutes) is not int or minutes not in allowed:
             return Decimal(0)
         try:
             scanned = Decimal(row["order_limit_usdt"])
             if not scanned.is_finite() or not 0 < scanned <= 8:
                 return Decimal(0)
             cfg = replace(cfg, order_limit=min(scanned, budget))
-            models = load_horizons(directory / "full-models.db", pair, cutoff) if minutes > 15 else {}
-            decision = opportunity(meta, estimator, models, history, cfg, book)
+            models = load_horizons(directory / "full-models.db", pair, cutoff) if combined or minutes > 15 else {}
+            if combined:
+                key = pair.market, pair.kind
+                longer = combined_models.load_models(directory / combined_models.FILENAME, [key], cutoff)
+                decision = combined_strategy.evaluate(meta, estimator, {**(models or {}), **longer.get(key, {})},
+                                                      history, cfg, book, market=pair.market, now=now)
+                if (decision["trigger"] != row["trigger"] or decision["dynamic_trend"] != row["dynamic_trend"]
+                        or decision["signal"] != "BUY" or decision["trend_up"] != row["trend_up"]):
+                    return Decimal(0)
+            else:
+                decision = opportunity(meta, estimator, models, history, cfg, book)
             limit = Decimal(decision["order_limit_usdt"])
         except (KeyError, TypeError, ArithmeticError, ValueError, sqlite3.Error, zlib.error):
             return Decimal(0)

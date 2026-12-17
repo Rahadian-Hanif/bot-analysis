@@ -1,0 +1,139 @@
+"""Publish one combined ranking. Only the live worker can turn it into an order."""
+
+import asyncio
+import json
+import sqlite3
+from contextlib import closing
+
+from . import combined_models
+from .combined_strategy import evaluate
+from .paper180_bank import PaperBank, save_model
+from .scalping_paper import _expected_close
+from .scanner_readiness import Readiness
+from .scanner_strategy import _rank
+
+
+_FILE = "combined-signals.db"
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS snapshot (
+    id INTEGER PRIMARY KEY CHECK(id=1), observed_ms INTEGER NOT NULL, payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS signals (
+    signal_ms INTEGER NOT NULL, market TEXT NOT NULL, payload TEXT NOT NULL,
+    PRIMARY KEY(signal_ms, market)
+);
+"""
+_FIELDS = ("market", "signal_ms", "trigger", "reason", "admitted", "dynamic_trend",
+           "horizon_minutes", "estimated_net_usdt")
+
+
+def _encode(value):
+    return json.dumps(value, allow_nan=False, separators=(",", ":"))
+
+
+def publish(directory, config, now, rows, coverage):
+    # A historical decision is never a candidate. Only an unexpired row in
+    # the *latest* atomic snapshot can be selected by the worker.
+    report = dict(mode="combined", started_ms=config.started_ms, ends_ms=config.ends_ms,
+                  last_observed_ms=now, coverage=coverage, markets=rows)
+    with closing(sqlite3.connect(directory / _FILE, timeout=1)) as db, db:
+        db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
+        last = db.execute("SELECT observed_ms FROM snapshot WHERE id=1").fetchone()
+        if last and now <= last[0]:
+            return
+        db.execute("""INSERT INTO snapshot VALUES(1,?,?) ON CONFLICT(id)
+                      DO UPDATE SET observed_ms=excluded.observed_ms,payload=excluded.payload""",
+                   (now, _encode(report)))
+        for row in rows:
+            if (row.get("signal") != "BUY" or row.get("signal_ms") != _expected_close(now, "5m")
+                    or not 0 < now - row["signal_ms"] <= 60_000):
+                continue
+            event = dict(observed_ms=now, **{k: row.get(k) for k in _FIELDS})
+            # Preserve a passing decision even if volume later disappears.
+            db.execute("""INSERT INTO signals VALUES(?,?,?) ON CONFLICT(signal_ms,market)
+                          DO UPDATE SET payload=excluded.payload WHERE ?""",
+                       (row["signal_ms"], row["market"], _encode(event), bool(event["admitted"])))
+
+
+def read_report(directory, now, *, history=False):
+    path = directory / _FILE
+    if not path.is_file():
+        return None
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=.5)) as db:
+        db.execute("BEGIN")
+        row = db.execute("SELECT payload FROM snapshot WHERE id=1").fetchone()
+        if not row:
+            return None
+        data = json.loads(row[0])
+        if history:
+            data["last_decisions"] = [json.loads(r[0]) for r in db.execute(
+                "SELECT payload FROM signals ORDER BY signal_ms DESC,market LIMIT 20"
+            )]
+    if data.get("mode") != "combined":
+        return None
+    stats = data["coverage"]
+    if now >= data["ends_ms"]:
+        status = "finished"
+    elif not 0 <= now - data["last_observed_ms"] <= 25_000:
+        status = "stale"
+    elif stats.get("reason") or not stats.get("ready") or stats["long_ready"] < stats["shortlisted"]:
+        status = "partial"
+    else:
+        status = "running"
+    return dict(data, status=status)
+
+
+class CombinedBank(PaperBank):
+    """Reuse one rate-limited download job for both research and live forecasts."""
+
+    def __init__(self, directory, bank):
+        super().__init__(directory, bank)
+        self.paper_path = self.path
+        self.path = directory / combined_models.FILENAME
+
+    def _read(self, missing):
+        return combined_models.load_models(self.path, missing, self.bank.cutoff)
+
+    async def _train(self, pair):
+        bars = await self.history(pair)
+        models = await asyncio.to_thread(combined_models.save_models, self.path, pair, bars, self.bank.cutoff)
+        await asyncio.to_thread(save_model, self.paper_path, pair, bars, self.bank.cutoff)
+        return models
+
+
+def rank(scanner, extra, long_models, names, pairs, books, candles, now):
+    fresh, rows = scanner.scan(books, candles, now, markets=tuple(n for n in names if n in scanner.models))
+    for row in rows:
+        name = row["market"]
+        row.update(admitted=False, kind=pairs[name].kind)
+        if row["status"] != "ready":
+            continue
+        try:
+            models = {**extra.get(name, {}), **long_models.get(name, {})}
+            result = evaluate(scanner.models[name], scanner.estimators[name], models, candles[name],
+                              scanner.config, fresh[name], market=name, now=now)
+            row.update(result)
+        except (ArithmeticError, ValueError, KeyError, TypeError):
+            row.update(admitted=False, status="invalid", reason="Model atau data strategi tidak valid.")
+    return sorted(rows, key=_rank)
+
+
+class CombinedScan:
+    def __init__(self, directory, bank):
+        self.directory = directory
+        self.bank = bank
+        self.models = CombinedBank(directory, bank)
+        self.readiness = Readiness()
+
+    async def observe(self, feed, now, names, books, candles, extra, coverage):
+        scanner = self.bank.scanner
+        active = [name for name in names if name in scanner.estimators]
+        long_models = await self.models.sync(feed.pairs, active, now)
+        rows = await asyncio.to_thread(rank, scanner, extra, long_models, names, feed.pairs, books, candles, now)
+        readiness = self.readiness.measure(feed, names, rows, scanner.estimators, extra, books, candles, now)
+        stats = dict(coverage, shortlisted=len(names), ready=sum(r["status"] == "ready" for r in rows),
+                     horizon_ready=len(names) - readiness["missing_horizons"], readiness=readiness,
+                     model180_ready=sum(180 in m for m in long_models.values()),
+                     model240_ready=sum(240 in m for m in long_models.values()),
+                     long_ready=sum(len(m) == 2 and len(extra.get(n, {})) == 3 for n, m in long_models.items()))
+        await asyncio.to_thread(publish, self.directory, feed.config, now, rows, stats)

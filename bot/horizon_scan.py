@@ -5,6 +5,8 @@ import logging
 import sqlite3
 import zlib
 
+from .combined_scan import CombinedScan
+from .combined_strategy import enabled as combined_enabled
 from .full_feed import _ERRORS
 from .full_models import _history, load_horizons
 from .horizon_paper import HorizonPaper
@@ -39,6 +41,7 @@ class HorizonScan:
         self.paper = HorizonPaper(directory)
         self.trial = Paper180(directory)
         self.experimental = PaperBank(directory, bank)
+        self.combined = CombinedScan(directory, bank) if combined_enabled() else None
         self.readiness = Readiness()
         self.bank = bank
         self.bank.train_longer = True
@@ -90,7 +93,15 @@ class HorizonScan:
 
     async def observe(self, feed, now, books, candles, baseline, coverage):
         names = feed.dynamic_selected if not coverage.get("reason") else []
-        extra = await self.sync(feed.pairs, [*names, *feed.standby], now)
+        active = names
+        if self.combined and not coverage.get("reason"):
+            active = list(dict.fromkeys([*names, *feed.focus]))
+        extra = await self.sync(feed.pairs, [*active, *feed.standby], now)
+        if self.combined:
+            try:
+                await self.combined.observe(feed, now, active, books, candles, extra, coverage)
+            except (*_ERRORS, sqlite3.Error, KeyError, TypeError) as error:
+                logger.warning("Combined scanner delayed (%s)", type(error).__name__)
         rows = await asyncio.to_thread(ranked, self.bank.scanner, extra, names, books, candles, now)
         readiness = self.readiness.measure(feed, names, rows, self.bank.scanner.estimators, extra,
                                            books, candles, now)
@@ -101,7 +112,7 @@ class HorizonScan:
         deadline = await asyncio.to_thread(self.paper.observe, feed.config, now, books, candles, rows, baseline, stats)
         try:
             eligible = [n for n in names if n in extra and len(extra[n]) == 3]
-            models = await self.experimental.sync(feed.pairs, eligible, now)
+            models = await self.experimental.sync(feed.pairs, eligible, now, train=not self.combined)
             candidate = await asyncio.to_thread(rank_180, rows, models, candles, feed.config, books, now=now)
             other = await asyncio.to_thread(self.trial.observe, feed.config, now, books, candles, candidate, rows,
                                             dict(stats, model180_ready=len(models)))

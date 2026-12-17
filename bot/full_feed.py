@@ -146,6 +146,8 @@ class Feed:
         self.selected: list[str] = []
         self.dynamic = False
         self.dynamic_selected: list[str] = []
+        self.focus: list[str] = []
+        self.combined = False
         self.candles: dict[str, list[Candle]] = {}
         self.reason = None
         self.cache = cache
@@ -212,6 +214,11 @@ class Feed:
         self.selected = shortlist(tickers, self.pairs, self.config, prior)
         if self.dynamic:
             self.dynamic_selected = shortlist(tickers, self.pairs, self.config, prior, dynamic=True)
+            if self.combined:
+                # The original eight markets can compete outside the top 20,
+                # subject to the same spread, momentum and sellability gates.
+                tracked = {n: tickers[n] for n in MARKETS if n in tickers}
+                self.focus = shortlist(tracked, self.pairs, self.config, prior, dynamic=True)
         self.tickers, self.end, self.ticker_ms = tickers, end, now
         self.standby = []
         self.background = [n for n, p in self.pairs.items() if p.rules and p.kind == 1]

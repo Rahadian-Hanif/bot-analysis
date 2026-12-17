@@ -106,7 +106,7 @@ def _volatility(prices: list[Decimal], minutes: int) -> float:
 
 def forecasts(
     models: dict[int, MoveEstimator], history: list[Candle], config: ForwardConfig, book: MarketSnapshot,
-    *, horizons: tuple[int, ...] = HORIZONS,
+    *, horizons: tuple[int, ...] = HORIZONS, breakout: bool = False, dynamic_trend: bool = False,
 ) -> list[dict]:
     """Recompute entry gates and net estimates against this particular executable quote."""
     bars = history[-100:]
@@ -121,6 +121,15 @@ def forecasts(
     features = _features(prices, gap)
     bullish = features[2] > features[3] / 2
     signal = analyze(prices, 9, 21).signal
+    # Only the combined strategy opts in. Its alternative trigger can replace
+    # HOLD, never SELL. A recovering quarter requires the actual 5m crossover.
+    recovering = False
+    if dynamic_trend and signal == "BUY" and len(prices) >= 69:
+        from .hold_model import _trend
+
+        _, recovering = _trend(prices, signal_ms + 1)
+    if breakout and signal == "HOLD":
+        signal = "BUY"
     cost = estimate_entry_cost(
         bid=book.bid, ask=book.ask, fee_rate=config.fee_rate, slippage=config.slippage,
         max_rise_bps=config.max_rise_bps,
@@ -160,7 +169,7 @@ def forecasts(
             reason = "Sisa waktu uji tidak cukup."
         elif not cost.within_limit:
             reason = "Kenaikan untuk impas melewati batas biaya."
-        elif gap <= 0:
+        elif gap <= 0 and not recovering:
             reason = "Tren SMA 15 menit belum naik."
         elif not bullish:
             reason = "Tren satu jam mendatar atau turun."

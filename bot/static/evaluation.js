@@ -2,9 +2,10 @@
   "use strict";
 
   const byId = (id) => document.getElementById(id);
-  const tabs = [byId("show-overview"), byId("show-evaluation"), byId("show-account"), byId("show-live")];
-  const panels = [byId("overview-view"), byId("evaluation-view"), byId("account-view"), byId("live-trading-view")];
-  const hashes = ["", "#evaluasi", "#akun", "#live"];
+  const tabs = Array.from(document.querySelectorAll('.dashboard-tabs [role="tab"]'));
+  const panels = tabs.map(tab => byId(tab.getAttribute("aria-controls")));
+  const hashes = ["#live", "#akun", "#paper", "#evaluasi"];
+  const evaluation = byId("evaluation-view");
   const tabList = tabs[0].closest('[role="tablist"]');
   const compactNavigation = window.matchMedia("(max-width: 900px)");
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -91,7 +92,7 @@
     if (loading) return;
     loading = true;
     refreshButton.disabled = true;
-    panels[1].setAttribute("aria-busy", "true");
+    evaluation.setAttribute("aria-busy", "true");
     setStatus("Memuat evaluasi…", "loading");
     try {
       const response = await fetch("/api/evaluation", {
@@ -111,7 +112,7 @@
     } finally {
       loading = false;
       refreshButton.disabled = false;
-      panels[1].setAttribute("aria-busy", "false");
+      evaluation.setAttribute("aria-busy", "false");
     }
   }
 
@@ -133,7 +134,7 @@
     }
     if (updateHistory && activated) window.scrollTo({ top: 0, behavior: "instant" });
 
-    if (index === 1 && !loaded) loadEvaluation();
+    if (panels[index] === evaluation && !loaded) loadEvaluation();
     if (activated) panels[index].dispatchEvent(new Event("dashboard:tab-activated"));
   }
 
@@ -174,7 +175,7 @@
   }
 
   function showCurrentTab() {
-    const index = hashes.indexOf(window.location.hash);
+    const index = hashes.indexOf(window.location.hash || "#live");
     if (index !== -1) showTab(index);
   }
 

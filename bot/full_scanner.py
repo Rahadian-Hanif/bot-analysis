@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 
 from .candle_cache import CandleCache
+from .combined_strategy import enabled as combined_enabled
 from .full_feed import Feed, Public, _ERRORS
 from .horizon_scan import HorizonScan
 from .full_models import ModelBank, freeze
@@ -98,6 +99,9 @@ async def run() -> None:
         stream = asyncio.create_task(feed.stream.run())
         bank = ModelBank(directory, cutoff, api, Scanner(config, {}))
         feed.dynamic = os.getenv("PAPER_MULTI_OPPORTUNITIES", "off").strip().lower() == "on"
+        feed.combined = combined_enabled()
+        if feed.combined and not feed.dynamic:
+            raise ValueError("Combined signals require PAPER_MULTI_OPPORTUNITIES=on")
         horizons = HorizonScan(directory, bank) if feed.dynamic else None
         while _now_ms() < config.ends_ms:
             tick = time.monotonic()
@@ -117,6 +121,8 @@ async def run() -> None:
             tasks.append(horizons.job[1])
         if horizons and horizons.experimental.job:
             tasks.append(horizons.experimental.job[1])
+        if horizons and horizons.combined and horizons.combined.models.job:
+            tasks.append(horizons.combined.models.job[1])
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

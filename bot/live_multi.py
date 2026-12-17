@@ -17,7 +17,8 @@ from .live_worker import (
     FEE_RESERVE, TERMINAL, LiveWorker, SubmissionInFlight, _size, _valid_quote, now_ms,
 )
 from .multi_ledger import Ledger, Order
-from .multi_signals import HOLD_MS, SIGNAL_MAX_MS, candles, confirm, exit_reason, pick
+from .multi_hold import REVIEW_GRACE_MS, adaptive_enabled, estimated_net, rising
+from .multi_signals import SIGNAL_MAX_MS, candles, confirm, exit_reason, pick
 from .research import research_directory
 from .scalping_paper import _expected_close
 
@@ -40,6 +41,7 @@ def limits(control, settings):
 class MultiWorker(LiveWorker):
     def __init__(self, store: LiveStore, settings: Settings):
         super().__init__(store, settings)
+        self.adaptive = adaptive_enabled()
         self.ledger = Ledger(store.path)
         self.ledger.initialize()
         self.directory = research_directory()
@@ -181,25 +183,49 @@ class MultiWorker(LiveWorker):
     async def _exit(self, client, credentials, state, control, books):
         name = state.market
         lot = state.holdings[name]
-        self.exit_due = state.opened_ms + HOLD_MS
+        plan = self.ledger.hold(state)
+        self.exit_due = plan.deadline(state.opened_ms)
+        deadline_reason = f"Batas pegang {plan.minutes} menit."
         if name not in books:
+            if now_ms() >= self.exit_due and not state.exit_reason:
+                self.ledger.latch_exit(name, deadline_reason)
             self.activity("watching", f"{name} menunggu bid baru untuk pemeriksaan SELL.")
             return
         book = books[name]
         now = now_ms()
         close = _expected_close(now, "5m")
-        reason = exit_reason(state, book, self.settings, now, [])
+        reason = exit_reason(state, book, self.settings, now, [], check_time=False)
+        net = estimated_net(lot, book, self.settings) if plan.pilot_end_ms else None
+        if not reason and plan.minutes > 15 and (net is None or net <= 0):
+            reason = "Perpanjangan berakhir. Laba bersih atau volume jual tidak lagi memadai."
+        can_review = (plan.next_minutes(state.opened_ms) is not None and net is not None and net > 0
+                      and not self.ledger.deferred() and state.equity is not None)
+        if not reason and now >= self.exit_due and (not can_review or now > self.exit_due + REVIEW_GRACE_MS):
+            reason = deadline_reason
         if not reason and close > state.opened_ms:
             if self.history_key != (name, close):
                 self.history_key, self.history = (name, close), []
                 try:
                     self.history = await candles(client, self.rules[name], close)
                 except (httpx.HTTPError, venue.VenueError, ValueError, ArithmeticError):
-                    self.activity("watching", f"{name} menunggu data tren. Stop-loss tetap dipantau.")
-                    return
-            reason = exit_reason(state, book, self.settings, now_ms(), self.history)
+                    if now_ms() < self.exit_due:
+                        self.activity("watching", f"{name} menunggu data tren. Stop-loss tetap dipantau.")
+                        return
+            now = now_ms()
+            reason = exit_reason(state, book, self.settings, now, self.history, check_time=False)
+        if not reason and now >= self.exit_due:
+            # No extension on stale quotes, unverified costs, failed trend data or a missed review.
+            extended = None
+            if can_review and _valid_quote(book) and rising(self.history, now):
+                extended = self.ledger.extend_hold(state, plan, now_ms(), control.revision,
+                                                   book.bid, net, book.quote_expires_ms)
+            if extended:
+                self.exit_due = extended.deadline(state.opened_ms)
+                self.activity("watching", f"{name} · {extended.note}")
+                return
+            reason = deadline_reason
         if not reason:
-            self.activity("watching", f"Memantau {name} untuk SELL, stop-loss, dan batas 15 menit.")
+            self.activity("watching", f"Memantau {name} untuk SELL, stop-loss, dan batas {plan.minutes} menit.")
             return
         self.ledger.latch_exit(name, reason)
         trade = await venue.read_market(client, credentials, pair=name, kind=lot.kind)
@@ -262,6 +288,7 @@ class MultiWorker(LiveWorker):
         order = self.ledger.reserve(
             now, name, pair.kind, "BUY", qty, book.ask, "BUY Full Market Scanner terverifikasi.",
             control.revision, signal_ms=stamp, bid=book.bid,
+            pilot_end_ms=report["ends_ms"] if self.adaptive else None,
         )
         await self._send(client, credentials, order, min(book.quote_expires_ms, stamp + SIGNAL_MAX_MS))
 

@@ -32,7 +32,7 @@
   <script src="/static/signal_quality.js?v=1" defer></script>
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
-  <script src="/static/live.js?v=11" defer></script>
+  <script src="/static/live.js?v=12" defer></script>
   <script src="/static/live_insights.js?v=1" defer></script>
   <script src="/static/live_watch.js?v=1" defer></script>
   <script src="/static/live_reconciliation.js?v=2" defer></script>
@@ -1372,7 +1372,12 @@
         <dl class="order-preview-values" aria-label="Posisi dan risiko live">
           <div><dt>Posisi bot</dt><dd id="trading-position">—</dd><dd id="trading-position-qty" class="subtle" hidden></dd></div>
           <div><dt>Modal dalam posisi</dt><dd id="trading-entry-cost">—</dd></div>
-          <div id="trading-hold-window" hidden><dt>Target keluar (WIB)</dt><dd id="trading-target">—</dd><dd id="trading-opened" class="subtle"></dd></div>
+            <div id="trading-hold-window" hidden>
+              <dt id="trading-hold-label">Target keluar (WIB)</dt>
+              <dd id="trading-target">—</dd>
+              <dd id="trading-opened" class="subtle"></dd>
+              <dd id="trading-hold-max" class="subtle" hidden></dd>
+            </div>
           <div><dt>Laba/rugi terealisasi</dt><dd id="trading-realized" class="pnl-value">—</dd></div>
           <div id="trading-day" hidden><dt>Estimasi hari ini (WIB)</dt><dd id="trading-daily-pnl" class="pnl-value">—</dd></div>
           <div><dt>Batas rugi harian (WIB)</dt><dd id="trading-daily-loss">—</dd></div>
@@ -1383,7 +1388,9 @@
             </div>
           <div><dt>Stop loss</dt><dd id="trading-stop-loss">—</dd></div>
         </dl>
-        <p id="trading-multi-risk" class="subtle live-report-note" hidden>Bot memantau stop-loss dari bid terbaru dan menargetkan SELL dalam 15 menit. Koneksi putus atau volume tipis bisa menunda SELL. Kerugian aktual bisa melewati ambang.</p>
+        <p id="trading-hold-note" class="live-report-note" hidden></p>
+        <p id="trading-hold-policy" class="subtle live-report-note" hidden></p>
+        <p id="trading-multi-risk" class="subtle live-report-note" hidden>Bot memantau stop-loss dari bid terbaru<span id="trading-fixed-hold"> dan menargetkan SELL dalam 15 menit</span>. Koneksi putus atau volume tipis bisa menunda SELL. Kerugian aktual bisa melewati ambang.</p>
         <p id="trading-general-note" class="subtle live-report-note" hidden>Formulir ini mengatur batas umum. Pilot memakai batas yang lebih rendah antara batas umum dan batas pilot.</p>
         <form id="trading-settings" class="trading-settings" aria-label="Batas umum order riil">
           <div class="trading-limit">
@@ -1423,7 +1430,7 @@
           <div><dt>Estimasi neto 15 menit</dt><dd id="trading-expected" class="pnl-value">—</dd></div>
         </dl>
         <p id="trading-reason" class="live-report-note"></p>
-        <p class="subtle live-report-note">BUY otomatis hanya jika sinyal, likuiditas dan risiko lolos pemeriksaan. Estimasi setelah biaya berasal dari kondisi pasar serupa. Hasil aktual bisa berbeda.</p>
+          <p class="subtle live-report-note">BUY otomatis hanya jika sinyal, likuiditas dan risiko lolos pemeriksaan. Estimasi setelah biaya memakai data 15 menit dari kondisi pasar serupa.<span id="trading-hold-estimate" hidden> Estimasi ini tidak mencakup perpanjangan posisi.</span> Hasil aktual bisa berbeda.</p>
       </section>
 
       <section id="trading-portfolio" class="panel history-panel live-report" aria-labelledby="trading-portfolio-title" hidden>

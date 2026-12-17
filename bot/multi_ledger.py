@@ -20,6 +20,7 @@ from .live_store import (
     _apply_fill, _daily_buy_orders, _read_state, _with_fill,
 )
 from .live_worker import FEE_RESERVE, JAKARTA, TERMINAL, _size
+from .multi_hold import HOLD_SCHEMA, MINUTE, REVIEW_GRACE_MS, Hold, adaptive_enabled, read_hold
 
 
 _ZERO = Decimal(0)
@@ -198,6 +199,7 @@ class Ledger:
             _read_state(db)
             for statement in _SCHEMA:
                 db.execute(statement)
+            db.execute(HOLD_SCHEMA)
             db.execute("INSERT OR IGNORE INTO multi_state(id) VALUES(1)")
 
     def snapshot(self, now: int | None = None) -> State:
@@ -209,6 +211,33 @@ class Ledger:
         with closing(self.store._connect(read_only=True)) as db:
             row = _deferred(db)
             return _order(row) if row else None
+
+    def hold(self, state: State) -> Hold:
+        with closing(self.store._connect(read_only=True)) as db:
+            return read_hold(db, state)
+
+    def extend_hold(self, state: State, plan: Hold, now: int, revision: int,
+                    bid: Decimal, net: Decimal, expires_ms: int) -> Hold | None:
+        """Commit one eligible review, never catch up on a missed deadline."""
+        with self.store._write() as db:
+            current = _read(db, now)
+            controls = _read_state(db, multi=True)
+            if (not current.market or current != state or not controls.enabled or controls.revision != revision
+                    or current.pending or current.exit_reason or current.halted or _deferred(db)
+                    or current.equity is None or current.day != _day(now)
+                    or not _positive(net) or not _positive(bid) or not current.marked_ms
+                    or not 0 <= now - current.marked_ms <= _MARK_MS or now >= expires_ms
+                    or read_hold(db, current) != plan):
+                return None
+            minutes = plan.next_minutes(current.opened_ms)
+            if not minutes or not 0 <= now - plan.deadline(current.opened_ms) <= REVIEW_GRACE_MS:
+                return None
+            note = (f"Evaluasi menit {plan.minutes}. Tren naik, estimasi hasil bersih {net:+.5f} USDT. "
+                    f"Lanjut hingga menit {minutes} selama syarat SELL belum terpenuhi.")
+            db.execute("""INSERT INTO multi_hold_events(signal_ms,minutes,pilot_end_ms,decided_ms,bid,net,note)
+                          VALUES(?,?,?,?,?,?,?)""",
+                       (current.last_signal_ms, minutes, plan.pilot_end_ms, now, str(bid), str(net), note))
+            return Hold(minutes, plan.pilot_end_ms, note)
 
     def mark(self, now: int, bids: dict[str, Decimal], loss_limit: Decimal) -> State:
         return self._mark(now, bids, loss_limit, partial=False)
@@ -255,6 +284,7 @@ class Ledger:
     def reserve(
         self, now: int, market: str, kind: int, side: str, quantity: Decimal, price: Decimal,
         reason: str, revision: int, *, signal_ms: int | None = None, bid: Decimal | None = None,
+        pilot_end_ms: int | None = None,
     ) -> Order:
         if (not isinstance(market, str) or not market.endswith("/USDT") or not market[:-5].isalnum()
                 or market != market.upper() or market == "USDT/USDT" or len(market) > 51
@@ -288,6 +318,12 @@ class Ledger:
             db.execute("""INSERT INTO multi_orders(client_id,market,kind,side,quantity,price,created_ms,
                        revision,signal_ms,reason) VALUES(?,?,?,?,?,?,?,?,?,?)""",
                        (client_id, market, kind, side, str(quantity), str(price), now, revision, signal_ms, reason))
+            if side == "BUY" and adaptive_enabled():
+                if type(pilot_end_ms) is not int or now + 15 * MINUTE > pilot_end_ms:
+                    raise ValueError("Sisa periode pilot tidak cukup untuk posisi baru.")
+                db.execute("""INSERT INTO multi_hold_events(signal_ms,minutes,pilot_end_ms,decided_ms,note)
+                              VALUES(?,15,?,?,?)""",
+                           (signal_ms, pilot_end_ms, now, "Evaluasi awal pada menit ke-15."))
             return _order(_find(db, client_id))
 
     def authorize(self, client_id: str, now: int) -> str:
@@ -478,6 +514,7 @@ class Ledger:
             db.execute("BEGIN")
             state = _read(db, now)
             fee_pending = _deferred(db) is not None
+            hold_status = read_hold(db, state).public(state.opened_ms)
             rows = db.execute("""SELECT market,side,price,quantity,executed_quote,executed_qty,
                                commission_base,commission_quote,order_id,created_ms,reason,status,realized_usdt,
                                EXISTS(SELECT 1 FROM multi_deferred d WHERE d.active=1 AND
@@ -490,6 +527,7 @@ class Ledger:
             pnl = str(state.equity - state.daily_ref)
         return {
             "mode": "multi", "market": state.market, "fee_pending": fee_pending,
+            **hold_status,
             "quantity": str(state.holdings[state.market].quantity) if state.market else "0",
             "opened_ms": state.opened_ms, "realized_usdt": str(state.realized), "daily_buys": state.daily_buys,
             "daily_pnl_usdt": pnl, "halted": today and state.halted, "pending": state.pending is not None,

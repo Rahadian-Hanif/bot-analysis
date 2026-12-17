@@ -117,7 +117,8 @@ def confirm(
     return size
 
 
-def exit_reason(state, book: MarketSnapshot, settings: Settings, now: int, history: list[Candle]) -> str | None:
+def exit_reason(state, book: MarketSnapshot, settings: Settings, now: int, history: list[Candle],
+                *, check_time: bool = True) -> str | None:
     if state.exit_reason:
         return state.exit_reason
     lot = state.holdings[state.market]
@@ -125,7 +126,7 @@ def exit_reason(state, book: MarketSnapshot, settings: Settings, now: int, histo
         return "Ambang rugi harian tercapai."
     if lot.quantity * book.bid * (1 - FEE_RESERVE) <= lot.cost * (1 - min(settings.stop_loss, Decimal("0.03"))):
         return "Stop-loss posisi."
-    if now >= state.opened_ms + HOLD_MS:
+    if check_time and now >= state.opened_ms + HOLD_MS:
         return "Batas pegang 15 menit."
     if state.peak_bid and book.bid <= state.peak_bid * (1 - TRAILING):
         return "Bid turun 0,15% dari puncak yang menguntungkan."

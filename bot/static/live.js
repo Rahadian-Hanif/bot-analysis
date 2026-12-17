@@ -247,6 +247,31 @@
       : row?.reason || coverage?.reason || "Belum ada kandidat BUY yang lolos.");
   }
 
+  function renderHold(multi) {
+    const adaptive = multi.adaptive_hold === true;
+    const opened = multi.opened_ms;
+    const minutes = adaptive ? multi.hold_minutes ?? 15 : 15;
+    const maximum = multi.max_hold_minutes ?? 120;
+    const review = adaptive && minutes < maximum;
+    field("fixed-hold").hidden = adaptive;
+    field("hold-estimate").hidden = !adaptive;
+    field("hold-policy").hidden = !adaptive;
+    if (adaptive) {
+      text("hold-policy", `Adaptive Hold · Bot mengevaluasi posisi pada menit ke-15, 30, dan 60 sejak BUY. Posisi hanya diperpanjang jika estimasi laba setelah biaya positif dan candle baru mengonfirmasi tren naik. Batas akhir ${maximum} menit. Aturan SELL lebih awal tetap berlaku.`);
+    }
+    field("hold-note").hidden = !adaptive || !opened || !multi.hold_note;
+    text("hold-note", adaptive && opened ? multi.hold_note || "" : "");
+    field("hold-window").hidden = !opened;
+    if (!opened) return;
+    const deadline = adaptive ? multi.hold_deadline_ms : opened + 15 * 60_000;
+    const label = review ? `Evaluasi menit ke-${minutes}` : `Batas SELL · ${maximum} menit`;
+    text("hold-label", adaptive ? `${label} (WIB)` : "Target keluar (WIB)");
+    text("target", date(deadline));
+    text("opened", "Masuk " + date(opened));
+    field("hold-max").hidden = !review;
+    if (review) text("hold-max", `Batas SELL ${maximum} menit · ${date(opened + maximum * 60_000)} WIB`);
+  }
+
   function renderPortfolio(multi) {
     const lots = multi.holdings ?? [];
     const activeLot = lots.find(lot => lot.market === multi.market);
@@ -254,11 +279,7 @@
     text("position-qty", multi.market ? amount(multi.quantity, multi.market.split("/")[0]) : "");
     field("position-qty").hidden = !multi.market;
     text("entry-cost", amount(activeLot?.cost_usdt, "USDT", 8));
-    field("hold-window").hidden = !multi.opened_ms;
-    if (multi.opened_ms) {
-      text("target", date(multi.opened_ms + 15 * 60_000));
-      text("opened", "Masuk " + date(multi.opened_ms));
-    }
+    renderHold(multi);
     text("exit", multi.exit_reason ? "Alasan SELL · " + multi.exit_reason : "");
     field("exit").hidden = !multi.exit_reason;
     pnl("daily-pnl", multi.daily_pnl_usdt);
@@ -314,7 +335,7 @@
       renderScanner(multi);
       renderPortfolio(multi);
     } else {
-      for (const name of ["position-qty", "hold-window", "exit"]) field(name).hidden = true;
+      for (const name of ["position-qty", "hold-window", "hold-policy", "hold-note", "exit"]) field(name).hidden = true;
       text("position", amount(data.position_btc, "BTC"));
       text("entry-cost", amount(data.entry_cost_usdt, "USDT"));
       text("realized", amount(data.realized_pnl_usdt, "USDT"));

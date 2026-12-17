@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 import sqlite3
 import time
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 import httpx
 
 from .full_feed import Feed, Public, _ERRORS
+from .horizon_scan import HorizonScan
 from .full_models import ModelBank, freeze
 from .full_scanner_store import FullScannerStore
 from .quote_paper import _now_ms
@@ -56,17 +58,24 @@ def _compare(scanner, books, candles, now, selected, required, tickers, coverage
     return full, eight
 
 
-async def _observe(feed: Feed, bank: ModelBank, store: FullScannerStore) -> int | None:
+async def _observe(feed: Feed, bank: ModelBank, store: FullScannerStore, horizons=None) -> int | None:
     required = await asyncio.to_thread(store.required)
-    books, candles, coverage = await feed.snapshot(required)
+    extra = await asyncio.to_thread(horizons.paper.required) if horizons else set()
+    books, candles, coverage = await feed.snapshot(required | extra)
     now = _now_ms()
-    names = tuple(dict.fromkeys((*MARKETS, *feed.selected, *sorted(required))))
+    added = feed.dynamic_selected if horizons else []
+    names = tuple(dict.fromkeys((*MARKETS, *feed.selected, *sorted(required), *added)))
     bank.sync(feed.pairs, names, now)
     full, eight = await asyncio.to_thread(
         _compare, bank.scanner, books, candles, now, feed.selected if not coverage["reason"] else [],
         required, feed.tickers, coverage, bank.cutoff,
     )
-    return await asyncio.to_thread(store.observe, feed.config, now, books, full, eight, coverage)
+    deadline = await asyncio.to_thread(store.observe, feed.config, now, books, full, eight, coverage)
+    if horizons:
+        other = await horizons.observe(feed, now, books, candles, full, coverage)
+        if other and (not deadline or other < deadline):
+            deadline = other
+    return deadline
 
 
 async def run() -> None:
@@ -80,11 +89,13 @@ async def run() -> None:
         feed = Feed(api, config)
         stream = asyncio.create_task(feed.stream.run())
         bank = ModelBank(directory, cutoff, api, Scanner(config, {}))
+        feed.dynamic = os.getenv("PAPER_MULTI_OPPORTUNITIES", "off").strip().lower() == "on"
+        horizons = HorizonScan(directory, bank) if feed.dynamic else None
         while _now_ms() < config.ends_ms:
             tick = time.monotonic()
             deadline = None
             try:
-                deadline = await _observe(feed, bank, store)
+                deadline = await _observe(feed, bank, store, horizons)
             except (*_ERRORS, sqlite3.Error) as error:
                 logger.warning("Full scanner observation delayed (%s)", type(error).__name__)
             now = _now_ms()
@@ -94,6 +105,8 @@ async def run() -> None:
             # REST backoff must never stop the paper exit loop on streaming quotes.
             await asyncio.sleep(max(1, delay))
         tasks = [stream, *feed.pending.values(), *(task for _, task in bank.pending.values())]
+        if horizons and horizons.job:
+            tasks.append(horizons.job[1])
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

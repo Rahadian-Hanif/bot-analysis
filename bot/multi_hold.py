@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from .adaptive_model import _trend_gap
+from .horizon_rules import enabled as opportunities_enabled, recovery_ok
 from .live_worker import FEE_RESERVE, _size
 from .scalping_paper import _expected_close
 from .strategy import analyze
@@ -22,6 +23,11 @@ CREATE TABLE IF NOT EXISTS multi_hold_events (
     PRIMARY KEY(signal_ms,minutes)
 )
 """
+RECOVERY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS multi_recovery_entries (
+    signal_ms INTEGER PRIMARY KEY REFERENCES multi_orders(signal_ms)
+)
+"""
 
 
 def adaptive_enabled() -> bool:
@@ -36,6 +42,12 @@ class Hold:
     minutes: int = 15
     pilot_end_ms: int | None = None
     note: str | None = None
+    recovery_enabled: bool = False
+    recovery_active: bool = False
+
+    def can_recover(self, net: Decimal | None, basis: Decimal) -> bool:
+        """Allow a new recovery only at the original 15-minute review."""
+        return self.recovery_enabled and self.minutes == 15 and recovery_ok(net, basis)
 
     def deadline(self, opened_ms: int) -> int:
         end = opened_ms + self.minutes * MINUTE
@@ -53,35 +65,56 @@ class Hold:
         enabled = self.pilot_end_ms is not None if opened_ms else adaptive_enabled()
         maximum = self.maximum(opened_ms) if opened_ms else (120 if enabled else 15)
         return dict(adaptive_hold=enabled, hold_minutes=self.minutes, max_hold_minutes=maximum,
-                    hold_deadline_ms=self.deadline(opened_ms) if opened_ms else None, hold_note=self.note)
+                    hold_deadline_ms=self.deadline(opened_ms) if opened_ms else None, hold_note=self.note,
+                    recovery_enabled=self.recovery_enabled if opened_ms else enabled and opportunities_enabled(),
+                    recovery_active=self.recovery_active)
 
 
 def read_hold(db, state) -> Hold:
     if state.market and adaptive_enabled():
-        row = db.execute("""SELECT minutes,pilot_end_ms,note FROM multi_hold_events
+        row = db.execute("""SELECT minutes,pilot_end_ms,note,net FROM multi_hold_events
                             WHERE signal_ms=? ORDER BY minutes DESC LIMIT 1""", (state.last_signal_ms,)).fetchone()
         if row:
-            return Hold(*row)
+            # Never grant recovery retroactively, even when the API is upgraded before the worker.
+            eligible = bool(opportunities_enabled() and db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='multi_recovery_entries'"
+            ).fetchone() and db.execute(
+                "SELECT 1 FROM multi_recovery_entries WHERE signal_ms=?", (state.last_signal_ms,)
+            ).fetchone())
+            minutes, end, note, net = row
+            active = (eligible and minutes == 30 and net is not None and Decimal(net) <= 0
+                      and not state.exit_reason)
+            return Hold(minutes, end, note, eligible, active)
     # Legacy positions never acquire an extension on upgrade.
     return Hold()
 
 
-def estimated_net(lot, book, settings) -> Decimal | None:
+def estimated_exit(lot, book, settings) -> tuple[Decimal | None, Decimal]:
     """BUY fees already reduce the lot or increase cost. Charge only projected SELL costs."""
     qty = _size(lot.quantity / (1 + FEE_RESERVE), book.bid, book)
     if not qty or not book.bid_quantity or book.bid_quantity < qty:
-        return None
-    return qty * (book.bid * (1 - settings.live_fee_rate) * (1 - settings.slippage)
-                  - lot.cost / lot.quantity)
+        return None, Decimal(0)
+    unit_cost = lot.cost / lot.quantity
+    net = qty * (book.bid * (1 - settings.live_fee_rate) * (1 - settings.slippage) - unit_cost)
+    return net, qty * unit_cost
+
+
+def estimated_net(lot, book, settings) -> Decimal | None:
+    return estimated_exit(lot, book, settings)[0]
+
+
+def current_history(history, now: int) -> bool:
+    close = _expected_close(now, "5m")
+    return len(history) >= 65 and all(
+        bar.close_time == close - i * 300_000 and bar.close > 0
+        for i, bar in enumerate(reversed(history))
+    )
 
 
 def rising(history, now: int) -> bool:
-    close = _expected_close(now, "5m")
-    if len(history) < 65 or history[-1].close_time != close:
+    if not current_history(history, now):
         return False
-    if any(bar.close_time != close - i * 300_000 or bar.close <= 0
-           for i, bar in enumerate(reversed(history))):
-        return False
+    close = history[-1].close_time
     prices = [bar.close for bar in history]
     signal = analyze(prices, 9, 21)
     return (signal.fast_ma_value > signal.slow_ma_value

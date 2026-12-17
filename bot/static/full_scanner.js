@@ -149,6 +149,45 @@
     }));
   }
 
+  function horizons(data) {
+    field("horizons").hidden = !data;
+    if (!data) return;
+    const { candidate, baseline } = data.arms;
+    const stats = data.coverage;
+    text("horizon-time", date(data.started_ms) + " – " + date(data.ends_ms) + " WIB");
+    text("horizon-status", `${states[data.status] ?? "Menunggu data"} · Model empat durasi siap untuk ${fmt(stats.horizon_ready)} dari ${fmt(stats.shortlisted)} kandidat · Diperbarui ${date(data.last_observed_ms)} WIB`);
+    field("horizon-comparison").replaceChildren(...[candidate, baseline].map((arm, index) => {
+      const row = rowWithTitle(index ? "Acuan 15 menit" : "Multi-Horizon");
+      cell(row, fmt(arm.buys), "number");
+      cell(row, fmt(arm.sells), "number");
+      pnl(cell(row, "", "number"), arm.buys ? arm.net_usdt : null);
+      pnl(cell(row, "", "number"), arm.sells ? arm.realized_usdt : null);
+      cell(row, fmt(arm.drawdown_pct, amount, "%"), "number");
+      cell(row, arm.open_market ? arm.open_market + (arm.recovery ? " · Recovery" : " · " + arm.hold_minutes + " m") : "Kosong");
+      return row;
+    }));
+    const diff = candidate.buys || baseline.buys ? fmt(data.delta_net_usdt, signed, " USDT") : "Belum ada BUY";
+    text("horizon-counts", `Selisih neto dengan acuan · ${diff} · ${candidate.resized_buys} BUY diperkecil · ${candidate.recoveries} Adaptive Recovery`);
+    const signals = data.decisions.filter(d => d.arm === "candidate" && ["SKIP", "BUY"].includes(d.action));
+    const history = signals.map(d => {
+      const row = rowWithTitle(date(d.observed_ms));
+      cell(row, d.market);
+      for (const minutes of [15, 30, 60, 120]) {
+        const value = d.forecasts?.find(f => f.minutes === minutes)?.estimated_net_usdt;
+        pnl(cell(row, "", "number"), value);
+      }
+      cell(row, fmt(d.order_limit_usdt, amount, " USDT"));
+      cell(row, (d.action === "BUY" ? "BUY · " : "Dilewati · ") + d.reason, "reason-cell");
+      return row;
+    });
+    if (!history.length) {
+      const row = document.createElement("tr");
+      cell(row, "Menunggu sinyal BUY baru.").colSpan = 8;
+      history.push(row);
+    }
+    field("horizon-history").replaceChildren(...history);
+  }
+
   function render(report) {
     field("report").hidden = !report;
     status.dataset.state = ["running", "finished"].includes(report?.status) ? "ready" : "waiting";
@@ -159,6 +198,7 @@
     }
     text("period", `Semua USDT vs 8 koin · ${date(report.started_ms)} – ${date(report.ends_ms)} WIB`);
     if (report.last_observed_ms) status.textContent += " · Terakhir " + date(report.last_observed_ms) + " WIB";
+    horizons(report.horizons);
     compare(report);
     coverage(report.coverage ?? {}, report.status === "stale");
     ranked(["partial", "running"].includes(report.status) ? report.markets ?? [] : []);

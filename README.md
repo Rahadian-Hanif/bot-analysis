@@ -108,6 +108,16 @@ Worker memantau bid untuk SELL limit IOC saat tren melemah, bid turun dari punca
 
 `LIVE_MULTI_HOLD=fixed` menetapkan batas 15 menit. Pilih `adaptive` pada worker live dan API untuk mengevaluasi posisi baru pada menit ke-15, 30 dan 60 sejak BUY, dengan target keluar paling lambat menit ke-120. Setiap perpanjangan memerlukan biaya BUY terkonfirmasi, bid baru dengan volume cukup, estimasi laba setelah biaya dan slippage jual yang positif, SMA 9 di atas SMA 21 pada 5 dan 15 menit serta harga penutupan lebih tinggi dari satu jam sebelumnya. Jika syarat tidak terpenuhi saat evaluasi, bot mencoba SELL. Setelah perpanjangan, hilangnya estimasi laba atau volume yang cukup juga memicu upaya SELL. Semua sinyal keluar protektif tetap aktif. Tahap tersimpan per BUY dan tidak diperpanjang melewati akhir periode scanner. Model dan penyaring BUY tetap memakai estimasi 15 menit.
 
+### AI Multi-Horizon dan Adaptive Recovery
+
+Dengan `PAPER_MULTI_OPPORTUNITIES=on`, layanan `full-scanner` memulai perbandingan terpisah dalam `horizon-paper.db`. Acuan meniru pilot Adaptive Hold dengan BUY 15 menit. Kandidat memakai tiga perubahan di bawah. Kedua simulasi memakai ask dan bid aktual, biaya per sisi, satu posisi, batas BUY 8 USDT dan ambang rugi 1 USDT per hari WIB. Periode dimulai saat pengamatan pertama dan berakhir bersama Full Market Scanner. Hasil lama tetap tersedia.
+
+Untuk posisi baru, `LIVE_MULTI_OPPORTUNITIES=on` pada worker dan API menggunakan pemeringkatan baru dengan `LIVE_MULTI_HOLD=adaptive` dan `LIVE_MULTI_PILOT=on`. Worker tetap memeriksa ulang candle, model, saldo, biaya, volume, batas pengguna, dan minimum pasar. Jika laporan baru tidak tersedia atau kedaluwarsa, BUY menunggu. Status portofolio paper tidak menentukan saldo atau posisi live.
+
+- Sinyal 5 menit dengan tren 15 menit dan kondisi satu jam yang mendukung dapat lolos berdasarkan perkiraan 15, 30, 60, atau 120 menit. Estimasi 15 menit mendapat prioritas. Untuk durasi tambahan, setiap model memakai hingga 1.000 candle sebelum batas pelatihan yang sama, dengan interval hasil yang tidak tumpang tindih. Minimal 3 dari 25 pembanding harus untung. Rata-rata setelah mengeluarkan contoh terbaik harus positif setelah spread, biaya dan slippage. Durasi perkiraan mengasumsikan hold tetap, sehingga hasil SELL aktual bisa berbeda.
+- Ukuran BUY dapat turun mengikuti volume tersedia pada kedua sisi. Lot harus tetap dapat dijual pada estimasi harga stop-loss, termasuk cadangan biaya dan pemeriksaan sisa pembulatan. Tidak ada penambahan posisi untuk mengejar kerugian.
+- Pada evaluasi menit ke-15, Adaptive Recovery boleh memperpanjang posisi sekali sampai menit ke-30 jika tren naik terkonfirmasi dan estimasi rugi paling banyak 0,5% dari biaya porsi yang bisa dijual. Setelah itu perpanjangan kembali memerlukan estimasi laba positif. Hilangnya data selama pemulihan atau perkiraan rugi melebihi ambang memicu upaya SELL. Ambang ini tidak menjamin harga eksekusi. Aturan keluar protektif, termasuk stop-loss 3%, tetap berlaku.
+
 Gunakan **Jeda BUY** di **Trading Live** untuk mempertahankan pemantauan SELL. **Jeda semua** juga menghentikan pengiriman SELL. Tunggu seluruh posisi, biaya dan order selesai sebelum mengganti mode.
 
 ## Trading live BTC/USDT

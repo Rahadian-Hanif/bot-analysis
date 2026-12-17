@@ -13,11 +13,13 @@ from .adaptive_model import assess, _features, _trend_gap
 from .adaptive_paper import trial_config
 from .config import Settings
 from .full_feed import _history, endpoint
-from .full_models import _decode, _read
+from .full_models import _decode, _read, load_horizons
 from .full_scanner import read_full_report
 from .full_universe import Pair, eligible
+from .horizon_paper import HorizonPaper
+from .horizon_rules import enabled, opportunity, safe_size
 from .live_exchange import MarketSnapshot, VenueError, _backoff
-from .live_worker import FEE_RESERVE, _size
+from .live_worker import FEE_RESERVE
 from .market import Candle
 from .scalping_paper import _expected_close
 from .scanner_strategy import _depth_block, _fresh
@@ -42,6 +44,9 @@ def pick(report: dict | None, now: int) -> dict | None:
             or not 0 < now - signal <= SIGNAL_MAX_MS or signal < report["started_ms"]):
         return None
     for row in report["markets"]:
+        minutes = row.get("horizon_minutes", 15)
+        if type(minutes) is not int or minutes not in (15, 30, 60, 120) or now + minutes * 60_000 > report["ends_ms"]:
+            continue
         if (row.get("status") == "ready" and row.get("signal") == "BUY" and row.get("admitted") is True
                 and not row.get("tracking_only") and row.get("signal_ms") == signal and row.get("trend_up") is True
                 and row.get("regime") == "bullish" and row.get("volatility_ok") is True and row.get("neighbors") == 25
@@ -52,13 +57,25 @@ def pick(report: dict | None, now: int) -> dict | None:
     return None
 
 
+def opportunity_report(directory: Path, now: int) -> dict | None:
+    # Do not extend the pilot or activate an old candidate when the paired trial stops.
+    report = HorizonPaper(directory).report(now)
+    original = read_full_report(directory, now_ms=now)
+    if (not report or not original or original.get("status") not in ("running", "partial")
+            or not original["started_ms"] <= report["started_ms"] <= now
+            or report["ends_ms"] != original["ends_ms"]
+            or report["coverage"].get("cutoff_ms") != original["coverage"].get("cutoff_ms")):
+        return None
+    return report
+
+
 def display(directory: Path, now: int) -> dict:
     try:
-        report = read_full_report(directory, now_ms=now)
+        report = opportunity_report(directory, now) if enabled() else read_full_report(directory, now_ms=now)
         candidate = pick(report, now)
     except (OSError, sqlite3.Error, ArithmeticError, ValueError, KeyError, TypeError):
         report = candidate = None
-    return dict(candidate=candidate, coverage=(report or {}).get("coverage", {}),
+    return dict(candidate=candidate, opportunities_enabled=enabled(), coverage=(report or {}).get("coverage", {}),
                 last_observed_ms=(report or {}).get("last_observed_ms"))
 
 
@@ -78,7 +95,7 @@ def confirm(
     """Re-evaluate the same frozen model using independent candles and the actual executable ask."""
     if (row != pick(report, now) or row["market"] != pair.market or not eligible(pair, budget)
             or not _fresh(book, now) or not book.account_can_trade or not 0 < budget <= 8
-            or book.free_quote < budget or not history or history[-1].close_time != row["signal_ms"]):
+            or not history or history[-1].close_time != row["signal_ms"]):
         return Decimal(0)
     cutoff = report["coverage"].get("cutoff_ms")
     if type(cutoff) is not int or not 0 < cutoff <= report["started_ms"]:
@@ -95,26 +112,30 @@ def confirm(
         order_limit=budget, fee_rate=settings.live_fee_rate, slippage=settings.slippage,
         max_rise_bps=settings.live_max_entry_rise_bps,
     )
-    if _depth_block(book, cfg):
+    if enabled():
+        minutes = row.get("horizon_minutes")
+        if type(minutes) is not int or minutes not in (15, 30, 60, 120):
+            return Decimal(0)
+        try:
+            scanned = Decimal(row["order_limit_usdt"])
+            if not scanned.is_finite() or not 0 < scanned <= 8:
+                return Decimal(0)
+            cfg = replace(cfg, order_limit=min(scanned, budget))
+            models = load_horizons(directory / "full-models.db", pair, cutoff) if minutes > 15 else {}
+            decision = opportunity(meta, estimator, models, history, cfg, book)
+            limit = Decimal(decision["order_limit_usdt"])
+        except (KeyError, TypeError, ArithmeticError, ValueError, sqlite3.Error, zlib.error):
+            return Decimal(0)
+        if (not decision["admitted"] or decision["horizon_minutes"] != minutes or book.free_quote < limit
+                or decision["signal_ms"] != row["signal_ms"] or limit > budget):
+            return Decimal(0)
+        return safe_size(book, limit, settings.stop_loss)
+    if book.free_quote < budget or _depth_block(book, cfg):
         return Decimal(0)
     decision = assess(meta, history, cfg, book, scanner_estimator=estimator)
     if not decision["admitted"] or decision["signal_ms"] != row["signal_ms"]:
         return Decimal(0)
-    size = _size(budget / (book.ask * (1 + FEE_RESERVE)), book.ask, book)
-    # Must be possible to sell the purchased lot without drawing on any other coins.
-    net_qty = size * (1 - FEE_RESERVE)
-    at_stop = book.bid * (1 - min(settings.stop_loss, Decimal("0.03")))
-    if not size or not book.bid_quantity or book.bid_quantity < size or not book.ask_quantity or book.ask_quantity < size:
-        return Decimal(0)
-    # At a stop, the next available bid must lie on an actual exchange tick.
-    if book.price_tick <= 0 or at_stop < book.price_min:
-        return Decimal(0)
-    at_stop -= (at_stop - book.price_min) % book.price_tick
-    if not _size(net_qty / (1 + FEE_RESERVE), at_stop, book):
-        return Decimal(0)
-    if net_qty * book.bid * (1 - FEE_RESERVE) <= size * book.ask * (1 - min(settings.stop_loss, Decimal("0.03"))):
-        return Decimal(0)
-    return size
+    return safe_size(book, budget, settings.stop_loss)
 
 
 def exit_reason(state, book: MarketSnapshot, settings: Settings, now: int, history: list[Candle],

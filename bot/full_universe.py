@@ -136,13 +136,20 @@ def _momentum(change_pct: Decimal, peak: Decimal) -> Decimal:
     return max(Decimal(-1), 1 - abs(change_pct / peak - 1))
 
 
-def _priority(tick: Ticker, previous: Ticker | None, rules: MarketSnapshot, config: ForwardConfig) -> Decimal | None:
+def _priority(tick: Ticker, previous: Ticker | None, rules: MarketSnapshot, config: ForwardConfig,
+              *, dynamic: bool = False) -> Decimal | None:
     cost = estimate_entry_cost(
         bid=tick.bid, ask=tick.ask, fee_rate=config.fee_rate,
         slippage=config.slippage, max_rise_bps=config.max_rise_bps,
     )
     book = replace(rules, bid=tick.bid, ask=tick.ask, bid_quantity=tick.bid_qty, ask_quantity=tick.ask_qty)
-    if not cost.within_limit or _depth_block(book, config):
+    if not cost.within_limit:
+        return None
+    if dynamic:
+        from .horizon_rules import sized_limit
+        if not sized_limit(book, config.order_limit, config.stop_loss):
+            return None
+    elif _depth_block(book, config):
         return None
     recent = Decimal(0)
     if previous and previous.market == tick.market and _valid(previous):
@@ -161,6 +168,7 @@ def _priority(tick: Ticker, previous: Ticker | None, rules: MarketSnapshot, conf
 
 def shortlist(
     tickers: dict[str, Ticker], pairs: dict[str, Pair], config: ForwardConfig, previous: dict[str, Ticker],
+    *, dynamic: bool = False,
 ) -> list[str]:
     """Rank up to 20 affordable two-sided books for candle analysis, never direct BUYs."""
     ranked = []
@@ -169,7 +177,7 @@ def shortlist(
         if not pair or not eligible(pair, config.order_limit) or name != tick.market or not _valid(tick):
             continue
         try:
-            score = _priority(tick, previous.get(name), pair.rules, config)
+            score = _priority(tick, previous.get(name), pair.rules, config, dynamic=dynamic)
         except (ValueError, ArithmeticError):
             continue
         if score is not None:

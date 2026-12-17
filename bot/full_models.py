@@ -11,6 +11,7 @@ from pathlib import Path
 from .adaptive_model import load_estimator, train
 from .full_feed import Public, _ERRORS, _HOUR, endpoint
 from .full_universe import Pair
+from .horizon_model import decode_horizons, train_horizons
 from .scanner_feed import MARKETS
 from .scanner_strategy import Scanner
 from .training_market import _parse_bar
@@ -26,6 +27,10 @@ CREATE TABLE IF NOT EXISTS models (
 );
 CREATE TABLE IF NOT EXISTS candidate_models (
   market TEXT NOT NULL, kind INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(market,kind)
+);
+CREATE TABLE IF NOT EXISTS horizon_models (
+  market TEXT NOT NULL, kind INTEGER NOT NULL, cutoff_ms INTEGER NOT NULL, data BLOB NOT NULL,
+  PRIMARY KEY(market,kind,cutoff_ms)
 );
 """
 
@@ -94,6 +99,23 @@ def _fit(path, pair, bars, cutoff):
     return model
 
 
+def load_horizons(path, pair, cutoff):
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        row = db.execute("SELECT data FROM horizon_models WHERE market=? AND kind=? AND cutoff_ms=?",
+                         (pair.market, pair.kind, cutoff)).fetchone()
+    return decode_horizons(json.loads(zlib.decompress(row[0])), cutoff) if row else None
+
+
+def fit_horizons(path, pair, bars, cutoff):
+    model = train_horizons(bars, cutoff)
+    decode_horizons(model, cutoff)
+    encoded = zlib.compress(json.dumps(model, allow_nan=False, separators=(",", ":")).encode(), 3)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("INSERT OR IGNORE INTO horizon_models VALUES(?,?,?,?)",
+                   (pair.market, pair.kind, cutoff, encoded))
+    return load_horizons(path, pair, cutoff)
+
+
 def _decode(model, cutoff):
     if model["cutoff_ms"] != cutoff:
         raise ValueError("Invalid model date")
@@ -113,6 +135,7 @@ class ModelBank:
         self.retry = {}
         self.lanes = asyncio.Lock()
         self.next_download = 0
+        self.train_longer = False
 
     async def _load(self, pair: Pair):
         model = await asyncio.to_thread(_read, self.path, pair)
@@ -123,6 +146,9 @@ class ModelBank:
                 self.next_download = loop.time() + 9
                 bars = await _history(self.api, pair, self.cutoff)
                 model = await asyncio.to_thread(_fit, self.path, pair, bars, self.cutoff)
+                if self.train_longer and model["status"] == "ready":
+                    # Use the same pre-trial candles for new listings, without a second download.
+                    await asyncio.to_thread(fit_horizons, self.path, pair, bars, self.cutoff)
                 logger.info("Trained %s from %d closed candles, %d samples", pair.market, len(bars), model["samples"])
         return await asyncio.to_thread(_decode, model, self.cutoff)
 

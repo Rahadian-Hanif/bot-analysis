@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/static/dashboard.css?v=23">
   <script src="/static/dashboard.js?v=4" defer></script>
   <script src="/static/evaluation.js?v=4" defer></script>
-  <script src="/static/full_scanner.js?v=1" defer></script>
+  <script src="/static/full_scanner.js?v=2" defer></script>
   <script src="/static/market_scanner.js?v=3" defer></script>
   <script src="/static/loss_exit.js?v=1" defer></script>
   <script src="/static/exit_trial.js?v=1" defer></script>
@@ -32,7 +32,7 @@
   <script src="/static/signal_quality.js?v=1" defer></script>
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
-  <script src="/static/live.js?v=12" defer></script>
+  <script src="/static/live.js?v=13" defer></script>
   <script src="/static/live_insights.js?v=1" defer></script>
   <script src="/static/live_watch.js?v=1" defer></script>
   <script src="/static/live_reconciliation.js?v=2" defer></script>
@@ -215,6 +215,31 @@
         </div>
         <p id="full-scanner-status" class="health signal-context" role="status">Menunggu laporan…</p>
         <div id="full-scanner-report" hidden>
+          <div id="full-scanner-horizons" hidden>
+            <div class="panel-heading">
+              <h3>AI Multi-Horizon · Paper</h3>
+              <span class="subtle" id="full-scanner-horizon-time"></span>
+            </div>
+            <p class="signal-context" id="full-scanner-horizon-status"></p>
+            <div class="table-scroll historical-table" tabindex="0" role="region" aria-label="Perbandingan strategi multi-horizon">
+              <table>
+                <thead><tr><th>Strategi BUY</th><th>BUY</th><th>SELL</th><th>Neto (USDT)</th><th>Realisasi</th><th>Drawdown</th><th>Posisi</th></tr></thead>
+                <tbody id="full-scanner-horizon-comparison"></tbody>
+              </table>
+            </div>
+            <p class="subtle signal-context" id="full-scanner-horizon-counts"></p>
+            <details>
+              <summary>Perkiraan bersih saat sinyal BUY · USDT</summary>
+              <div class="table-scroll historical-table" tabindex="0" role="region" aria-label="Riwayat sinyal multi-horizon">
+                <table>
+                  <thead><tr><th>WIB</th><th>Koin</th><th>15 m</th><th>30 m</th><th>60 m</th><th>120 m</th><th>Batas BUY</th><th>Keputusan</th></tr></thead>
+                  <tbody id="full-scanner-horizon-history"></tbody>
+                </table>
+              </div>
+            </details>
+            <p class="subtle signal-context">Periode pembanding baru, satu posisi per strategi, batas rugi 1 USDT per hari WIB. Acuan memakai BUY 15 menit dan Adaptive Hold. Multi-Horizon menambah tiga durasi, ukuran beli sesuai volume hingga 8 USDT dan Adaptive Recovery. Neto termasuk nilai sisa aset setelah biaya. Estimasi per durasi mengasumsikan hold tetap. SELL bisa lebih awal.</p>
+            <h3>Perbandingan awal · Semua USDT dan 8 koin</h3>
+          </div>
           <dl class="evaluation-periods scanner-summary" aria-label="Hasil bersih pada periode yang sama">
             <div>
               <dt>Semua USDT · neto</dt>
@@ -1427,10 +1452,10 @@
           <div><dt>Kandidat utama</dt><dd id="trading-candidate">—</dd><dd id="trading-signal" class="subtle"></dd></div>
           <div><dt>Siap dinilai</dt><dd id="trading-ready">—</dd><dd id="trading-universe" class="subtle"></dd></div>
           <div><dt>Frekuensi untung historis</dt><dd id="trading-probability">—</dd></div>
-          <div><dt>Estimasi neto 15 menit</dt><dd id="trading-expected" class="pnl-value">—</dd></div>
+          <div><dt id="trading-expected-label">Estimasi neto</dt><dd id="trading-expected" class="pnl-value">—</dd></div>
         </dl>
         <p id="trading-reason" class="live-report-note"></p>
-          <p class="subtle live-report-note">BUY otomatis hanya jika sinyal, likuiditas dan risiko lolos pemeriksaan. Estimasi setelah biaya memakai data 15 menit dari kondisi pasar serupa.<span id="trading-hold-estimate" hidden> Estimasi ini tidak mencakup perpanjangan posisi.</span> Hasil aktual bisa berbeda.</p>
+          <p class="subtle live-report-note">BUY otomatis hanya jika sinyal, likuiditas dan risiko lolos pemeriksaan. <span id="trading-forecast-policy"></span><span id="trading-hold-estimate" hidden> Durasi estimasi tidak menentukan waktu SELL.</span> Hasil aktual bisa berbeda.</p>
       </section>
 
       <section id="trading-portfolio" class="panel history-panel live-report" aria-labelledby="trading-portfolio-title" hidden>

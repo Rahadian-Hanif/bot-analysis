@@ -45,6 +45,7 @@ from .live_watch_risk import effective_limits
 from .loss_exit import read_loss_exit_report
 from .market_scanner import read_scanner_report
 from .full_scanner import read_full_report
+from .horizon_paper import HorizonPaper
 from .meme_paper import read_meme_paper_report
 from .order_market import MarketRulesError
 from .order_preview import preview_spot_order
@@ -387,7 +388,10 @@ def scalping_ai_report() -> dict:
 @app.get("/api/research/full-scanner", dependencies=[Depends(require_login)])
 def full_scanner_report() -> dict | None:
     try:
-        return read_full_report()
+        report = read_full_report()
+        if report is not None:
+            report["horizons"] = HorizonPaper(research_directory()).report(time.time_ns() // 1_000_000)
+        return report
     except (OSError, sqlite3.Error, ValueError, ArithmeticError):
         raise HTTPException(503, "Laporan Full Market Scanner sementara tidak tersedia.") from None
 

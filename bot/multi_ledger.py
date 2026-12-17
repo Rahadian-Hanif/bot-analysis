@@ -13,6 +13,7 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
+from .horizon_rules import enabled as opportunities_enabled
 from .live_exchange import MarketSnapshot, OrderReport
 from .live_store import (
     SCALPING_DUST_FRACTION, SCALPING_DUST_MAX_USDT,
@@ -20,7 +21,7 @@ from .live_store import (
     _apply_fill, _daily_buy_orders, _read_state, _with_fill,
 )
 from .live_worker import FEE_RESERVE, JAKARTA, TERMINAL, _size
-from .multi_hold import HOLD_SCHEMA, MINUTE, REVIEW_GRACE_MS, Hold, adaptive_enabled, read_hold
+from .multi_hold import HOLD_SCHEMA, MINUTE, RECOVERY_SCHEMA, REVIEW_GRACE_MS, Hold, adaptive_enabled, read_hold
 
 
 _ZERO = Decimal(0)
@@ -200,6 +201,7 @@ class Ledger:
             for statement in _SCHEMA:
                 db.execute(statement)
             db.execute(HOLD_SCHEMA)
+            db.execute(RECOVERY_SCHEMA)
             db.execute("INSERT OR IGNORE INTO multi_state(id) VALUES(1)")
 
     def snapshot(self, now: int | None = None) -> State:
@@ -217,7 +219,7 @@ class Ledger:
             return read_hold(db, state)
 
     def extend_hold(self, state: State, plan: Hold, now: int, revision: int,
-                    bid: Decimal, net: Decimal, expires_ms: int) -> Hold | None:
+                    bid: Decimal, net: Decimal, expires_ms: int, *, basis: Decimal = _ZERO) -> Hold | None:
         """Commit one eligible review, never catch up on a missed deadline."""
         with self.store._write() as db:
             current = _read(db, now)
@@ -225,19 +227,28 @@ class Ledger:
             if (not current.market or current != state or not controls.enabled or controls.revision != revision
                     or current.pending or current.exit_reason or current.halted or _deferred(db)
                     or current.equity is None or current.day != _day(now)
-                    or not _positive(net) or not _positive(bid) or not current.marked_ms
+                    or not _positive(bid) or not current.marked_ms
                     or not 0 <= now - current.marked_ms <= _MARK_MS or now >= expires_ms
                     or read_hold(db, current) != plan):
                 return None
             minutes = plan.next_minutes(current.opened_ms)
             if not minutes or not 0 <= now - plan.deadline(current.opened_ms) <= REVIEW_GRACE_MS:
                 return None
-            note = (f"Evaluasi menit {plan.minutes}. Tren naik, estimasi hasil bersih {net:+.5f} USDT. "
-                    f"Lanjut hingga menit {minutes} selama syarat SELL belum terpenuhi.")
+            recovery = not _positive(net)
+            if recovery:
+                if (not _positive(basis) or basis > current.holdings[current.market].cost
+                        or not plan.can_recover(net, basis)):
+                    return None
+                note = (f"Adaptive Recovery · Tren naik, estimasi bersih {net:+.5f} USDT. "
+                        "Tunggu hingga menit 30 selama rugi bersih belum melebihi 0,5% "
+                        "dan syarat SELL belum terpenuhi.")
+            else:
+                note = (f"Evaluasi menit {plan.minutes}. Tren naik, estimasi hasil bersih {net:+.5f} USDT. "
+                        f"Lanjut hingga menit {minutes} selama syarat SELL belum terpenuhi.")
             db.execute("""INSERT INTO multi_hold_events(signal_ms,minutes,pilot_end_ms,decided_ms,bid,net,note)
                           VALUES(?,?,?,?,?,?,?)""",
                        (current.last_signal_ms, minutes, plan.pilot_end_ms, now, str(bid), str(net), note))
-            return Hold(minutes, plan.pilot_end_ms, note)
+            return Hold(minutes, plan.pilot_end_ms, note, plan.recovery_enabled, recovery)
 
     def mark(self, now: int, bids: dict[str, Decimal], loss_limit: Decimal) -> State:
         return self._mark(now, bids, loss_limit, partial=False)
@@ -324,6 +335,8 @@ class Ledger:
                 db.execute("""INSERT INTO multi_hold_events(signal_ms,minutes,pilot_end_ms,decided_ms,note)
                               VALUES(?,15,?,?,?)""",
                            (signal_ms, pilot_end_ms, now, "Evaluasi awal pada menit ke-15."))
+                if opportunities_enabled():
+                    db.execute("INSERT INTO multi_recovery_entries(signal_ms) VALUES(?)", (signal_ms,))
             return _order(_find(db, client_id))
 
     def authorize(self, client_id: str, now: int) -> str:

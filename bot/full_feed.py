@@ -141,6 +141,8 @@ class Feed:
         self.universe_ms = self.ticker_ms = self.end = 0
         self.tickers: dict[str, Ticker] = {}
         self.selected: list[str] = []
+        self.dynamic = False
+        self.dynamic_selected: list[str] = []
         self.candles: dict[str, list[Candle]] = {}
         self.reason = None
 
@@ -172,6 +174,8 @@ class Feed:
                 tickers[value.market] = value
         prior = self.tickers if self.end == end - BAR_MS else {}
         self.selected = shortlist(tickers, self.pairs, self.config, prior)
+        if self.dynamic:
+            self.dynamic_selected = shortlist(tickers, self.pairs, self.config, prior, dynamic=True)
         self.tickers, self.end, self.ticker_ms = tickers, end, now
         self.reason = None
 
@@ -231,7 +235,7 @@ class Feed:
         now = _now_ms()
         await self.refresh(now)
         end = _expected_close(_now_ms(), "5m") + 1
-        names = tuple(dict.fromkeys((*sorted(required), *MARKETS, *self.selected)))
+        names = tuple(dict.fromkeys((*sorted(required), *MARKETS, *self.selected, *self.dynamic_selected)))
         pairs = [self.pairs[n] for n in names if n in self.pairs and self.pairs[n].rules]
         candles = await self._update(pairs, end)
         books = await self._books(pairs)

@@ -232,6 +232,12 @@
     // Match the maximum scanner age accepted by multi_signals.pick().
     const fresh = Number.isFinite(observed) && age >= -5000 && age <= 25_000;
     const row = fresh ? candidate : null;
+    const horizons = multi.opportunities_enabled === true;
+    text("expected-label", row?.horizon_minutes ? `Estimasi neto ${row.horizon_minutes} menit`
+      : horizons ? "Estimasi neto" : "Estimasi neto 15 menit");
+    text("forecast-policy", horizons
+      ? `AI Multi-Horizon · 15, 30, 60 dan 120 menit. Ukuran BUY menyesuaikan volume. Model lengkap untuk ${coverage?.horizon_ready ?? 0} kandidat.`
+      : "Estimasi bersih berdasarkan 15 menit.");
     text("scan-time", observed ? `Diperbarui ${date(observed)} WIB` : "Menunggu pemindaian");
     text("candidate", row?.market ?? "—");
     text("signal", row?.signal
@@ -257,14 +263,17 @@
     field("hold-estimate").hidden = !adaptive;
     field("hold-policy").hidden = !adaptive;
     if (adaptive) {
-      text("hold-policy", `Adaptive Hold · Bot mengevaluasi posisi pada menit ke-15, 30, dan 60 sejak BUY. Posisi hanya diperpanjang jika estimasi laba setelah biaya positif dan candle baru mengonfirmasi tren naik. Batas akhir ${maximum} menit. Aturan SELL lebih awal tetap berlaku.`);
+      const recovery = multi.recovery_enabled
+        ? "Adaptive Recovery dapat memperpanjang sekali dari menit 15 ke 30 jika estimasi rugi paling banyak 0,5% dan tren naik. "
+        : "";
+      text("hold-policy", recovery + `Adaptive Hold · Perpanjangan lain pada menit 15, 30, atau 60 perlu tren naik dan estimasi laba bersih positif. Batas akhir ${maximum} menit. SELL bisa terjadi lebih awal.`);
     }
     field("hold-note").hidden = !adaptive || !opened || !multi.hold_note;
     text("hold-note", adaptive && opened ? multi.hold_note || "" : "");
     field("hold-window").hidden = !opened;
     if (!opened) return;
     const deadline = adaptive ? multi.hold_deadline_ms : opened + 15 * 60_000;
-    const label = review ? `Evaluasi menit ke-${minutes}` : `Batas SELL · ${maximum} menit`;
+    const label = multi.recovery_active ? "Adaptive Recovery · menit 30" : review ? `Evaluasi menit ke-${minutes}` : `Batas SELL · ${maximum} menit`;
     text("hold-label", adaptive ? `${label} (WIB)` : "Target keluar (WIB)");
     text("target", date(deadline));
     text("opened", "Masuk " + date(opened));

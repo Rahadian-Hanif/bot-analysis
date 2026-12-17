@@ -17,8 +17,9 @@ from .live_worker import (
     FEE_RESERVE, TERMINAL, LiveWorker, SubmissionInFlight, _size, _valid_quote, now_ms,
 )
 from .multi_ledger import Ledger, Order
-from .multi_hold import REVIEW_GRACE_MS, adaptive_enabled, estimated_net, rising
-from .multi_signals import SIGNAL_MAX_MS, candles, confirm, exit_reason, pick
+from .multi_hold import REVIEW_GRACE_MS, adaptive_enabled, current_history, estimated_exit, rising
+from .multi_signals import SIGNAL_MAX_MS, candles, confirm, exit_reason, opportunity_report, pick
+from .horizon_rules import enabled as horizon_entries
 from .research import research_directory
 from .scalping_paper import _expected_close
 
@@ -187,18 +188,28 @@ class MultiWorker(LiveWorker):
         self.exit_due = plan.deadline(state.opened_ms)
         deadline_reason = f"Batas pegang {plan.minutes} menit."
         if name not in books:
-            if now_ms() >= self.exit_due and not state.exit_reason:
-                self.ledger.latch_exit(name, deadline_reason)
+            if not state.exit_reason:
+                if now_ms() >= self.exit_due:
+                    self.ledger.latch_exit(name, deadline_reason)
+                elif plan.recovery_active:
+                    self.ledger.latch_exit(name, "Adaptive Recovery berakhir. Bid belum tersedia.")
             self.activity("watching", f"{name} menunggu bid baru untuk pemeriksaan SELL.")
             return
         book = books[name]
         now = now_ms()
         close = _expected_close(now, "5m")
         reason = exit_reason(state, book, self.settings, now, [], check_time=False)
-        net = estimated_net(lot, book, self.settings) if plan.pilot_end_ms else None
-        if not reason and plan.minutes > 15 and (net is None or net <= 0):
+        net, basis = estimated_exit(lot, book, self.settings) if plan.pilot_end_ms else (None, Decimal(0))
+        if not reason and plan.recovery_active:
+            from .horizon_rules import recovery_ok
+
+            if (net is None or (net <= 0 and not recovery_ok(net, basis))
+                    or not _valid_quote(book) or state.equity is None or self.ledger.deferred()):
+                reason = "Adaptive Recovery berakhir. Rugi melebihi 0,5% atau data jual tidak memadai."
+        elif not reason and plan.minutes > 15 and (net is None or net <= 0):
             reason = "Perpanjangan berakhir. Laba bersih atau volume jual tidak lagi memadai."
-        can_review = (plan.next_minutes(state.opened_ms) is not None and net is not None and net > 0
+        can_review = (plan.next_minutes(state.opened_ms) is not None and net is not None
+                      and (net > 0 or plan.can_recover(net, basis))
                       and not self.ledger.deferred() and state.equity is not None)
         if not reason and now >= self.exit_due and (not can_review or now > self.exit_due + REVIEW_GRACE_MS):
             reason = deadline_reason
@@ -208,17 +219,20 @@ class MultiWorker(LiveWorker):
                 try:
                     self.history = await candles(client, self.rules[name], close)
                 except (httpx.HTTPError, venue.VenueError, ValueError, ArithmeticError):
-                    if now_ms() < self.exit_due:
+                    if now_ms() < self.exit_due and not plan.recovery_active:
                         self.activity("watching", f"{name} menunggu data tren. Stop-loss tetap dipantau.")
                         return
             now = now_ms()
             reason = exit_reason(state, book, self.settings, now, self.history, check_time=False)
+            if not reason and plan.recovery_active and (
+                    not _valid_quote(book) or not current_history(self.history, now)):
+                reason = "Adaptive Recovery berakhir. Riwayat tren atau harga tidak mutakhir."
         if not reason and now >= self.exit_due:
             # No extension on stale quotes, unverified costs, failed trend data or a missed review.
             extended = None
             if can_review and _valid_quote(book) and rising(self.history, now):
                 extended = self.ledger.extend_hold(state, plan, now_ms(), control.revision,
-                                                   book.bid, net, book.quote_expires_ms)
+                                                   book.bid, net, book.quote_expires_ms, basis=basis)
             if extended:
                 self.exit_due = extended.deadline(state.opened_ms)
                 self.activity("watching", f"{name} · {extended.note}")
@@ -252,7 +266,10 @@ class MultiWorker(LiveWorker):
         if state.holdings.keys() - books.keys():
             self.activity("waiting", "Menunggu harga untuk seluruh sisa aset sebelum BUY.")
             return
-        report = read_full_report(self.directory, now_ms=now)
+        if horizon_entries() and not self.adaptive:
+            self.activity("waiting", "Strategi multi-horizon memerlukan Adaptive Hold.")
+            return
+        report = opportunity_report(self.directory, now) if horizon_entries() else read_full_report(self.directory, now_ms=now)
         row = pick(report, now)
         if not row:
             if not report or report["status"] not in {"running", "partial"}:
@@ -280,13 +297,16 @@ class MultiWorker(LiveWorker):
             return
         if name in state.holdings and book.free_base < state.holdings[name].quantity:
             raise venue.VenueError("Saldo aset lebih kecil dari sisa posisi pilot.")
-        if not all(_valid_quote(b) for b in books.values()) or not _valid_quote(book):
+        if (not all(_valid_quote(b) for b in books.values()) or not _valid_quote(book)
+                or horizon_entries() and pick(report, now_ms()) != row):
             self.activity("waiting", "Harga berubah sebelum BUY. Menunggu sinyal berikutnya.")
             return
         self.ledger.mark(now, {n: b.bid for n, b in books.items()}, loss)
         self.rules[name] = pair
+        reason = (f"BUY Multi-Horizon {row['horizon_minutes']} menit terverifikasi." if horizon_entries()
+                  else "BUY Full Market Scanner terverifikasi.")
         order = self.ledger.reserve(
-            now, name, pair.kind, "BUY", qty, book.ask, "BUY Full Market Scanner terverifikasi.",
+            now, name, pair.kind, "BUY", qty, book.ask, reason,
             control.revision, signal_ms=stamp, bid=book.bid,
             pilot_end_ms=report["ends_ms"] if self.adaptive else None,
         )
@@ -308,7 +328,12 @@ class MultiWorker(LiveWorker):
                                  or control.entry_cost > Decimal("0.80")):
             self.activity("error", "Selesaikan rekonsiliasi dan posisi BTC lama sebelum BUY.")
             return
-        books = await self._prices(client, state)
+        try:
+            books = await self._prices(client, state)
+        except (venue.VenueError, httpx.HTTPError, OSError, ValueError, ArithmeticError):
+            if state.market and self.ledger.hold(state).recovery_active:
+                self.ledger.latch_exit(state.market, "Adaptive Recovery berakhir. Bid belum tersedia.")
+            raise
         _, loss, _ = limits(control, self.settings)
         bids = {n: b.bid for n, b in books.items()}
         if not state.holdings.keys() - books.keys():

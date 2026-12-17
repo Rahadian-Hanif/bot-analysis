@@ -121,9 +121,10 @@ def _holds(db, last_hold, events):
         minutes = row["minutes"]
         previous = {30: 15, 60: 30, 120: 60}[minutes]
         deadline = row["created_ms"] + minutes * 60_000
+        label = "Adaptive Recovery" if minutes == 30 and Decimal(row["net"]) <= 0 else "Adaptive Hold"
         alert = Alert(
             f"multi-hold:{row['signal_ms']}:{minutes}",
-            f"Adaptive Hold live · {row['market']} · {previous} → {minutes} menit\n"
+            f"{label} live · {row['market']} · {previous} → {minutes} menit\n"
             f"Evaluasi {_clock(row['decided_ms'])} · Tren naik\n"
             f"Estimasi bersih saat evaluasi {Decimal(row['net']):+.8f} USDT\n"
             f"Batas baru sekitar {_clock(deadline)}. SELL bisa lebih awal.",

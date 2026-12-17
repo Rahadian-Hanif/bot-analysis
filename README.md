@@ -77,6 +77,17 @@ Buat bot melalui `@BotFather`, buka bot tersebut di Telegram, lalu kirim `/start
 
 Monitor tetap mencatat kejadian saat konfigurasi Telegram kosong. Periksa aktivitasnya dengan `docker compose logs --tail=50 monitor`.
 
+### Notifikasi live multi-koin
+
+Dengan `LIVE_MULTI_PILOT=on`, layanan `monitor` membaca volume live secara baca saja setiap 30 detik. Monitor memakai tujuan Telegram yang sama dan tidak memerlukan kunci Tokocrypto. Setelah memperbarui image dan konfigurasi, jalankan `docker compose up -d --no-build --no-deps monitor` untuk memperbarui layanan ini saja.
+
+- BUY dan SELL menampilkan pasangan, jumlah terisi, harga rata-rata dan biaya. SELL memuat alasan, estimasi durasi dari waktu pembuatan order dan laba/rugi bersih bagian yang terjual. Jika biaya BUY masih sementara, monitor mengirim konfirmasi lanjutan setelah rekonsiliasi.
+- Stop-loss dilaporkan saat pemicunya tercatat, termasuk saat belum ada SELL yang bisa dikirim. Konfirmasi SELL dikirim terpisah. Order tanpa eksekusi dan order yang belum terkonfirmasi selama satu menit diberi status tersendiri.
+- Adaptive Hold melaporkan setiap perpanjangan ke menit 30, 60 atau 120 beserta estimasi bersih saat evaluasi dan batas waktu baru sejak BUY.
+- Mulai pukul 00.05 WIB, rekap hari sebelumnya menghitung BUY dan SELL terisi, laba, rugi dan hasil bersih setelah biaya. Laba dan rugi dikelompokkan per posisi untuk penjualan pada tanggal itu. Win rate menghitung posisi untung dibagi seluruh posisi yang sudah selesai, termasuk impas. Penjualan bertahap dihitung sebagai satu posisi pada hari SELL terakhir. Selama order atau biaya terkait belum final, rekap menunggu. Hari tanpa transaksi tetap dilaporkan.
+
+Saat pertama dipasang, monitor membaca kejadian hari ini dan order lama yang masih menunggu konfirmasi. Progres dan antrean tersimpan bersama di `monitor.db` agar restart tidak mengulang kejadian yang sudah masuk antrean. Jika monitor berhenti sementara, rekap yang terlewat diproses berurutan saat aktif kembali.
+
 ## Koneksi akun Tokocrypto
 
 Isi `TOKOCRYPTO_READ_API_KEY` dan `TOKOCRYPTO_READ_API_SECRET` di `.env` privat VPS dengan key Tokocrypto khusus baca. Setelah API memuat konfigurasi baru, buka **Koneksi Akun** di dashboard dan pilih **Segarkan** untuk memeriksa koneksi serta melihat saldo spot tersedia dan terkunci. [API akun spot Tokocrypto](https://www.tokocrypto.com/apidocs/#account-information-signed)

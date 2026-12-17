@@ -32,6 +32,7 @@ services:
     environment:
       <<: *paper-environment
       LIVE_DB_PATH: /app/live/live.db
+      LIVE_MULTI_PILOT: "${LIVE_MULTI_PILOT:-off}"
       TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
       TELEGRAM_CHAT_ID: "${TELEGRAM_CHAT_ID:-}"
     volumes:

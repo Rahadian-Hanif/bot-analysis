@@ -39,6 +39,13 @@ CREATE TABLE IF NOT EXISTS live_stop_cursor (
     last_event_id INTEGER NOT NULL CHECK (last_event_id > 0)
 );
 
+CREATE TABLE IF NOT EXISTS multi_alert_cursor (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    last_order INTEGER NOT NULL,
+    last_hold INTEGER NOT NULL,
+    recap_day TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS live_health_watch (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     enabled_since_ms INTEGER NOT NULL,

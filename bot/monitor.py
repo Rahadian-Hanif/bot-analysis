@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import math
+import os
 import sqlite3
 import time
 from dataclasses import replace
@@ -38,6 +39,7 @@ from .monitor_store import (
     write_live_stop_cursor,
     write_monitor_state,
 )
+from .multi_alerts import multi_alerts
 from .store import read_new_decisions, read_status
 from .telegram import TelegramDeliveryError, TelegramNotifier
 
@@ -56,6 +58,10 @@ def _now_ms() -> int:
 
 def _market(settings: Settings) -> str:
     return f"{settings.symbol} ({settings.interval})"
+
+
+def _multi_enabled() -> bool:
+    return os.getenv("LIVE_MULTI_PILOT", "off").strip().lower() == "on"
 
 
 def _read_worker(path: str, settings: Settings) -> tuple[dict | None, WorkerHealth | None, str | None]:
@@ -330,6 +336,8 @@ def _live_issue(
             return "heartbeat", "Worker live belum mengirim heartbeat.", observation
         if live.activity_state == "offline" or now - max(heartbeat, live.enabled_since_ms) > grace:
             return "heartbeat", "Heartbeat worker live berhenti atau terlambat.", observation
+    # The multi-coin worker uses the Full Market Scanner, independent of BTC paper.
+    if not _multi_enabled() and now - live.enabled_since_ms >= grace:
         latest = paper["latest_decision"] if paper is not None else None
         if latest is None:
             return "candles", "Worker live belum mendapat data candle tertutup dari worker paper.", observation
@@ -364,10 +372,11 @@ def _live_health_alerts(
 
     alerts = []
     if now - watch.condition_since_ms >= delay:
+        scope = "multi-koin" if _multi_enabled() else _market(settings)
         if reason is None and watch.outage_id is not None:
             alerts.append(Alert(
                 f"live-health:recovery:{watch.outage_id}",
-                f"Worker live {_market(settings)} pulih. Heartbeat, candle, dan status worker kembali sehat.",
+                f"Worker live {scope} pulih. Heartbeat dan status worker kembali sehat.",
             ))
             watch = replace(watch, outage_id=None)
         elif reason is not None and watch.outage_id is None and not (reason == "candles" and paper_outage):
@@ -375,7 +384,7 @@ def _live_health_alerts(
             watch = replace(watch, outage_id=outage_id)
             alerts.append(Alert(
                 f"live-health:outage:{outage_id}",
-                f"Pemantauan worker live {_market(settings)} mendeteksi gangguan.\n{details}",
+                f"Pemantauan worker live {scope} mendeteksi gangguan.\n{details}",
             ))
 
     if saved != watch:
@@ -392,7 +401,8 @@ def observe(
         live_path = live_path or live_database_path()
         live = _read_live_worker(live_path)
         state, alerts = _worker_alerts(
-            state, status, health, source_problem, now, settings, live_enabled=bool(live and live.enabled),
+            state, status, health, source_problem, now, settings,
+            live_enabled=bool(live and live.enabled and not _multi_enabled()),
         )
         if status is not None:
             state, risk_alerts = _new_risk_alerts(paper_path, settings, state, status)
@@ -404,6 +414,11 @@ def observe(
 
         alerts.extend(_new_live_stop_alerts(connection, live_path))
         alerts.extend(_new_live_order_alerts(connection, live_path, now))
+        if _multi_enabled():
+            try:
+                alerts.extend(multi_alerts(connection, live_path, now))
+            except (sqlite3.Error, ValueError, ArithmeticError, LookupError, TypeError) as exc:
+                logger.warning("Notifikasi multi-koin ditunda (%s).", type(exc).__name__)
         alerts.extend(_live_health_alerts(connection, live, status, now, settings, paper_outage=state.outage_id is not None))
 
         queued_alerts = [alert for alert in alerts if enqueue_notification(connection, alert)]
@@ -453,7 +468,8 @@ async def run() -> None:
     paper_path = database_path()
     monitor_path = monitor_database_path(paper_path)
     await asyncio.to_thread(initialize_monitor, monitor_path)
-    logger.info("Memulai pemantauan paper dan order live %s.", _market(settings))
+    logger.info("Memulai pemantauan paper %s dan order live %s.", _market(settings),
+                "multi-koin" if _multi_enabled() else settings.symbol)
 
     notifier = TelegramNotifier.from_env()
     if notifier is None:

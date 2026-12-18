@@ -31,6 +31,12 @@ CREATE TABLE IF NOT EXISTS outcomes (
     PRIMARY KEY(observation,minutes)
 );
 CREATE INDEX IF NOT EXISTS due_idx ON outcomes(due) WHERE status='pending';
+CREATE TABLE IF NOT EXISTS missed_samples (
+    observation INTEGER PRIMARY KEY REFERENCES observations(id), features TEXT NOT NULL, forecast TEXT
+);
+CREATE TABLE IF NOT EXISTS missed_reports (
+    period INTEGER PRIMARY KEY, revision TEXT NOT NULL, payload TEXT NOT NULL
+);
 """
 
 
@@ -165,7 +171,16 @@ class Observations:
 
 def _empty(status):
     return dict(status=status, started_ms=None, observed_ms=None, ends_ms=None, fee_rate=None, slippage=None,
-                candidates=[], rejected=[], summary=[], rejected_count=0, pending_count=0)
+                candidates=[], rejected=[], summary=[], rejected_count=0, pending_count=0, learning=None)
+
+
+def _learning(db, period):
+    # Keep the underlying tracker readable during upgrades or a failed refresh.
+    try:
+        row = db.execute("SELECT payload FROM missed_reports WHERE period=?", period).fetchone()
+        return json.loads(row[0]) if row else None
+    except (ValueError, TypeError, sqlite3.Error):
+        return None
 
 
 def _read(db, now):
@@ -211,7 +226,8 @@ def _read(db, now):
         history.append(signal)
     return dict(status=status, started_ms=state["started"], observed_ms=state["observed"], ends_ms=state["ends"],
                 fee_rate=float(state["fee"]), slippage=float(state["slip"]), candidates=json.loads(state["payload"]),
-                rejected=history, summary=summary, rejected_count=counts, pending_count=len(pending))
+                rejected=history, summary=summary, rejected_count=counts, pending_count=len(pending),
+                learning=_learning(db, period))
 
 
 def read_report(path, now):

@@ -11,6 +11,7 @@ from decimal import Decimal
 from .buy_diagnostics import Observations, _ro, database
 from .diagnostic_quotes import QuoteFeed
 from .forward_paper import _read_configuration
+from .missed_learning import refresh
 from .parallel_scoring import score_rows
 from .quote_paper import _now_ms
 from .research import research_directory
@@ -72,12 +73,23 @@ def _quotes(feed, stamp, rows, now):
     return books
 
 
+async def _learn(store, directory):
+    while True:
+        try:
+            await asyncio.to_thread(refresh, store, directory, _now_ms())
+        except Exception as exc:
+            # Diagnostics must continue to collect time-sensitive bids independently.
+            logger.warning("Missed BUY learning delayed (%s)", type(exc).__name__)
+        await asyncio.sleep(10)
+
+
 async def run():
     directory = research_directory()
     store = Observations(database())
     feed = QuoteFeed()
     last, rows = store.previous(), []
     stream = asyncio.create_task(feed.run())
+    learning = asyncio.create_task(_learn(store, directory))
     try:
         while True:
             if stream.done():
@@ -99,7 +111,8 @@ async def run():
             await asyncio.sleep(2)
     finally:
         stream.cancel()
-        await asyncio.gather(stream, return_exceptions=True)
+        learning.cancel()
+        await asyncio.gather(stream, learning, return_exceptions=True)
 
 
 if __name__ == "__main__":

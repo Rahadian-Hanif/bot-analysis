@@ -31,6 +31,35 @@
 #diag-summary strong { font-size: .82rem; }
 #diag-summary .pnl-value { display: block; margin: 3px 0; font-size: 1.04rem; }
 #diag-summary small, #diag-grid small { color: var(--muted); font-size: .76rem; }
+#diag-learning-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 12px;
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+#diag-learning-grid section {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-inset);
+}
+#diag-learning-grid h4 { margin: 0; font-size: .9rem; }
+#diag-learning-grid table { margin-top: 12px; table-layout: fixed; }
+#diag-learning-grid :is(th, td) { padding: 6px 8px; white-space: normal; text-align: right; }
+#diag-learning-grid th:first-child { width: 42%; text-align: left; }
+#diag-learning-grid tbody th { background: transparent; font-weight: 500; }
+#diag-learning-grid small { display: block; font-size: .73rem; color: var(--muted); font-weight: 450; }
+#diag-example-table tr > :nth-child(2) { background: var(--diag-tint); }
+#diag-example-coin { color: var(--accent); }
+#diag-forecast-empty {
+  padding: 22px 10px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  text-align: center;
+}
+#diag-forecast-eval:empty { display: none; }
 #live-diagnostics .diag-switch {
   display: inline-flex;
   flex-wrap: wrap;
@@ -111,6 +140,7 @@
 }
 #diag-grid .diag-unscored { grid-column: 4 / 7; text-align: left; color: var(--muted); }
 @container (max-width: 925px) {
+  #diag-learning-grid { grid-template-columns: minmax(0, 1fr); }
   #live-diagnostics #diag-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   #diag-grid .diag-head { display: none; }
   #diag-grid #diag-horizons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
@@ -130,6 +160,9 @@
   #diag-grid .diag-result { padding-top: 6px; border-top: 1px solid var(--border); }
 }
 @container (max-width: 620px) {
+  #diag-learning-grid section { padding: 10px; }
+  #diag-learning-grid :is(th, td) { padding-inline: 3px; font-size: .77rem; }
+  #diag-learning-grid th:first-child { width: 38%; }
   #live-diagnostics #diag-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #diag-grid #diag-horizons, #live-diagnostics .diag-filters { grid-template-columns: minmax(0, 1fr); }
   #live-diagnostics .diag-switch { width: 100%; }

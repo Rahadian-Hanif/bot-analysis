@@ -159,6 +159,79 @@
     return card;
   }
 
+  function comparisonRow(label, example, median, note) {
+    const row = node("tr");
+    const heading = node("th", label);
+    heading.scope = "row";
+    if (note) heading.append(node("small", note));
+    row.append(heading);
+    for (const value of [example, median]) {
+      const td = node("td");
+      td.append(value);
+      row.append(td);
+    }
+    return row;
+  }
+
+  function renderExample(cohort) {
+    el("example-table").hidden = !cohort;
+    if (!cohort) {
+      el("example-info").textContent = "Belum ada sampel awal yang lengkap untuk dibandingkan.";
+      return;
+    }
+    const count = fmt(cohort.losses);
+    el("example-coin").textContent = cohort.market;
+    el("example-losses").textContent = "Median " + count + " rugi";
+    el("example-info").textContent = [stamp(cohort.observed_ms) + " WIB", cohort.trigger,
+      fmt(cohort.same_trigger) + " dari " + count + " sinyal rugi memakai pemicu yang sama."].filter(Boolean).join(" · ");
+    const rows = list(cohort.metrics).map(metric => {
+      const digits = Number.isInteger(metric.decimals) ? Math.max(0, Math.min(12, metric.decimals)) : 5;
+      const format = new Intl.NumberFormat("id-ID", { maximumFractionDigits: digits });
+      const unit = metric.unit === "/25" ? "dari 25" : metric.unit;
+      const label = unit ? metric.label + " (" + unit + ")" : metric.label;
+      return comparisonRow(label, fmt(metric.example, format), fmt(metric.median, format),
+        metric.count === cohort.losses ? "" : "Data " + fmt(metric.count) + " dari " + count + " rugi");
+    });
+    el("example-rows").replaceChildren(
+      comparisonRow("Neto (USDT)", pnl(cohort.net_usdt), pnl(cohort.loss_median_usdt)), ...rows);
+  }
+
+  function forecastRow(item) {
+    const result = item.status === "measured" && numeric(item.net_usdt) ? pnl(item.net_usdt)
+      : item.status === "pending" ? "Menunggu" : "Tanpa data";
+    const row = comparisonRow(item.market, pnl(item.estimate_usdt), result,
+      [stamp(item.observed_ms), item.trigger].filter(Boolean).join(" · "));
+    const evidence = numeric(item.estimate_usdt)
+      ? fmt(item.wins) + "/" + fmt(item.neighbors) + " serupa untung"
+      : "Data belum cukup";
+    row.cells[1].append(node("small", evidence + " · " + fmt(item.train_size) + " data latih"));
+    return row;
+  }
+
+  function renderLearning(data) {
+    el("learning-grid").hidden = !data;
+    el("learning-time").textContent = data?.updated_ms ? "Pembaruan " + stamp(data.updated_ms) + " WIB" : "";
+    if (!data) {
+      el("learning-summary").textContent = "Menunggu data pembelajaran.";
+      return;
+    }
+    el("learning-summary").textContent = "Simulasi tahan " + fmt(data.minutes) + " menit setelah biaya · " +
+      [fmt(data.measured) + " terukur (" + fmt(data.with_candles) + " dengan riwayat candle)",
+        fmt(data.wins) + " untung", fmt(data.losses) + " rugi", fmt(data.flat) + " impas",
+        fmt(data.pending) + " menunggu", fmt(data.missing) + " tanpa hasil"].join(" · ");
+    renderExample(data.cohort);
+    const recent = list(data.recent);
+    el("forecast-empty").hidden = recent.length > 0;
+    el("forecast-table").hidden = !recent.length;
+    el("forecast-rows").replaceChildren(...recent.map(forecastRow));
+    const comparison = data.evaluation;
+    el("forecast-eval").textContent = comparison?.count > 0
+      ? "Rata-rata selisih absolut untuk " + fmt(comparison.count) + " prediksi · AI " +
+        fmt(comparison.mae_usdt) + " USDT · Acuan rata-rata historis " + fmt(comparison.baseline_mae_usdt) +
+        " USDT. Makin kecil makin baik."
+      : recent.length ? "Menunggu simulasi selesai untuk mengukur selisih prediksi." : "";
+  }
+
   function setStatus(label, state) {
     el("status").textContent = label;
     el("status").dataset.state = state;
@@ -185,6 +258,7 @@
     el("current").textContent = "Kandidat (" + list(data.candidates).length + ")";
     el("history").textContent = "BUY ditolak (" + list(data.rejected).length + ")";
     renderList();
+    renderLearning(data.learning);
   }
 
   // Observe the existing multi-coin control so the report cannot wake up on a BTC-only dashboard.

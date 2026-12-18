@@ -7,7 +7,7 @@
   <title>Dashboard · Bot Analisis Tokocrypto</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/static/dashboard.css?v=25">
-  <link rel="stylesheet" href="/static/live_diagnostics.css?v=1">
+  <link rel="stylesheet" href="/static/live_diagnostics.css?v=2">
   <script src="/static/dashboard.js?v=5" defer></script>
   <script src="/static/evaluation.js?v=5" defer></script>
   <script src="/static/scanner_readiness.js?v=1" defer></script>
@@ -35,7 +35,7 @@
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
   <script src="/static/live.js?v=16" defer></script>
-  <script src="/static/live_diagnostics.js?v=1" defer></script>
+  <script src="/static/live_diagnostics.js?v=2" defer></script>
   <script src="/static/live_insights.js?v=2" defer></script>
   <script src="/static/live_watch.js?v=2" defer></script>
   <script src="/static/live_reconciliation.js?v=2" defer></script>
@@ -1550,6 +1550,38 @@
             <p class="diag-note">Median hasil bersih per sinyal (USDT). Simulasi memakai ask awal dan bid dengan volume cukup hingga 60 detik setelah tiap durasi tercapai.</p>
             <ol id="diag-summary" aria-label="Hasil simulasi sinyal BUY yang ditolak"></ol>
             <p id="diag-cost" class="diag-note"></p>
+          </section>
+          <section id="diag-learning" class="diag-block" aria-labelledby="diag-learning-title">
+            <div class="panel-heading">
+              <h3 id="diag-learning-title">AI Peluang Terlewat</h3>
+              <span id="diag-learning-time" class="subtle"></span>
+            </div>
+            <p id="diag-learning-summary" class="diag-note">Menunggu data pembelajaran.</p>
+            <div id="diag-learning-grid" hidden>
+              <section aria-labelledby="diag-example-title">
+                <h4 id="diag-example-title">Perbandingan awal</h4>
+                <p id="diag-example-info" class="diag-note"></p>
+                <table id="diag-example-table" aria-labelledby="diag-example-title" hidden>
+                  <thead>
+                    <tr><th scope="col">Karakteristik</th><th scope="col" id="diag-example-coin"></th><th scope="col" id="diag-example-losses"></th></tr>
+                  </thead>
+                  <tbody id="diag-example-rows"></tbody>
+                </table>
+                <p class="diag-note">Satu contoh untung belum cukup untuk menyimpulkan pola yang konsisten.</p>
+              </section>
+              <section aria-labelledby="diag-forecast-title">
+                <h4 id="diag-forecast-title">Prediksi baru · USDT</h4>
+                <p class="diag-note">Model kNN memakai minimal 15 hasil yang sudah terukur sebelum sinyal baru muncul. Estimasi memakai rata-rata 7 sinyal paling mirip. Model ini tidak mengirim order.</p>
+                <table id="diag-forecast-table" aria-labelledby="diag-forecast-title" hidden>
+                  <thead>
+                    <tr><th scope="col">Sinyal ditolak · WIB</th><th scope="col">Estimasi AI</th><th scope="col">Simulasi</th></tr>
+                  </thead>
+                  <tbody id="diag-forecast-rows"></tbody>
+                </table>
+                <p id="diag-forecast-empty" class="diag-note">Menunggu sinyal baru setelah model aktif.</p>
+                <p id="diag-forecast-eval" class="diag-note"></p>
+              </section>
+            </div>
           </section>
           <section class="diag-block" aria-labelledby="diag-detail-title">
             <div class="panel-heading">

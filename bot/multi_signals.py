@@ -9,7 +9,8 @@ from pathlib import Path
 
 import httpx
 
-from .adaptive_model import assess, _features, _trend_gap
+from .adaptive_model import assess
+from .combined_exit import MOMENTUM_EXIT, momentum_exit
 from .adaptive_paper import trial_config
 from . import combined_models, combined_strategy
 from .config import Settings
@@ -38,11 +39,15 @@ STRATEGIES = (
     ("trend", "Tren dinamis", "Pemulihan tren hanya untuk SMA 9/21 dan prediksi 30 menit atau lebih"),
     ("net", "AI Multi-Horizon", "Estimasi bersih 15, 30, 60, 120, 180 dan 240 menit sesuai model tersedia"),
     ("adaptive", "Adaptive Hold dan Recovery", "Evaluasi pertama pada menit ke-15 dan perpanjangan bersyarat"),
-    ("exit", "Adaptive SELL dan Fast Profit", "Keluar sesuai pemicu BUY, dengan prioritas pada proteksi rugi"),
+    ("confidence", "Keyakinan BUY", "Minimal 15 dari 25 pembanding untung, median dan estimasi bersih positif"),
+    ("training", "Model hasil SELL", "Simulasi aturan jual pada candle 5 menit dengan biaya dan spread terkini"),
+    ("cooldown", "Jeda setelah rugi", "BUY pada pair yang sama dijeda 30 menit setelah SELL rugi"),
+    ("exit", "Adaptive SELL", "Konfirmasi satu candle untuk penurunan terbatas sebelum evaluasi 15 menit"),
+    ("profit", "Profit Lock", "Target bersih 0,002 USDT pada bid dan volume terverifikasi. Proteksi rugi tetap utama."),
 )
 
 
-def pick(report: dict | None, now: int) -> dict | None:
+def pick(report: dict | None, now: int, *, cooldowns=None) -> dict | None:
     """Only consider an actual admission, not a displayed estimate or a past fill."""
     combined = bool(report and report.get("mode") == "combined" and combined_strategy.enabled())
     if (not report or (not combined and report.get("mode") != "paper") or report.get("status") not in {"running", "partial"}
@@ -60,7 +65,9 @@ def pick(report: dict | None, now: int) -> dict | None:
         allowed = (15, 30, 60, 120, 180, 240) if combined else (15, 30, 60, 120)
         if type(minutes) is not int or minutes not in allowed or now + minutes * 60_000 > report["ends_ms"]:
             continue
-        if combined and (row.get("trigger") not in combined_strategy.TRIGGERS or row.get("kind") not in (1, 3)
+        if combined and (row.get("exit_trained") is not True or not combined_strategy.confident(row)
+                         or (cooldowns or {}).get(row.get("market"), 0) > now
+                         or row.get("trigger") not in combined_strategy.TRIGGERS or row.get("kind") not in (1, 3)
                          or now + minutes * 60_000 >= report["ends_ms"]):
             continue
         recovering = (combined and row.get("trigger") == "SMA 9/21" and minutes > 15
@@ -93,10 +100,10 @@ def opportunity_report(directory: Path, now: int, *, history=False) -> dict | No
     return report
 
 
-def display(directory: Path, now: int) -> dict:
+def display(directory: Path, now: int, *, cooldowns=None) -> dict:
     try:
         report = opportunity_report(directory, now, history=True) if enabled() else read_full_report(directory, now_ms=now)
-        candidate = pick(report, now)
+        candidate = pick(report, now, cooldowns=cooldowns)
     except (OSError, sqlite3.Error, ArithmeticError, ValueError, KeyError, TypeError):
         report = candidate = None
     combined = enabled() and combined_strategy.enabled()
@@ -118,14 +125,14 @@ async def candles(client: httpx.AsyncClient, pair: Pair, signal_ms: int) -> list
 
 def confirm(
     directory: Path, settings: Settings, report: dict, row: dict, pair: Pair,
-    book: MarketSnapshot, history: list[Candle], budget: Decimal, now: int,
+    book: MarketSnapshot, history: list[Candle], budget: Decimal, now: int, *, cooldowns=None, prediction=None,
 ) -> Decimal:
     """Re-evaluate the same frozen model using independent candles and the actual executable ask."""
     combined = combined_strategy.enabled()
     if combined and (not enabled() or report.get("mode") != "combined" or row.get("kind") != pair.kind
                      or type(row.get("kind")) is not int or not pair.rules):
         return Decimal(0)
-    if (row != pick(report, now) or row["market"] != pair.market or not eligible(pair, budget)
+    if (row != pick(report, now, cooldowns=cooldowns) or row["market"] != pair.market or not eligible(pair, budget)
             or not _fresh(book, now) or not book.account_can_trade or not 0 < budget <= 8
             or not history or history[-1].close_time != row["signal_ms"]):
         return Decimal(0)
@@ -156,11 +163,16 @@ def confirm(
             cfg = replace(cfg, order_limit=min(scanned, budget))
             models = load_horizons(directory / "full-models.db", pair, cutoff) if combined or minutes > 15 else {}
             if combined:
+                from .exit_learning import load_paths
+
                 key = pair.market, pair.kind
                 longer = combined_models.load_models(directory / combined_models.FILENAME, [key], cutoff)
+                paths = load_paths(directory, [key], cutoff)
                 decision = combined_strategy.evaluate(meta, estimator, {**(models or {}), **longer.get(key, {})},
-                                                      history, cfg, book, market=pair.market, now=now)
-                if (decision["trigger"] != row["trigger"] or decision["dynamic_trend"] != row["dynamic_trend"]
+                                                      history, cfg, book, market=pair.market, now=now,
+                                                      exit_models=paths.get(key, {}))
+                if (not decision.get("exit_trained") or not combined_strategy.confident(decision)
+                        or decision["trigger"] != row["trigger"] or decision["dynamic_trend"] != row["dynamic_trend"]
                         or decision["signal"] != "BUY" or decision["trend_up"] != row["trend_up"]):
                     return Decimal(0)
             else:
@@ -171,7 +183,11 @@ def confirm(
         if (not decision["admitted"] or decision["horizon_minutes"] != minutes or book.free_quote < limit
                 or decision["signal_ms"] != row["signal_ms"] or limit > budget):
             return Decimal(0)
-        return safe_size(book, limit, settings.stop_loss)
+        quantity = safe_size(book, limit, settings.stop_loss)
+        if combined and prediction is not None and quantity:
+            prediction.update({k: decision[k] for k in ("wins", "median_net_usdt", "estimated_net_usdt",
+                                                         "horizon_minutes")}, observed_ms=now)
+        return quantity
     if book.free_quote < budget or _depth_block(book, cfg):
         return Decimal(0)
     decision = assess(meta, history, cfg, book, scanner_estimator=estimator)
@@ -199,7 +215,6 @@ def exit_reason(state, book: MarketSnapshot, settings: Settings, now: int, histo
     closes = [bar.close for bar in history]
     if analyze(closes, 9, 21).signal == "SELL":
         return "Sinyal SELL SMA 9/21."
-    features = _features(closes, _trend_gap(closes, history[-1].close_time + 1))
-    if features[0] <= -20 or features[2] < -features[3] / 2:
-        return "Tren melemah atau momentum 5 menit turun 0,2%."
+    if momentum_exit(closes):
+        return MOMENTUM_EXIT
     return None

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from .adaptive_model import _trend_gap
+from .combined_exit import TARGET
 from .horizon_rules import enabled as opportunities_enabled, recovery_ok
 from .live_worker import FEE_RESERVE, _size
 from .scalping_paper import _expected_close
@@ -13,7 +14,6 @@ from .strategy import analyze
 
 STAGES = (15, 30, 60, 120)
 COMBINED_STAGES = (*STAGES, 180, 240)
-TARGET = Decimal("0.002")
 FAST_EXIT = "Fast Profit · Target bersih 0,002 USDT tercapai."
 MINUTE = 60_000
 REVIEW_GRACE_MS = 30_000
@@ -74,6 +74,11 @@ class Hold:
     trigger: str | None = None
     exit_policy: str | None = None
     defer_until_ms: int | None = None
+    horizon_minutes: int | None = None
+
+    @property
+    def profit_lock(self) -> bool:
+        return self.exit_policy == "fast" or (self.exit_policy == "adaptive" and self.horizon_minutes is not None)
 
     def can_recover(self, net: Decimal | None, basis: Decimal) -> bool:
         """Allow a new recovery only at the original 15-minute review."""
@@ -101,6 +106,7 @@ class Hold:
         maximum = self.maximum(opened_ms) if opened_ms else (240 if combined else 120 if enabled else 15)
         return dict(adaptive_hold=enabled, hold_minutes=self.minutes, max_hold_minutes=maximum,
                     combined=combined, trigger=self.trigger, exit_policy=self.exit_policy,
+                    entry_horizon_minutes=self.horizon_minutes, profit_lock=self.profit_lock,
                     sell_defer_until_ms=self.defer_until_ms,
                     hold_deadline_ms=self.deadline(opened_ms) if opened_ms else None, hold_note=self.note,
                     recovery_enabled=self.recovery_enabled if opened_ms else enabled and opportunities_enabled(),
@@ -122,14 +128,21 @@ def read_hold(db, state) -> Hold:
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='multi_combined_entries'").fetchone():
                 policy = db.execute("""SELECT trigger,exit_policy,defer_until_ms FROM multi_combined_entries
                                        WHERE signal_ms=?""", (state.last_signal_ms,)).fetchone()
+            horizon = None
             if policy:
                 row = db.execute("""SELECT minutes,pilot_end_ms,note,net FROM multi_long_hold_events
                                     WHERE signal_ms=? ORDER BY minutes DESC LIMIT 1""",
                                  (state.last_signal_ms,)).fetchone() or row
+                # Older positions have no prediction record and keep their original SELL rules.
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='multi_entry_predictions'").fetchone():
+                    prediction = db.execute("SELECT horizon_minutes FROM multi_entry_predictions WHERE signal_ms=?",
+                                            (state.last_signal_ms,)).fetchone()
+                    if prediction and prediction[0] in COMBINED_STAGES:
+                        horizon = prediction[0]
             minutes, end, note, net = row
             active = (eligible and minutes == 30 and net is not None and Decimal(net) <= 0
                       and not state.exit_reason)
-            return Hold(minutes, end, note, eligible, active, *(policy or (None, None, None)))
+            return Hold(minutes, end, note, eligible, active, *(policy or (None, None, None)), horizon_minutes=horizon)
     # Legacy positions never acquire an extension on upgrade.
     return Hold()
 

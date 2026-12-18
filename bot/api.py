@@ -553,7 +553,7 @@ def _public_live_status(store: LiveStore, settings: Settings) -> dict:
         result["effective_limits"] = dict(pilot=True, order_limit_usdt=format(order_cap, "f"),
                                           max_daily_loss_usdt=format(loss_cap, "f"), max_daily_buy_orders=quota)
         multi = Ledger(store.path).report(now)
-        multi.update(display(research_directory(), now))
+        multi.update(display(research_directory(), now, cooldowns=multi["cooldowns"]))
         result.update(multi=multi, daily_buy_orders=multi["daily_buys"], daily_halted=multi["halted"],
                       pending=result["pending"] or multi["pending"])
     return result

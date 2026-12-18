@@ -5,7 +5,7 @@ import json
 import sqlite3
 from contextlib import closing
 
-from . import combined_models
+from . import combined_models, exit_learning
 from .combined_strategy import evaluate
 from .paper180_bank import PaperBank, save_model
 from .scalping_paper import _expected_close
@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS signals (
 );
 """
 _FIELDS = ("market", "signal_ms", "trigger", "reason", "admitted", "dynamic_trend",
-           "horizon_minutes", "estimated_net_usdt")
+           "horizon_minutes", "estimated_net_usdt", "wins", "median_net_usdt", "exit_trained")
 
 
 def _encode(value):
@@ -76,7 +76,8 @@ def read_report(directory, now, *, history=False):
         status = "finished"
     elif not 0 <= now - data["last_observed_ms"] <= 25_000:
         status = "stale"
-    elif stats.get("reason") or not stats.get("ready") or stats["long_ready"] < stats["shortlisted"]:
+    elif (stats.get("reason") or not stats.get("ready") or stats["long_ready"] < stats["shortlisted"]
+          or stats.get("exit_ready", 0) < stats["shortlisted"]):
         status = "partial"
     else:
         status = "running"
@@ -92,16 +93,23 @@ class CombinedBank(PaperBank):
         self.path = directory / combined_models.FILENAME
 
     def _read(self, missing):
-        return combined_models.load_models(self.path, missing, self.bank.cutoff)
+        models = combined_models.load_models(self.path, missing, self.bank.cutoff)
+        paths = exit_learning.load_paths(self.path.parent, missing, self.bank.cutoff)
+        return {key: (value, paths[key]) for key, value in models.items() if key in paths}
+
+    def _active(self):
+        return ({name: value for (name, _), (value, _) in self.models.items()},
+                {name: model for (name, _), (_, model) in self.models.items() if model is not None})
 
     async def _train(self, pair):
         bars = await self.history(pair)
+        trained = await asyncio.to_thread(exit_learning.save_paths, self.path.parent, pair, bars, self.bank.cutoff)
         models = await asyncio.to_thread(combined_models.save_models, self.path, pair, bars, self.bank.cutoff)
         await asyncio.to_thread(save_model, self.paper_path, pair, bars, self.bank.cutoff)
-        return models
+        return models, trained
 
 
-def rank(scanner, extra, long_models, names, pairs, books, candles, now):
+def rank(scanner, extra, long_models, names, pairs, books, candles, now, *, paths):
     fresh, rows = scanner.scan(books, candles, now, markets=tuple(n for n in names if n in scanner.models))
     for row in rows:
         name = row["market"]
@@ -111,7 +119,7 @@ def rank(scanner, extra, long_models, names, pairs, books, candles, now):
         try:
             models = {**extra.get(name, {}), **long_models.get(name, {})}
             result = evaluate(scanner.models[name], scanner.estimators[name], models, candles[name],
-                              scanner.config, fresh[name], market=name, now=now)
+                              scanner.config, fresh[name], market=name, now=now, exit_models=paths.get(name, {}))
             row.update(result)
         except (ArithmeticError, ValueError, KeyError, TypeError):
             row.update(admitted=False, status="invalid", reason="Model atau data strategi tidak valid.")
@@ -128,10 +136,12 @@ class CombinedScan:
     async def observe(self, feed, now, names, books, candles, extra, coverage):
         scanner = self.bank.scanner
         active = [name for name in names if name in scanner.estimators]
-        long_models = await self.models.sync(feed.pairs, active, now)
-        rows = await asyncio.to_thread(rank, scanner, extra, long_models, names, feed.pairs, books, candles, now)
+        long_models, paths = await self.models.sync(feed.pairs, active, now)
+        rows = await asyncio.to_thread(rank, scanner, extra, long_models, names, feed.pairs, books, candles, now,
+                                       paths=paths)
         readiness = self.readiness.measure(feed, names, rows, scanner.estimators, extra, books, candles, now)
-        stats = dict(coverage, shortlisted=len(names), ready=sum(r["status"] == "ready" for r in rows),
+        stats = dict(coverage, shortlisted=len(names), exit_ready=len(paths),
+                     ready=sum(r["status"] == "ready" and r["market"] in paths for r in rows),
                      horizon_ready=len(names) - readiness["missing_horizons"], readiness=readiness,
                      model180_ready=sum(180 in m for m in long_models.values()),
                      model240_ready=sum(240 in m for m in long_models.values()),

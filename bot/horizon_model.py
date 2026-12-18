@@ -5,7 +5,7 @@ from decimal import Decimal
 from math import isfinite, sqrt
 from statistics import fmean
 
-from .adaptive_model import _HISTORY, _MIN_WINS, _NEIGHBORS, _features, _trend_gap
+from .adaptive_model import _HISTORY, _MIN_WINS, _NEIGHBORS, _features, _robust_net, _trend_gap
 from .aggressive_paper_filters import _validate_model
 from .breakeven_model import AnalogExample, MoveEstimator, fit_move_estimator
 from .forward_paper import ForwardConfig
@@ -107,6 +107,7 @@ def _volatility(prices: list[Decimal], minutes: int) -> float:
 def forecasts(
     models: dict[int, MoveEstimator], history: list[Candle], config: ForwardConfig, book: MarketSnapshot,
     *, horizons: tuple[int, ...] = HORIZONS, breakout: bool = False, dynamic_trend: bool = False,
+    combined: bool = False,
 ) -> list[dict]:
     """Recompute entry gates and net estimates against this particular executable quote."""
     bars = history[-100:]
@@ -146,6 +147,8 @@ def forecasts(
             volatility_bps=volatility, volatility_ok=2 * volatility >= float(hurdle),
             required_rise_bps=float(hurdle), admitted=False,
         )
+        if combined:
+            result.update(wins=None, median_net_usdt=None)
         results.append(result)
         model = models.get(minutes)
         if model is None:
@@ -157,12 +160,11 @@ def forecasts(
         if len(nearest) != _NEIGHBORS:
             raise ValueError("Incomplete horizon neighborhood.")
         returns = [(row.move_bps - hurdle) / (BPS + hurdle) for row in nearest]
-        wins = sum(net > 0 for net in returns)
-        # A single extreme winner cannot make the other 24 losses look profitable.
-        expected = config.order_limit * (sum(returns) - max(returns)) / (len(returns) - 1)
-        if not isfinite(float(expected)):
-            raise ValueError("Invalid horizon net forecast.")
-        result.update(neighbors=len(returns), probability=wins / len(returns), estimated_net_usdt=float(expected))
+        net = _robust_net(returns, config.order_limit)
+        result.update(neighbors=net["neighbors"], probability=net["probability"],
+                      estimated_net_usdt=net["estimated_net_usdt"])
+        if combined:
+            result.update(wins=net["wins"], median_net_usdt=net["median_net_usdt"])
         if signal != "BUY" or signal_ms < config.started_ms:
             reason = "Menunggu sinyal BUY SMA 9/21 lima menit."
         elif signal_ms + 1 + duration > config.ends_ms:
@@ -175,9 +177,9 @@ def forecasts(
             reason = "Tren satu jam mendatar atau turun."
         elif not result["volatility_ok"]:
             reason = f"Volatilitas {minutes} menit terlalu rendah untuk menutup biaya."
-        elif expected <= 0:
+        elif net["estimated_net_usdt"] <= 0:
             reason = f"Estimasi laba bersih {minutes} menit tidak positif."
-        elif wins < _MIN_WINS:
+        elif net["wins"] < _MIN_WINS:
             reason = "Kurang dari tiga pembanding menghasilkan laba bersih."
         else:
             result["admitted"] = True

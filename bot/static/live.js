@@ -87,6 +87,13 @@
     field(name).dataset.pnl = valid && value > 0 ? "gain" : valid && value < 0 ? "loss" : "flat";
   }
 
+  function comparison(score) {
+    const wins = score?.wins;
+    const median = score?.median_net_usdt;
+    if (!Number.isInteger(wins) || wins < 0 || wins > 25 || !Number.isFinite(median)) return null;
+    return { wins: `${wins}/25 pembanding untung`, median: `Median ${netFormat.format(median)} USDT` };
+  }
+
   function detail(cell, value) {
     const note = document.createElement("small");
     note.className = "execution";
@@ -155,6 +162,14 @@
       action.textContent = order.side === "BUY" ? "Beli" : "Jual";
       const status = addCell(row, orderLabels[order.status] || "Status belum tersedia");
       if (multi && order.reason) detail(status, order.reason);
+      const prediction = multi && order.side === "BUY" ? order.prediction : null;
+      const score = comparison(prediction);
+      if (score && Number.isFinite(prediction.observed_ms) && Number.isInteger(prediction.horizon_minutes)
+          && Number.isFinite(prediction.estimated_net_usdt)) {
+        detail(status, `Verifikasi BUY · ${date(prediction.observed_ms)} WIB`);
+        detail(status, `Estimasi neto ${prediction.horizon_minutes} menit · ${netFormat.format(prediction.estimated_net_usdt)} USDT`);
+        detail(status, `${score.wins} · ${score.median}`);
+      }
       if (order.order_id || order.status === "closed_without_record") {
         const reference = document.createElement("small");
         reference.className = "execution";
@@ -243,6 +258,12 @@
     const assessments = Array.isArray(multi?.last_decisions) ? multi.last_decisions : [];
     field("strategy").hidden = field("strategy-link").hidden = !combined;
     field("assessments").hidden = field("assessments-link").hidden = !combined;
+    const cooldowns = Object.entries(multi?.cooldowns ?? {})
+      .filter(([, until]) => Number.isFinite(until) && until > Date.now())
+      .sort(([, a], [, b]) => a - b)
+      .map(([market, until]) => `${market} hingga ${date(until)} WIB`);
+    field("cooldowns").hidden = !combined || !cooldowns.length;
+    text("cooldowns", cooldowns.length ? `Jeda BUY setelah rugi · ${cooldowns.join(" · ")}` : "");
     if (!combined) return;
 
     text("strategy-scope", rules.length ? `${rules.length} aturan terkonfigurasi` : "Menunggu daftar aturan");
@@ -280,6 +301,8 @@
       const reason = document.createElement("small");
       reason.textContent = item.reason || "—";
       analysis.append(trigger, verdict, reason);
+      const score = item.exit_trained === true ? comparison(item) : null;
+      if (score) detail(analysis, `Simulasi aturan SELL · ${score.wins} · ${score.median}`);
       const estimate = document.createElement("div");
       estimate.className = "pnl-value";
       const net = item.estimated_net_usdt;
@@ -324,10 +347,11 @@
       const ratio = n => fresh && total > 0 && Number.isInteger(n) ? `${n} / ${total}` : "—";
       text("model-180", ratio(coverage?.model180_ready));
       text("model-240", ratio(coverage?.model240_ready));
-      text("model-complete", ratio(coverage?.long_ready));
+      text("model-exit", ratio(coverage?.exit_ready));
+      text("model-complete", `Enam horizon lengkap · ${ratio(coverage?.long_ready)}`);
     }
     text("forecast-policy", combined
-      ? "AI Multi-Horizon · 15, 30, 60, 120, 180 dan 240 menit. Ukuran BUY mengikuti volume yang tersedia."
+      ? "AI Multi-Horizon · 15, 30, 60, 120, 180 dan 240 menit. Minimal 15 dari 25 pembanding untung (60%). Median dan estimasi laba setelah biaya harus positif."
       : horizons
       ? `AI Multi-Horizon · 15, 30, 60 dan 120 menit. Ukuran BUY menyesuaikan volume. Model lengkap untuk ${coverage?.horizon_ready ?? 0} kandidat.`
       : "Estimasi bersih berdasarkan 15 menit.");
@@ -342,6 +366,10 @@
     text("universe", coverage?.total == null ? "" : `${coverage.total} pasangan USDT`);
     const probability = row?.probability;
     text("probability", probability != null && probability >= 0 && probability <= 1 ? percent.format(probability) : "—");
+    const score = combined && row?.exit_trained === true ? comparison(row) : null;
+    field("wins").hidden = field("median").hidden = !score;
+    text("wins", score?.wins ?? "");
+    text("median", score?.median ?? "");
     pnl("expected", row?.estimated_net_usdt);
     text("reason", finished || closing ? "Jendela BUY sudah ditutup untuk periode ini."
       : !fresh ? "Menunggu data scanner terkini."
@@ -371,6 +399,13 @@
     const policy = { fast: "Fast Profit Exit", adaptive: "Adaptive SELL" }[multi.exit_policy];
     field("exit-policy").hidden = !policy;
     text("exit-policy", [multi.trigger, policy].filter(Boolean).join(" · "));
+    const entryPolicy = [];
+    if (Number.isInteger(multi.entry_horizon_minutes)) {
+      entryPolicy.push(`Prediksi saat BUY ${multi.entry_horizon_minutes} menit`);
+    }
+    if (multi.profit_lock === true) entryPolicy.push("Profit Lock aktif");
+    field("entry-policy").hidden = !entryPolicy.length;
+    text("entry-policy", entryPolicy.join(" · "));
     const deadline = defer ?? (adaptive ? multi.hold_deadline_ms : opened + 15 * 60_000);
     const label = defer ? "Batas penundaan Adaptive SELL" : multi.recovery_active ? "Adaptive Recovery · menit 30"
       : review ? `Evaluasi menit ke-${minutes}` : `Batas SELL · ${maximum} menit`;
@@ -506,6 +541,7 @@
         if (snapshot?.multi) {
           renderScanner({});
           renderStrategies(null);
+          field("entry-policy").hidden = true;
           field("mode").dataset.state = "offline";
           text("mode", "Status tertunda");
         }

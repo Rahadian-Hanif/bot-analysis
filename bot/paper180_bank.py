@@ -97,4 +97,7 @@ class PaperBank:
                     self.job = key, asyncio.create_task(self._train(desired[key]))
                     self.next_start = now + 300_000
                     break
+        return self._active()
+
+    def _active(self):
         return {n: models for (n, _), models in self.models.items() if 180 in models}

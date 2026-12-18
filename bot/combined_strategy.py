@@ -4,7 +4,7 @@ import os
 from dataclasses import replace
 from math import isfinite
 
-from .adaptive_model import _MIN_WINS, _NEIGHBORS, assess
+from .adaptive_model import _NEIGHBORS, assess
 from .forward_paper import ForwardConfig
 from .hold_model import _trend
 from .horizon_model import HORIZONS, forecasts
@@ -25,11 +25,29 @@ FAST_TRIGGERS = (_SPIKE, _FAST)
 TRIGGERS = (_STANDARD, _QUARTER, *FAST_TRIGGERS)
 _QUARTER_MARKETS = {"BTC/USDT", "DOGE/USDT", "PEPE/USDT"}
 _LONGER = (*HORIZONS, 180, 240)
-_FIELDS = ("neighbors", "probability", "estimated_net_usdt", "volatility_ok", "admitted", "reason")
+_FIELDS = ("neighbors", "wins", "probability", "estimated_net_usdt", "median_net_usdt",
+           "volatility_ok", "admitted", "reason")
+MIN_WINS = 15
 
 
 def enabled() -> bool:
     return os.getenv("LIVE_MULTI_COMBINED", "off").strip().lower() == "on"
+
+
+def _positive(value) -> bool:
+    return (type(value) is int or type(value) is float and isfinite(value)) and value > 0
+
+
+def confident(choice: dict) -> bool:
+    """Require an internally consistent, profitable 25-neighbor distribution."""
+    if not isinstance(choice, dict):
+        return False
+    wins = choice.get("wins")
+    return (type(choice.get("neighbors")) is int and choice["neighbors"] == _NEIGHBORS
+            and type(wins) is int and MIN_WINS <= wins <= _NEIGHBORS
+            and type(choice.get("probability")) in (int, float)
+            and choice["probability"] == wins / _NEIGHBORS
+            and _positive(choice.get("median_net_usdt")) and _positive(choice.get("estimated_net_usdt")))
 
 
 def _trigger(history, prices, market):
@@ -54,7 +72,7 @@ def _trigger(history, prices, market):
 
 def evaluate(
     meta, estimator, models, history: list[Candle], config: ForwardConfig, book: MarketSnapshot,
-    *, market: str | None = None, now: int | None = None,
+    *, market: str | None = None, now: int | None = None, exit_models=None,
 ) -> dict:
     """Rebuild the trigger and price all horizons from the caller's own snapshot."""
     history = history[-100:]
@@ -71,8 +89,8 @@ def evaluate(
     breakout = trigger is not None and trigger != _STANDARD
     limit = sized_limit(book, config.order_limit, config.stop_loss)
     sized = replace(config, order_limit=limit) if limit else config
-    base = assess(meta, history, sized, book, scanner_estimator=estimator, breakout=breakout)
-    current = dict(minutes=15, **{key: base[key] for key in _FIELDS})
+    base = assess(meta, history, sized, book, scanner_estimator=estimator, breakout=breakout, combined=True)
+    current = dict(minutes=15, **{key: base.get(key) for key in _FIELDS})
     choices = [current]
     block = None
     if not trigger:
@@ -90,27 +108,42 @@ def evaluate(
         # Only longer models were trained on both trend directions. The
         # original 15m model always retains its strict positive trend gate.
         choices.extend(forecasts(models or {}, history, sized, book, horizons=_LONGER,
-                                 breakout=breakout, dynamic_trend=dynamic))
+                                 breakout=breakout, dynamic_trend=dynamic, combined=True))
     if block:
         current.update(admitted=False, reason=block)
+    if trigger and exit_models is not None:
+        from .exit_learning import rescore
+
+        rescore(choices, exit_models, prices, close, sized, book, adaptive=trigger not in FAST_TRIGGERS)
+    rejected = []
     for choice in choices:
-        if not choice["admitted"]:
+        if choice.get("admitted") is not True:
+            choice["admitted"] = False
             continue
         if observed + choice["minutes"] * 60_000 >= config.ends_ms:
             choice.update(admitted=False, reason="Sisa waktu pilot tidak cukup.")
         elif (not trigger or base["regime"] != "bullish" or not choice["volatility_ok"]
-              or not (base["trend_up"] or (dynamic and choice["minutes"] > 15))
-              or choice["neighbors"] != _NEIGHBORS or not _MIN_WINS / _NEIGHBORS <= choice["probability"] <= 1
-              or not isfinite(choice["estimated_net_usdt"]) or choice["estimated_net_usdt"] <= 0):
+              or not (base["trend_up"] or (dynamic and choice["minutes"] > 15))):
             choice.update(admitted=False, reason="Skor, tren atau estimasi bersih belum memenuhi syarat.")
+        elif exit_models is not None and choice.get("exit_trained") is not True:
+            choice.update(admitted=False, reason="Menunggu model yang mengikuti aturan SELL.")
+        elif not confident(choice):
+            choice.update(admitted=False, reason=(
+                f"{choice['minutes']} menit perlu ≥{MIN_WINS}/{_NEIGHBORS} pembanding untung "
+                "serta median dan estimasi bersih positif."
+            ))
+            rejected.append(choice)
     selected = current
     if not current["admitted"]:
+        # Show the failing confidence gate if all otherwise eligible horizons failed.
+        fallback = rejected[0] if rejected else current
         selected = max((f for f in choices[1:] if f["admitted"]),
-                       key=lambda f: f["estimated_net_usdt"], default=current)
+                       key=lambda f: f["estimated_net_usdt"], default=fallback)
     result = dict(base, trigger=trigger, dynamic_trend=dynamic, signal=signal, forecasts=choices,
                   horizon_minutes=selected["minutes"], order_limit_usdt=str(limit),
+                  exit_trained=selected.get("exit_trained") is True,
                   volatility_bps=selected.get("volatility_bps", base["volatility_bps"]))
-    result.update({key: selected[key] for key in _FIELDS})
+    result.update({key: selected.get(key) for key in _FIELDS})
     if result["admitted"]:
         note = " · tren 15 menit pulih" if dynamic else ""
         result["reason"] = (f"{trigger}{note} · estimasi bersih {selected['minutes']} menit lolos. "

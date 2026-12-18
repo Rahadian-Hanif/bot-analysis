@@ -33,7 +33,7 @@
   <script src="/static/signal_quality.js?v=1" defer></script>
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
-  <script src="/static/live.js?v=15" defer></script>
+  <script src="/static/live.js?v=16" defer></script>
   <script src="/static/live_insights.js?v=2" defer></script>
   <script src="/static/live_watch.js?v=2" defer></script>
   <script src="/static/live_reconciliation.js?v=2" defer></script>
@@ -1441,6 +1441,7 @@
           <p id="trading-buy-toggle-note" class="subtle" hidden>Jeda BUY menghentikan pembelian baru. Proteksi SELL tetap berjalan. Order yang sudah dikirim tetap diperiksa.</p>
           <p id="trading-buy-paused" hidden>BUY dijeda.</p>
           <p id="trading-worker-message" class="subtle"></p>
+          <p id="trading-cooldowns" hidden></p>
           <p id="trading-pilot" class="subtle" hidden></p>
           <p id="trading-pending" class="subtle" hidden>Menunggu konfirmasi status order terakhir dari Tokocrypto.</p>
           <p id="trading-fee-pending" class="subtle" hidden>Biaya BUY belum final. Jumlah aset dan hasil masih sementara. BUY baru dijeda sampai biaya terkonfirmasi.</p>
@@ -1467,6 +1468,7 @@
             <dd id="trading-opened" class="subtle"></dd>
             <dd id="trading-hold-max" class="subtle" hidden></dd>
             <dd id="trading-exit-policy" class="subtle" hidden></dd>
+            <dd id="trading-entry-policy" class="subtle" hidden></dd>
           </div>
         </dl>
         <p id="trading-hold-note" class="live-report-note" hidden></p>
@@ -1516,15 +1518,15 @@
         <dl class="order-preview-values">
           <div><dt>Kandidat utama</dt><dd id="trading-candidate">—</dd><dd id="trading-signal" class="subtle"></dd></div>
           <div><dt>Siap dinilai</dt><dd id="trading-ready">—</dd><dd id="trading-universe" class="subtle"></dd></div>
-          <div><dt>Frekuensi untung historis</dt><dd id="trading-probability">—</dd></div>
-          <div><dt id="trading-expected-label">Estimasi neto</dt><dd id="trading-expected" class="pnl-value">—</dd></div>
+          <div><dt>Frekuensi untung historis</dt><dd id="trading-probability">—</dd><dd id="trading-wins" class="subtle" hidden></dd></div>
+          <div><dt id="trading-expected-label">Estimasi neto</dt><dd id="trading-expected" class="pnl-value">—</dd><dd id="trading-median" class="subtle" hidden></dd></div>
         </dl>
         <p id="trading-reason" class="live-report-note"></p>
         <scanner-readiness id="trading-readiness" hidden></scanner-readiness>
         <dl id="trading-long-models" class="order-preview-values" aria-label="Kesiapan model untuk kandidat saat ini" hidden>
           <div><dt>Model 180 menit</dt><dd id="trading-model-180">—</dd></div>
           <div><dt>Model 240 menit</dt><dd id="trading-model-240">—</dd></div>
-          <div><dt>Keenam model tersedia</dt><dd id="trading-model-complete">—</dd></div>
+          <div><dt>Model aturan SELL siap</dt><dd id="trading-model-exit">—</dd><dd id="trading-model-complete" class="subtle"></dd></div>
         </dl>
         <p class="subtle live-report-note">BUY otomatis hanya jika sinyal, likuiditas dan risiko lolos pemeriksaan. <span id="trading-forecast-policy"></span><span id="trading-hold-estimate" hidden> Durasi estimasi tidak menentukan waktu SELL.</span> Hasil aktual bisa berbeda.</p>
       </section>
@@ -1534,7 +1536,7 @@
           <h2 id="trading-assessments-title">Riwayat sinyal scanner</h2>
           <span class="subtle">Waktu penilaian dalam WIB</span>
         </div>
-        <p class="subtle live-report-note">Estimasi neto sudah memperhitungkan biaya. Sinyal yang lolos masih menunggu verifikasi sebelum BUY. Lihat transaksi yang terisi di bagian order riil.</p>
+        <p class="subtle live-report-note">Scanner dapat memperbarui estimasi setelah sinyal muncul. Lihat hasil verifikasi sebelum BUY dan laba rugi aktual di bagian order riil.</p>
         <p class="live-report-note" id="trading-assessments-empty">Belum ada sinyal untuk ditampilkan.</p>
         <ol id="trading-decisions" tabindex="0" aria-label="Keputusan scanner terbaru" hidden></ol>
       </section>

@@ -10,7 +10,8 @@ import sqlite3
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+from math import isfinite
 from pathlib import Path
 
 from .horizon_rules import enabled as opportunities_enabled
@@ -22,13 +23,14 @@ from .live_store import (
 )
 from .live_worker import FEE_RESERVE, JAKARTA, TERMINAL, _size
 from .multi_hold import (
-    COMBINED_SCHEMA, FAST_EXIT, HOLD_SCHEMA, LONG_HOLD_SCHEMA, MINUTE, RECOVERY_SCHEMA, REVIEW_GRACE_MS,
+    COMBINED_SCHEMA, COMBINED_STAGES, FAST_EXIT, HOLD_SCHEMA, LONG_HOLD_SCHEMA, MINUTE, RECOVERY_SCHEMA, REVIEW_GRACE_MS,
     TARGET, Hold, adaptive_enabled, combined_enabled, read_hold,
 )
 
 
 _ZERO = Decimal(0)
 _MARK_MS = 15_000
+_COOLDOWN_MS = 30 * MINUTE
 _FILL = ("executed_qty", "executed_quote", "commission_base", "commission_quote")
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS multi_state (
@@ -54,6 +56,15 @@ _SCHEMA = (
     )""",
     "CREATE UNIQUE INDEX IF NOT EXISTS multi_pending ON multi_orders(status) WHERE status='pending'",
     "CREATE INDEX IF NOT EXISTS multi_fills ON multi_orders(filled_day,side)",
+    """CREATE TABLE IF NOT EXISTS multi_sell_confirmations (
+        client_id TEXT PRIMARY KEY REFERENCES multi_orders(client_id),
+        confirmed_ms INTEGER NOT NULL CHECK(confirmed_ms > 0)
+    )""",
+    """CREATE TABLE IF NOT EXISTS multi_entry_predictions (
+        signal_ms INTEGER PRIMARY KEY REFERENCES multi_orders(signal_ms),
+        horizon_minutes INTEGER NOT NULL, wins INTEGER NOT NULL,
+        median_net_usdt REAL NOT NULL, estimated_net_usdt REAL NOT NULL, observed_ms INTEGER NOT NULL
+    )""",
     """CREATE TABLE IF NOT EXISTS multi_deferred (
         client_id TEXT PRIMARY KEY REFERENCES multi_orders(client_id),
         quantity TEXT NOT NULL, cost TEXT NOT NULL, realized TEXT NOT NULL,
@@ -188,7 +199,60 @@ def _controls(db, now, revision, side):
     return live
 
 
-def _check_buy(db, state, live, now, signal_ms):
+def _has_table(db, name):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
+def _cooldowns(db, now: int) -> dict[str, int]:
+    if not combined_enabled():
+        return {}
+    _day(now)
+    # A partial SELL can be terminal as "expired" or "canceled". Read the
+    # current realized result so a BUY fee correction also corrects this gate.
+    # Pre-upgrade receipts have submission time but no confirmation time.
+    if _has_table(db, "multi_sell_confirmations"):
+        sales = db.execute("""SELECT market, max(created_ms, coalesce(submitted_ms,0),
+                            coalesce(confirmed_ms,0)) AS stamp, realized_usdt FROM multi_orders
+                            LEFT JOIN multi_sell_confirmations USING(client_id)
+                            WHERE side='SELL' AND realized_usdt IS NOT NULL AND stamp>?""", (now - _COOLDOWN_MS,))
+    else:
+        sales = db.execute("""SELECT market, coalesce(submitted_ms,created_ms) AS stamp, realized_usdt
+                            FROM multi_orders WHERE side='SELL' AND realized_usdt IS NOT NULL
+                            AND stamp>?""", (now - _COOLDOWN_MS,))
+    until = {}
+    for market, stamp, net in sales:
+        try:
+            realized = Decimal(net)
+        except InvalidOperation as error:
+            raise ValueError("Nilai hasil SELL tidak valid.") from error
+        if not realized.is_finite() or type(stamp) is not int or stamp <= 0:
+            raise ValueError("Catatan SELL tidak valid.")
+        if realized < 0:
+            until[market] = max(until.get(market, 0), stamp + _COOLDOWN_MS)
+    return until
+
+
+def _record_prediction(db, signal_ms, now, pilot_end_ms, prediction):
+    from .adaptive_model import _NEIGHBORS
+    from .combined_strategy import MIN_WINS
+
+    if not isinstance(prediction, dict):
+        raise ValueError("Prediksi BUY tidak valid.")
+    horizon, wins = prediction.get("horizon_minutes"), prediction.get("wins")
+    median, expected = prediction.get("median_net_usdt"), prediction.get("estimated_net_usdt")
+    observed = prediction.get("observed_ms")
+    if (type(horizon) is not int or horizon not in COMBINED_STAGES
+            or now + horizon * MINUTE > pilot_end_ms
+            or type(wins) is not int or not MIN_WINS <= wins <= _NEIGHBORS
+            or type(observed) is not int or observed <= signal_ms or not 0 <= now - observed <= 25_000
+            or any(type(n) not in (float, int) or not isfinite(n) or n <= 0 for n in (median, expected))):
+        raise ValueError("Prediksi BUY kedaluwarsa atau belum memenuhi syarat.")
+    db.execute("""INSERT INTO multi_entry_predictions
+                (signal_ms,horizon_minutes,wins,median_net_usdt,estimated_net_usdt,observed_ms)
+                VALUES(?,?,?,?,?,?)""", (signal_ms, horizon, wins, median, expected, observed))
+
+
+def _check_buy(db, state, live, now, signal_ms, market):
     if (state.market or state.halted or _deferred(db) or state.day != _day(now) or state.equity is None
             or not state.marked_ms or not 0 <= now - state.marked_ms <= _MARK_MS):
         raise ValueError("Posisi masih terbuka atau acuan risiko belum valid.")
@@ -198,6 +262,8 @@ def _check_buy(db, state, live, now, signal_ms):
         raise ValueError("Menunggu sinyal baru dari candle 5 menit yang sudah ditutup.")
     if live.max_daily_buy_orders is not None and state.daily_buys >= live.max_daily_buy_orders:
         raise ValueError("Batas BUY harian tercapai.")
+    if market in _cooldowns(db, now):
+        raise ValueError(f"BUY {market} dijeda selama 30 menit setelah SELL rugi.")
     return Decimal(db.execute("SELECT loss_limit FROM multi_state WHERE id=1").fetchone()[0])
 
 
@@ -220,6 +286,12 @@ class Ledger:
         with closing(self.store._connect(read_only=True)) as db:
             db.execute("BEGIN")
             return _read(db, now)
+
+    def cooldowns(self, now: int) -> dict[str, int]:
+        """Exclusive expiry of each market's loss cooldown, independent of the WIB day."""
+        with closing(self.store._connect(read_only=True)) as db:
+            db.execute("BEGIN")
+            return _cooldowns(db, now)
 
     def deferred(self) -> Order | None:
         with closing(self.store._connect(read_only=True)) as db:
@@ -336,6 +408,7 @@ class Ledger:
         self, now: int, market: str, kind: int, side: str, quantity: Decimal, price: Decimal,
         reason: str, revision: int, *, signal_ms: int | None = None, bid: Decimal | None = None,
         pilot_end_ms: int | None = None, trigger: str | None = None,
+        prediction: dict | None = None,
     ) -> Order:
         if (not isinstance(market, str) or not market.endswith("/USDT") or not market[:-5].isalnum()
                 or market != market.upper() or market == "USDT/USDT" or len(market) > 51
@@ -349,7 +422,7 @@ class Ledger:
             if state.pending or (lot and lot.kind != kind):
                 raise ValueError("Menunggu konfirmasi order atau kecocokan pasar.")
             if side == "BUY":
-                limit = _check_buy(db, state, live, now, signal_ms)
+                limit = _check_buy(db, state, live, now, signal_ms, market)
                 if signal_ms <= (state.last_signal_ms or 0) or not _positive(bid) or bid > price:
                     raise ValueError("Sinyal sudah dipakai atau harga tidak valid.")
                 cost = quantity * price * (1 + FEE_RESERVE)
@@ -365,7 +438,7 @@ class Ledger:
                     raise ValueError("SELL melebihi aset posisi yang dikelola.")
                 if reason == FAST_EXIT:
                     if (state.exit_reason or state.halted or _deferred(db)
-                            or read_hold(db, state).exit_policy != "fast"):
+                            or not read_hold(db, state).profit_lock):
                         raise ValueError("Target laba tidak berlaku untuk posisi ini.")
                 else:
                     db.execute("UPDATE multi_state SET exit_reason=coalesce(exit_reason,?) WHERE id=1", (reason,))
@@ -389,6 +462,10 @@ class Ledger:
                     policy = "fast" if trigger in FAST_TRIGGERS else "adaptive"
                     db.execute("INSERT INTO multi_combined_entries(signal_ms,trigger,exit_policy) VALUES(?,?,?)",
                                (signal_ms, trigger, policy))
+            if prediction is not None:
+                if side != "BUY" or not combined_enabled():
+                    raise ValueError("Prediksi hanya berlaku untuk BUY gabungan.")
+                _record_prediction(db, signal_ms, now, pilot_end_ms, prediction)
             return _order(_find(db, client_id))
 
     def authorize(self, client_id: str, now: int) -> str:
@@ -402,7 +479,7 @@ class Ledger:
             try:
                 live = _controls(db, now, row["revision"], row["side"])
                 if row["side"] == "BUY":
-                    _check_buy(db, _read(db, now), live, now, row["signal_ms"])
+                    _check_buy(db, _read(db, now), live, now, row["signal_ms"], row["market"])
             except ValueError:
                 return "blocked"
             db.execute("UPDATE multi_orders SET submitted_ms=? WHERE client_id=?", (now, client_id))
@@ -517,6 +594,8 @@ class Ledger:
                                (order.market, min(order.created_ms, filled_ms), str(remaining)))
                 else:
                     realized = str(pnl - state.realized)
+                    db.execute("INSERT INTO multi_sell_confirmations(client_id,confirmed_ms) VALUES(?,?)",
+                               (client_id, max(now, filled_ms)))
                     if not remaining or (qty == order.quantity and _dust(db, remaining, order.price)):
                         _close(db)
                     elif order.reason == FAST_EXIT:
@@ -584,12 +663,22 @@ class Ledger:
             db.execute("BEGIN")
             state = _read(db, now)
             fee_pending = _deferred(db) is not None
+            cooldowns = _cooldowns(db, now)
             hold_status = read_hold(db, state).public(state.opened_ms)
-            rows = db.execute("""SELECT market,side,price,quantity,executed_quote,executed_qty,
+            rows = db.execute("""SELECT signal_ms,market,side,price,quantity,executed_quote,executed_qty,
                                commission_base,commission_quote,order_id,created_ms,reason,status,realized_usdt,
                                EXISTS(SELECT 1 FROM multi_deferred d WHERE d.active=1 AND
                                       d.client_id=multi_orders.client_id) AS fee_accounting_pending
                                FROM multi_orders ORDER BY rowid DESC LIMIT 40""").fetchall()
+            predictions = {}
+            if _has_table(db, "multi_entry_predictions"):
+                for row in db.execute("""SELECT * FROM multi_entry_predictions WHERE signal_ms IN
+                                       (SELECT signal_ms FROM multi_orders ORDER BY rowid DESC LIMIT 40)"""):
+                    item = dict(row)
+                    predictions[item.pop("signal_ms")] = item
+            orders = [dict(row) for row in rows]
+            for item in orders:
+                item["prediction"] = predictions.get(item.pop("signal_ms"))
         today = state.day == _day(now)
         pnl = None
         if (today and not state.pending and not fee_pending and state.equity is not None and state.marked_ms
@@ -602,7 +691,7 @@ class Ledger:
             "opened_ms": state.opened_ms, "realized_usdt": str(state.realized), "daily_buys": state.daily_buys,
             "daily_pnl_usdt": pnl, "halted": today and state.halted, "pending": state.pending is not None,
             "marked_ms": state.marked_ms, "last_signal_ms": state.last_signal_ms, "exit_reason": state.exit_reason,
-            "orders": [dict(row) for row in rows],
+            "orders": orders, "cooldowns": cooldowns,
             "holdings": [dict(market=name, kind=lot.kind, quantity=str(lot.quantity), cost_usdt=str(lot.cost))
                          for name, lot in state.holdings.items()],
         }

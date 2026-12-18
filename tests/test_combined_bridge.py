@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from bot.combined_models import FILENAME, load_models, save_models
+from bot.exit_learning import save_paths
 from bot.combined_scan import CombinedScan, publish, read_report
 from bot.full_feed import Public
 from bot.full_models import ModelBank, _fit, freeze
@@ -45,6 +46,9 @@ class CombinedBridgeTests(unittest.IsolatedAsyncioTestCase):
         model = _fit(self.root / "full-models.db", self.pair, _history(outcome), self.cutoff)
         bank = ModelBank(self.root, self.cutoff, Public(AsyncMock()), Scanner(self.config, {_NAME: model}))
         save_models(self.root / FILENAME, self.pair, _bars(2000), self.cutoff)
+        # No adverse low in this positive-control fixture. A drop to 80
+        # would trigger the protective stop before the profitable close.
+        save_paths(self.root, self.pair, [replace(b, low=D(100)) for b in _bars()], self.cutoff)
         scanner = CombinedScan(self.root, bank)
         books = {_NAME: self.book}
         self.store.observe(self.config, _NOW, books, [], [], self.stats)
@@ -71,6 +75,14 @@ class CombinedBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.verify(report, bars=_BARS[:-1]), 0)
         with patch("bot.combined_models.load_models", return_value={}):
             self.assertEqual(self.verify(report), 0)
+        with patch("bot.exit_learning.load_paths", return_value={}):
+            self.assertEqual(self.verify(report), 0)
+        self.assertIsNone(pick(report, _NOW, cooldowns={_NAME: _NOW + 1000}))
+        other = dict(row, market="NEW/USDT")
+        self.assertEqual(pick(dict(report, markets=[row, other]), _NOW,
+                              cooldowns={_NAME: _NOW + 1000}), other)
+        for change in (dict(wins=14, probability=.56), dict(exit_trained=False), dict(median_net_usdt=0)):
+            self.assertIsNone(pick(dict(report, markets=[dict(row, **change)]), _NOW))
         for change in (dict(trigger="SMA 5/13"), dict(kind=3), dict(horizon_minutes=120),
                        dict(dynamic_trend=True), dict(estimated_net_usdt=0), dict(order_limit_usdt="8.01")):
             self.assertEqual(self.verify(dict(report, markets=[dict(row, **change)])), 0)
@@ -145,6 +157,11 @@ class CombinedBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status["max_hold_minutes"], 240)
         self.assertEqual(status["trigger"], "SMA 9/21")
         self.assertEqual(status["exit_policy"], "adaptive")
+        self.assertTrue(status["profit_lock"])
+        saved = status["orders"][0]["prediction"]
+        self.assertEqual(saved["wins"], 25)
+        self.assertEqual(saved["observed_ms"], _NOW)
+        self.assertEqual(saved["horizon_minutes"], status["entry_horizon_minutes"])
 
     async def test_replaced_snapshot_blocks_order_even_if_price_is_unchanged(self):
         status = await self._run_worker(replace_signal=True)

@@ -2,8 +2,8 @@
 
 from dataclasses import asdict
 from decimal import Decimal
-from math import sqrt
-from statistics import fmean
+from math import isfinite, sqrt
+from statistics import fmean, median
 
 from .aggressive_paper_filters import _validate_model
 from .breakeven_model import AnalogExample, MoveEstimator, fit_move_estimator
@@ -83,9 +83,24 @@ def load_estimator(model: dict) -> MoveEstimator:
     return estimator
 
 
+def _robust_net(returns: list[Decimal], limit: Decimal) -> dict:
+    """Summarize one complete neighborhood after spread, fees and slippage."""
+    if len(returns) != _NEIGHBORS or not all(r.is_finite() for r in returns):
+        raise ValueError("Expected 25 finite net returns.")
+    wins = sum(r > 0 for r in returns)
+    # Exclude the best outlier from the mean, but always count all 25 for the
+    # win rate and median, including losses and break-even outcomes.
+    expected = float(limit * (sum(returns) - max(returns)) / (len(returns) - 1))
+    middle = float(limit * median(returns))
+    if not isfinite(expected) or not isfinite(middle):
+        raise ValueError("Invalid net distribution.")
+    return dict(neighbors=len(returns), wins=wins, probability=wins / len(returns),
+                estimated_net_usdt=expected, median_net_usdt=middle)
+
+
 def assess(
     model: dict, candles: list[Candle], config: ForwardConfig, market: MarketSnapshot, *,
-    scanner_estimator: MoveEstimator | None = None, breakout: bool = False,
+    scanner_estimator: MoveEstimator | None = None, breakout: bool = False, combined: bool = False,
 ) -> dict:
     """Only admit fresh BUYs. The scanner also displays indicative forecasts between signals."""
     history = candles[-_HISTORY:]
@@ -120,6 +135,8 @@ def assess(
         "required_rise_bps": float(required), "volatility_ok": volatility_ok,
         "probability": None, "estimated_net_usdt": None, "neighbors": 0, "admitted": False,
     }
+    if combined:
+        result.update(wins=None, median_net_usdt=None)
     signal = analyze(closes, 9, 21).signal
     # A verified scanner breakout replaces only the crossover trigger. The
     # original SELL and every entry gate below take precedence.
@@ -142,11 +159,15 @@ def assess(
     # The hurdle includes the current bid/ask, both fees and symmetric slippage.
     # Net return equals (1 + historical move) / (1 + hurdle) - 1.
     returns = [(row.move_bps - required) / (BPS + required) for row in nearest]
-    wins = sum(value > 0 for value in returns)
-    expected_net = config.order_limit * sum(returns) / len(returns)
-    result.update(
-        probability=wins / len(returns), estimated_net_usdt=float(expected_net), neighbors=len(returns),
-    )
+    if combined:
+        result.update(_robust_net(returns, config.order_limit))
+        wins, expected_net = result["wins"], result["estimated_net_usdt"]
+    else:
+        wins = sum(value > 0 for value in returns)
+        expected_net = config.order_limit * sum(returns) / len(returns)
+        result.update(
+            probability=wins / len(returns), estimated_net_usdt=float(expected_net), neighbors=len(returns),
+        )
     if not cost.within_limit:
         reason = "Kenaikan untuk impas melewati batas biaya."
     elif waiting:

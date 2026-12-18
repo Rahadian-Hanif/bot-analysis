@@ -8,6 +8,7 @@ from decimal import Decimal
 import httpx
 
 from . import live_exchange as venue
+from . import multi_risk, native_stops, settled_risk
 from .combined_exit import MOMENTUM_EXIT, defer_momentum
 from .config import Settings
 from .full_feed import _LIST
@@ -61,6 +62,9 @@ class MultiWorker(LiveWorker):
         self.adaptive = adaptive_enabled()
         self.ledger = Ledger(store.path)
         self.ledger.initialize()
+        self.risk_tiers = settled_risk.mode() == "tiered"
+        native_stops.enabled()  # Validate settings before accepting a live signal.
+        self.stops = native_stops.NativeStops(self)
         self.directory = research_directory()
         self.start = now_ms()
         self.checked = None
@@ -323,6 +327,22 @@ class MultiWorker(LiveWorker):
             else:
                 self.activity("watching", f"{name} belum mencapai target bersih pada bid terverifikasi.")
                 return
+        if state.pending:
+            size = _size(lot.quantity / (1 + FEE_RESERVE), trade.bid, trade)
+            if not size or not trade.bid_quantity or trade.bid_quantity < size:
+                self.activity("watching", f"{name} tetap dilindungi stop-limit sambil menunggu volume jual.")
+                return
+            if state.pending.reason != native_stops.REASON or not await self.stops.release(
+                    client, credentials, state.pending):
+                return
+            # Funds may have been locked, released or filled while cancelling.
+            # Only a verified zero-fill terminal order gets here.
+            trade = await venue.read_market(client, credentials, pair=name, kind=lot.kind)
+            if not trade.account_can_trade or not _valid_quote(trade):
+                raise venue.VenueError(f"{name} menunggu harga baru setelah pembatalan stop-limit.")
+            if reason == FAST_EXIT and not _fast_target(lot, trade, self.settings):
+                self.activity("watching", f"{name} target laba berubah setelah pembatalan stop-limit.")
+                return
         quantity = _size(lot.quantity / (1 + FEE_RESERVE), trade.bid, trade)
         if not quantity:
             self.ledger.close_dust(name, trade)
@@ -362,6 +382,12 @@ class MultiWorker(LiveWorker):
             self.activity("waiting", "Menunggu sinyal baru setelah pemeriksaan terakhir.")
             return
         self.checked = stamp
+        if self.risk_tiers:
+            rating = multi_risk.score(self.store, row, cap, now, control.revision)
+            cap = Decimal(rating["cap_usdt"])
+            if cap <= 0:
+                self.activity("waiting", f"BUY {name} dilewati. {rating['reason']}")
+                return
         listing = await directory(client)
         pair = listing.get(name)
         if not pair or not pair.rules:
@@ -376,6 +402,13 @@ class MultiWorker(LiveWorker):
         if not qty or prediction == {}:
             self.activity("waiting", f"BUY {name} tidak lolos pemeriksaan ulang harga, biaya atau volume.")
             return
+        if self.risk_tiers:
+            verified = dict(row, spread_bps=float((book.ask / book.bid - 1) * 10_000),
+                            wins=(prediction or {}).get("wins"))
+            rating = multi_risk.score(self.store, verified, cap, now, control.revision)
+            if qty * book.ask * (1 + FEE_RESERVE) > Decimal(rating["cap_usdt"]):
+                self.activity("waiting", f"BUY {name} dilewati. Batas risiko turun saat verifikasi.")
+                return
         if name in state.holdings and book.free_base < state.holdings[name].quantity:
             raise venue.VenueError("Saldo aset lebih kecil dari sisa posisi pilot.")
         if (not all(_valid_quote(b) for b in books.values()) or not _valid_quote(book)
@@ -407,17 +440,26 @@ class MultiWorker(LiveWorker):
             pilot_end_ms=report["ends_ms"] if self.adaptive else None, trigger=trigger, prediction=prediction,
         )
         await self._send(client, credentials, order, until)
+        await self.stops.arm(client, credentials)
 
     async def tick(self, client):
         control = self.store.snapshot(multi=True)
         state = self.ledger.snapshot(now_ms())
         self.busy = bool(state.pending or state.market)
         self.exit_due = None
-        if state.pending:
-            await self._reconcile(client, venue.Credentials.from_env(), state.pending)
+        if state.pending and state.pending.reason == native_stops.REASON:
+            if not await self.stops.poll(client, venue.Credentials.from_env(), state, control):
+                return
+            state = self.ledger.snapshot(now_ms())
+        elif state.pending:
+            credentials = venue.Credentials.from_env()
+            await self._reconcile(client, credentials, state.pending)
+            if state.pending.side == "BUY":
+                await self.stops.arm(client, credentials)
             return
         if not control.enabled:
-            self.activity("paused", "Trading multi-koin dijeda termasuk SELL.")
+            self.activity("paused", "Trading dijeda. Stop-limit di bursa tetap berlaku." if state.pending
+                          else "Trading multi-koin dijeda termasuk SELL.")
             return
         credentials = venue.Credentials.from_env()
         if not state.market and (self.store.pending_order() or self.store.deferred_buy()
@@ -447,8 +489,11 @@ class MultiWorker(LiveWorker):
                 await self._exit(client, credentials, state, control, books)
             finally:
                 # A partial SELL may still leave a tradable balance after the fee reserve clears.
-                if deferred and not self.ledger.snapshot().pending:
-                    await self._refresh_fees(client, credentials, deferred)
+                if deferred:
+                    pending = self.ledger.snapshot().pending
+                    if not pending or pending.reason == native_stops.REASON:
+                        await self._refresh_fees(client, credentials, deferred)
+            await self.stops.arm(client, credentials)
         elif deferred:
             self.activity("waiting", "BUY dijeda sampai biaya transaksi sebelumnya terkonfirmasi.")
             await self._refresh_fees(client, credentials, deferred)

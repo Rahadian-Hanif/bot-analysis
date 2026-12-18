@@ -117,7 +117,7 @@ class CombinedBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(view["last_decisions"]), 1)
         self.assertEqual(read_report(self.root, _NOW + 26000)["status"], "stale")
 
-    async def _run_worker(self, *, replace_signal):
+    async def _run_worker(self, *, replace_signal, max_buy=8):
         report = await self.report(112)
         self.assertTrue(pick(report, _NOW))
         store = LiveStore(self.root / "live.db")
@@ -134,7 +134,7 @@ class CombinedBridgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(order["fill_or_kill"])
             self.assertEqual((order["pair"], order["side"]), (_NAME, "BUY"))
             qty = order["quantity"]
-            self.assertLessEqual(qty * order["price"] * D("1.01"), 8)
+            self.assertLessEqual(qty * order["price"] * D("1.01"), max_buy)
             return OrderReport("345", "filled", qty, qty * order["price"], D(0), D(".03"), True, True)
 
         with (patch.dict(os.environ, RESEARCH_DIR=str(self.root), LIVE_SCALPING_PILOT="collect",
@@ -162,6 +162,15 @@ class CombinedBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved["wins"], 25)
         self.assertEqual(saved["observed_ms"], _NOW)
         self.assertEqual(saved["horizon_minutes"], status["entry_horizon_minutes"])
+
+    async def test_new_pair_confirms_under_reduced_budget_with_combined_scanner(self):
+        from bot.multi_risk import report
+
+        with patch.dict(os.environ, LIVE_MULTI_AI_RISK="tiered"):
+            status = await self._run_worker(replace_signal=False, max_buy=6)
+            self.assertEqual(status["market"], _NAME)
+            risk = report(LiveStore(self.root / "live.db"), _SETTINGS, _NOW)["risk"]["latest"]
+            self.assertEqual((risk["level"], risk["cap_usdt"]), ("medium", "6"))
 
     async def test_replaced_snapshot_blocks_order_even_if_price_is_unchanged(self):
         status = await self._run_worker(replace_signal=True)

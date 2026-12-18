@@ -24,25 +24,35 @@ def _decimal(value: Decimal) -> str:
     return format(value.normalize(), "f")
 
 
-def _order_alert(monitor, row, entry, provisional: bool, now: int) -> Alert | None:
+def _order_alert(monitor, row, entry, provisional: bool, now: int, native=None) -> Alert | None:
     market, side = row["market"], row["side"]
     symbol = market.split("/")[0]
     key = f"multi-order:{row['client_id']}"
     title = f"Live multi-koin · {side} {market}"
     stamp = f"Order {_clock(row['created_ms'])}"
     if row["status"] == "pending":
+        # A verified GTC can rest for the entire hold. Keep the cursor behind
+        # it so a subsequent fill or failed reconciliation is still observed.
+        if (native and native["mode"] == "open" and native["executed"] == "0"
+                and native["cancel_ms"] is None):
+            return None
         if now - row["created_ms"] < 60_000:
             return None
         return Alert(f"{key}:pending", f"{title} belum terkonfirmasi.\n{stamp}\nMenunggu status Tokocrypto.")
 
     qty = Decimal(row["executed_qty"])
     if not qty:
+        if native and row["status"] == "canceled":
+            return None  # Expected release before the worker's own exit.
         # Avoid a flood of identical unfilled exit retries for the same position.
         if side == "SELL" and entry:
             key = f"multi-retry:{entry['client_id']}"
         status = {"expired": "kedaluwarsa", "rejected": "ditolak", "canceled": "dibatalkan"}[row["status"]]
         return Alert(f"{key}:{row['status']}", f"{title} {status} tanpa terisi.\n{stamp}")
 
+    confirmed_ms = native["confirmed_ms"] if native else None
+    if confirmed_ms:
+        stamp = f"Konfirmasi SELL {_clock(confirmed_ms)}"
     gross = Decimal(row["executed_quote"])
     status = "terisi penuh" if qty == Decimal(row["quantity"]) else "terisi sebagian"
     if not provisional and notification_exists(monitor, f"{key}:provisional"):
@@ -53,8 +63,8 @@ def _order_alert(monitor, row, entry, provisional: bool, now: int) -> Alert | No
         f"Nilai kotor {gross:.8f} USDT",
     ]
     if side == "SELL":
-        if entry:
-            elapsed = max(0, (row["created_ms"] - entry["created_ms"]) // 1000)
+        if entry and (not native or confirmed_ms):
+            elapsed = max(0, ((confirmed_ms or row["created_ms"]) - entry["created_ms"]) // 1000)
             lines.append(f"Estimasi hold {elapsed // 60} menit {elapsed % 60} detik")
         lines.append(f"Alasan jual · {row['reason']}")
     elif row["reason"].startswith("BUY Gabungan"):
@@ -90,17 +100,26 @@ def _orders(db, monitor, now, last_order, events):
         ORDER BY rowid DESC LIMIT 1
     """, (last_order,)).fetchone()
     deferred = db.execute("SELECT client_id FROM multi_deferred WHERE active=1").fetchone()
+    # The monitor can start before the worker adds the native stop table.
+    has_stops = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='multi_native_stops'").fetchone()
     for row in db.execute("SELECT rowid AS seq,* FROM multi_orders WHERE rowid>? ORDER BY rowid", (last_order,)):
         if row["side"] == "BUY" and row["filled_day"]:
             entry = row
-        if row["side"] == "SELL" and row["reason"] == _STOP and entry:
-            events.append((row["created_ms"], _stop(entry)))
+        native = None
+        if has_stops and row["side"] == "SELL":
+            native = db.execute("""
+                SELECT mode,executed,cancel_ms,confirmed_ms FROM multi_native_stops
+                LEFT JOIN multi_sell_confirmations USING(client_id) WHERE client_id=?
+            """, (row["client_id"],)).fetchone()
+        stamp = (native and native["confirmed_ms"]) or row["created_ms"]
+        if row["side"] == "SELL" and entry and (row["reason"] == _STOP or native and row["filled_day"]):
+            events.append((stamp, _stop(entry)))
         # A protective SELL can settle before the BUY fee is known. finalize_buy
         # rewrites those SELLs. Keep the cursor before the BUY until then.
         provisional = bool(deferred and entry and entry["client_id"] == deferred["client_id"])
-        alert = _order_alert(monitor, row, entry, provisional, now)
+        alert = _order_alert(monitor, row, entry, provisional, now, native)
         if alert:
-            events.append((row["created_ms"], alert))
+            events.append((stamp, alert))
         if not provisional and row["status"] != "pending":
             last_order = row["seq"]
 
@@ -154,10 +173,10 @@ def multi_alerts(monitor: sqlite3.Connection, live_path: str, now: int) -> list[
             since = int(datetime.combine(recap_day, time.min, _WIB).timestamp()) * 1000
             # Only backfill today on first installation, plus outstanding older orders.
             last_order = db.execute("""
-                SELECT coalesce(min(CASE WHEN created_ms>=? OR status='pending' OR
+                SELECT coalesce(min(CASE WHEN created_ms>=? OR filled_day=? OR status='pending' OR
                    client_id IN (SELECT client_id FROM multi_deferred WHERE active=1)
                    THEN rowid END)-1, max(rowid), 0) FROM multi_orders
-            """, (since,)).fetchone()[0]
+            """, (since, recap_day.isoformat())).fetchone()[0]
             last_hold = db.execute(
                 f"SELECT coalesce(max(seq),0) FROM ({_hold_rows(db)}) WHERE decided_ms<?", (since,)
             ).fetchone()[0]

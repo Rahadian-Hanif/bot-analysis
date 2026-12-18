@@ -574,6 +574,17 @@ def live_buy_diagnostics(response: Response) -> dict:
     return read_diagnostics(diagnostics_database(), time.time_ns() // 1_000_000)
 
 
+@app.get("/api/trading/live/risk", dependencies=[Depends(require_login)])
+def live_multi_risk(response: Response) -> dict:
+    from .multi_risk import report
+
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return report(LiveStore(live_database_path()), Settings.from_env(), time.time_ns() // 1_000_000)
+    except (OSError, sqlite3.Error, ValueError, ArithmeticError):
+        return {"status": "unavailable"}
+
+
 @app.get("/api/trading/live/reconciliation", dependencies=[Depends(require_login)])
 async def live_trading_reconciliation(verify_order: bool = False) -> dict:
     try:

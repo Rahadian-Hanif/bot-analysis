@@ -14,6 +14,7 @@ from decimal import Decimal, InvalidOperation
 from math import isfinite
 from pathlib import Path
 
+from . import multi_risk, native_stops
 from .horizon_rules import enabled as opportunities_enabled
 from .live_exchange import MarketSnapshot, OrderReport
 from .live_store import (
@@ -55,6 +56,7 @@ _SCHEMA = (
         filled_day TEXT, realized_usdt TEXT, UNIQUE(market,order_id)
     )""",
     "CREATE UNIQUE INDEX IF NOT EXISTS multi_pending ON multi_orders(status) WHERE status='pending'",
+    native_stops.SCHEMA, multi_risk.SCHEMA,
     "CREATE INDEX IF NOT EXISTS multi_fills ON multi_orders(filled_day,side)",
     """CREATE TABLE IF NOT EXISTS multi_sell_confirmations (
         client_id TEXT PRIMARY KEY REFERENCES multi_orders(client_id),
@@ -313,7 +315,8 @@ class Ledger:
             current = _read(db, now)
             controls = _read_state(db, multi=True)
             if (not current.market or current != state or not controls.enabled or controls.revision != revision
-                    or current.pending or current.exit_reason or current.halted or _deferred(db)
+                    or (current.pending and not native_stops.parked(db, current))
+                    or current.exit_reason or current.halted or _deferred(db)
                     or current.equity is None or current.day != _day(now) or not current.marked_ms
                     or not 0 <= now - current.marked_ms <= _MARK_MS or now >= expires_ms
                     or basis > current.holdings[current.market].cost or read_hold(db, current) != plan):
@@ -335,7 +338,8 @@ class Ledger:
             current = _read(db, now)
             controls = _read_state(db, multi=True)
             if (not current.market or current != state or not controls.enabled or controls.revision != revision
-                    or current.pending or current.exit_reason or current.halted or _deferred(db)
+                    or (current.pending and not native_stops.parked(db, current))
+                    or current.exit_reason or current.halted or _deferred(db)
                     or current.equity is None or current.day != _day(now)
                     or not _positive(bid) or not current.marked_ms
                     or not 0 <= now - current.marked_ms <= _MARK_MS or now >= expires_ms
@@ -373,7 +377,8 @@ class Ledger:
         day = _day(now)
         with self.store._write() as db:
             state, live = _read(db, now), _read_state(db)
-            if (state.pending or now < (state.marked_ms or 0) or (state.day and day < state.day)
+            if ((state.pending and not native_stops.parked(db, state))
+                    or now < (state.marked_ms or 0) or (state.day and day < state.day)
                     or partial and not state.market
                     or any(not _positive(bids.get(n)) for n in state.holdings
                            if not partial or n == state.market or n in bids)):
@@ -408,13 +413,17 @@ class Ledger:
         self, now: int, market: str, kind: int, side: str, quantity: Decimal, price: Decimal,
         reason: str, revision: int, *, signal_ms: int | None = None, bid: Decimal | None = None,
         pilot_end_ms: int | None = None, trigger: str | None = None,
-        prediction: dict | None = None,
+        prediction: dict | None = None, stop_price: Decimal | None = None,
     ) -> Order:
         if (not isinstance(market, str) or not market.endswith("/USDT") or not market[:-5].isalnum()
                 or market != market.upper() or market == "USDT/USDT" or len(market) > 51
                 or type(kind) is not int or kind not in (1, 3) or side not in ("BUY", "SELL")
                 or not _positive(quantity) or not _positive(price) or not reason):
             raise ValueError("Invalid order reservation")
+        if (reason == native_stops.REASON) != (stop_price is not None) or (
+                stop_price is not None and (side != "SELL" or not _positive(stop_price)
+                                            or stop_price <= price or not native_stops.enabled())):
+            raise ValueError("Invalid stop-limit reservation")
         with self.store._write() as db:
             live = _controls(db, now, revision, side)
             state = _read(db, now)
@@ -426,6 +435,7 @@ class Ledger:
                 if signal_ms <= (state.last_signal_ms or 0) or not _positive(bid) or bid > price:
                     raise ValueError("Sinyal sudah dipakai atau harga tidak valid.")
                 cost = quantity * price * (1 + FEE_RESERVE)
+                multi_risk.check_cap(db, signal_ms, market, revision, now, cost)
                 proceeds = quantity * bid * (1 - FEE_RESERVE)
                 if (cost > min(live.order_limit, SCALPING_PILOT_MAX_ORDER)
                         or state.equity + proceeds - cost <= state.daily_ref - limit
@@ -436,7 +446,10 @@ class Ledger:
                 if (signal_ms is not None or state.market != market or not lot
                         or quantity * (1 + FEE_RESERVE) > lot.quantity):
                     raise ValueError("SELL melebihi aset posisi yang dikelola.")
-                if reason == FAST_EXIT:
+                if stop_price is not None:
+                    if state.exit_reason or state.halted:
+                        raise ValueError("Prioritaskan instruksi SELL yang sudah aktif.")
+                elif reason == FAST_EXIT:
                     if (state.exit_reason or state.halted or _deferred(db)
                             or not read_hold(db, state).profit_lock):
                         raise ValueError("Target laba tidak berlaku untuk posisi ini.")
@@ -447,6 +460,9 @@ class Ledger:
             db.execute("""INSERT INTO multi_orders(client_id,market,kind,side,quantity,price,created_ms,
                        revision,signal_ms,reason) VALUES(?,?,?,?,?,?,?,?,?,?)""",
                        (client_id, market, kind, side, str(quantity), str(price), now, revision, signal_ms, reason))
+            if stop_price is not None:
+                db.execute("""INSERT INTO multi_native_stops(client_id,stop_price,mode,updated_ms)
+                           VALUES(?,?,'submitting',?)""", (client_id, str(stop_price), now))
             if side == "BUY" and adaptive_enabled():
                 if type(pilot_end_ms) is not int or now + 15 * MINUTE > pilot_end_ms:
                     raise ValueError("Sisa periode pilot tidak cukup untuk posisi baru.")
@@ -480,6 +496,8 @@ class Ledger:
                 live = _controls(db, now, row["revision"], row["side"])
                 if row["side"] == "BUY":
                     _check_buy(db, _read(db, now), live, now, row["signal_ms"], row["market"])
+                    multi_risk.check_cap(db, row["signal_ms"], row["market"], row["revision"], now,
+                                         Decimal(row["price"]) * Decimal(row["quantity"]) * (1 + FEE_RESERVE))
             except ValueError:
                 return "blocked"
             db.execute("UPDATE multi_orders SET submitted_ms=? WHERE client_id=?", (now, client_id))
@@ -598,11 +616,15 @@ class Ledger:
                                (client_id, max(now, filled_ms)))
                     if not remaining or (qty == order.quantity and _dust(db, remaining, order.price)):
                         _close(db)
-                    elif order.reason == FAST_EXIT:
+                    elif order.reason in (FAST_EXIT, native_stops.REASON):
                         # A zero-fill target expires with its quote. A partial
                         # fill still needs the usual protective residual exit.
                         db.execute("""UPDATE multi_state SET exit_reason=coalesce(exit_reason,?) WHERE id=1""",
-                                   ("Selesaikan sisa posisi setelah Fast Profit terisi sebagian.",))
+                                   ("Selesaikan sisa posisi setelah Fast Profit terisi sebagian." if order.reason == FAST_EXIT
+                                    else "Selesaikan sisa stop-limit yang terisi sebagian.",))
+            if order.reason == native_stops.REASON:
+                db.execute("UPDATE multi_native_stops SET mode=?,executed=?,updated_ms=? WHERE client_id=?",
+                           ("filled" if qty == order.quantity else "ended", str(qty), now, client_id))
             db.execute("""UPDATE multi_orders SET order_id=?,status=?,executed_qty=?,executed_quote=?,
                         commission_base=?,commission_quote=?,filled_day=?,realized_usdt=? WHERE client_id=?""",
                        (report.order_id, report.status, *map(str, values), filled_day, realized, client_id))
@@ -623,7 +645,8 @@ class Ledger:
                     raise ValueError("Final fees changed")
                 return
             state = _read(db)
-            if state.pending or state.market not in (None, row["market"]):
+            if ((state.pending and not native_stops.parked(db, state))
+                    or state.market not in (None, row["market"])):
                 raise ValueError("Protective SELL must be reconciled first")
             account = replace(_read_state(db), quantity=Decimal(prior["quantity"]), entry_cost=Decimal(prior["cost"]),
                               realized_pnl=Decimal(prior["realized"]))
@@ -642,6 +665,8 @@ class Ledger:
                 account = _with_fill(account, "SELL", *(Decimal(sale[k]) for k in _FILL))
                 db.execute("UPDATE multi_orders SET realized_usdt=? WHERE client_id=?",
                            (str(account.realized_pnl - before), sale["client_id"]))
+            if state.pending and state.pending.quantity * (1 + FEE_RESERVE) > account.quantity:
+                raise ValueError("Stop quantity exceeds confirmed position")
             ref = state.daily_ref
             if prior["reference_bid"] is not None:
                 # Fees known after midnight change the opening mark as well as today's equity.
@@ -663,6 +688,7 @@ class Ledger:
             db.execute("BEGIN")
             state = _read(db, now)
             fee_pending = _deferred(db) is not None
+            pending = bool(state.pending and not native_stops.parked(db, state))
             cooldowns = _cooldowns(db, now)
             hold_status = read_hold(db, state).public(state.opened_ms)
             rows = db.execute("""SELECT signal_ms,market,side,price,quantity,executed_quote,executed_qty,
@@ -681,7 +707,7 @@ class Ledger:
                 item["prediction"] = predictions.get(item.pop("signal_ms"))
         today = state.day == _day(now)
         pnl = None
-        if (today and not state.pending and not fee_pending and state.equity is not None and state.marked_ms
+        if (today and not pending and not fee_pending and state.equity is not None and state.marked_ms
                 and 0 <= now - state.marked_ms <= 45_000):
             pnl = str(state.equity - state.daily_ref)
         return {
@@ -689,7 +715,7 @@ class Ledger:
             **hold_status,
             "quantity": str(state.holdings[state.market].quantity) if state.market else "0",
             "opened_ms": state.opened_ms, "realized_usdt": str(state.realized), "daily_buys": state.daily_buys,
-            "daily_pnl_usdt": pnl, "halted": today and state.halted, "pending": state.pending is not None,
+            "daily_pnl_usdt": pnl, "halted": today and state.halted, "pending": pending,
             "marked_ms": state.marked_ms, "last_signal_ms": state.last_signal_ms, "exit_reason": state.exit_reason,
             "orders": orders, "cooldowns": cooldowns,
             "holdings": [dict(market=name, kind=lot.kind, quantity=str(lot.quantity), cost_usdt=str(lot.cost))

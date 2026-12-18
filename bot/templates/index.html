@@ -8,6 +8,7 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/static/dashboard.css?v=25">
   <link rel="stylesheet" href="/static/live_diagnostics.css?v=3">
+  <link rel="stylesheet" href="/static/live_risk.css?v=1">
   <script src="/static/dashboard.js?v=5" defer></script>
   <script src="/static/evaluation.js?v=5" defer></script>
   <script src="/static/scanner_readiness.js?v=1" defer></script>
@@ -35,6 +36,7 @@
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
   <script src="/static/live.js?v=16" defer></script>
+  <script src="/static/live_risk.js?v=1" defer></script>
   <script src="/static/live_diagnostics.js?v=3" defer></script>
   <script src="/static/live_insights.js?v=2" defer></script>
   <script src="/static/live_watch.js?v=2" defer></script>
@@ -1414,6 +1416,7 @@
       </header>
       <nav id="trading-multi-nav" class="section-links" aria-label="Bagian trading multi-koin" hidden>
         <button type="button" data-dashboard-jump="trading-controls">Posisi &amp; pengaturan</button>
+        <button type="button" data-dashboard-jump="live-risk" id="live-risk-link" hidden>Risiko AI &amp; stop-limit</button>
         <button type="button" data-dashboard-jump="trading-strategy" id="trading-strategy-link" hidden>Strategi</button>
         <button type="button" data-dashboard-jump="trading-scanner">Kandidat scanner</button>
         <button type="button" data-dashboard-jump="live-diagnostics" id="diag-link" hidden>Skor AI &amp; BUY ditolak</button>
@@ -1502,6 +1505,63 @@
             <button id="trading-pause" class="button" type="button" hidden>Jeda semua</button>
           </div>
         </form>
+      </section>
+
+      <section id="live-risk" class="panel history-panel live-report" aria-labelledby="live-risk-title" hidden>
+        <div class="panel-heading">
+          <h2 id="live-risk-title">Risiko AI &amp; stop-limit multi-koin</h2>
+          <span id="live-risk-status" class="health" role="status">Memuat status</span>
+        </div>
+        <p id="live-risk-time" class="subtle"></p>
+        <div id="live-risk-data" hidden>
+          <div class="risk-summary">
+            <section aria-labelledby="live-risk-stop-heading">
+              <h3 id="live-risk-stop-heading">Stop-limit Tokocrypto</h3>
+              <strong id="live-risk-stop-state" class="risk-primary"></strong>
+              <p id="live-risk-stop-info"></p>
+              <dl id="live-risk-stop-prices" hidden></dl>
+              <p id="live-risk-stop-note" class="subtle"></p>
+              <p id="live-risk-stop-alert" class="subtle">VPS memantau bid saat bot aktif. Jeda bot tidak membatalkan stop-limit di bursa. Jika harga turun melewati limit, order bisa tidak terisi.</p>
+            </section>
+            <section aria-labelledby="live-risk-decision-heading">
+              <h3 id="live-risk-decision-heading">AI Risk Scoring · BUY</h3>
+              <strong id="live-risk-decision" class="risk-primary"></strong>
+              <p id="live-risk-bounds"></p>
+              <p id="live-risk-latest"></p>
+              <p id="live-risk-reason" class="subtle"></p>
+            </section>
+            <section aria-labelledby="live-risk-learning-heading">
+              <h3 id="live-risk-learning-heading">Belajar dari SELL riil</h3>
+              <strong id="live-risk-learning-total" class="risk-primary"></strong>
+              <p id="live-risk-outcomes"></p>
+              <p id="live-risk-mean"></p>
+              <p class="subtle">AI memakai posisi yang sudah ditutup dengan biaya final. Sedikit contoh belum cukup untuk menyimpulkan pola.</p>
+            </section>
+          </div>
+          <div class="risk-history">
+            <section aria-labelledby="live-risk-markets-heading">
+              <h3 id="live-risk-markets-heading">Risiko per pasangan</h3>
+              <p id="live-risk-markets-empty" class="subtle">Menunggu riwayat posisi.</p>
+              <div id="live-risk-markets-wrap" class="risk-table" role="region" aria-labelledby="live-risk-markets-heading" tabindex="0" hidden>
+                <table aria-labelledby="live-risk-markets-heading">
+                  <thead><tr><th scope="col">Pasangan</th><th scope="col">Rata-rata</th><th scope="col">Risiko</th><th scope="col">Batas BUY</th></tr></thead>
+                  <tbody id="live-risk-markets"></tbody>
+                </table>
+              </div>
+              <p id="live-risk-policy" class="subtle"></p>
+            </section>
+            <section aria-labelledby="live-risk-sells-heading">
+              <h3 id="live-risk-sells-heading">Posisi terakhir yang ditutup</h3>
+              <p id="live-risk-sells-empty" class="subtle">Belum ada hasil SELL dengan biaya final.</p>
+              <div id="live-risk-sells-wrap" class="risk-table" role="region" aria-labelledby="live-risk-sells-heading" tabindex="0" hidden>
+                <table aria-labelledby="live-risk-sells-heading">
+                  <thead><tr><th scope="col">Pasangan · WIB</th><th scope="col">Durasi</th><th scope="col">Neto (USDT)</th></tr></thead>
+                  <tbody id="live-risk-sells"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+        </div>
       </section>
 
       <section id="trading-strategy" class="panel history-panel live-report" aria-labelledby="trading-strategy-title" hidden>

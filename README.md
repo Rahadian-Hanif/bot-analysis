@@ -121,6 +121,20 @@ Mode gabungan memerlukan `LIVE_MULTI_COMBINED=on` pada scanner, worker dan API, 
 - Setelah SELL rugi, BUY pada pair yang sama dijeda 30 menit sejak konfirmasi. Jeda melintasi pergantian hari WIB dan tidak menghalangi SELL atau kandidat lain. Dashboard memisahkan estimasi scanner dari prediksi yang dicatat saat worker memverifikasi BUY.
 - Posisi baru dievaluasi pada menit 15, 30, 60, 120, 180 dan 240. Sebelum evaluasi pertama, penurunan satu candle bisa menunggu konfirmasi selama tren satu jam tetap naik. Untuk prediksi 30–60 menit penurunan harus di bawah 0,5% dengan rugi neto maksimal 1,25%. Untuk 120–240 menit batasnya di bawah 1,2% dengan rugi neto maksimal 1,5%. Penurunan beruntun atau batas yang terlewati membatalkan penundaan. Profit Lock menargetkan estimasi neto 0,002 USDT dengan verifikasi ulang bid dan volume. Stop-loss, trailing, batas rugi harian dan tenggat tetap diutamakan. Posisi lama tetap mengikuti kebijakan saat BUY.
 
+### Risiko dari SELL aktual dan stop-limit multi-koin
+
+Pada worker dan API, `LIVE_MULTI_AI_RISK=tiered` memperketat BUY yang sudah dipilih scanner. Dashboard **Trading Live → Risiko AI & stop-limit** mengambil laporan privat dari `GET /api/trading/live/risk`. Model menghitung ulang hasil per pair dari posisi selesai setelah semua komisi dibukukan. Beberapa SELL dari satu posisi memberi satu contoh. Posisi terbuka, biaya sementara dan simulasi dikecualikan.
+
+- Risiko tinggi melewati BUY bila setidaknya tiga dari empat posisi terakhir di pair itu rugi dalam 24 jam.
+- Risiko sedang membatasi BUY hingga 6 USDT, termasuk saat riwayat minim.
+- Risiko rendah mengizinkan hingga 8 USDT bila setidaknya tiga dari empat posisi terakhir untung dalam tujuh hari dan rata-rata tertimbang positif. Diperlukan pula minimal 18 dari 25 pembanding scanner untung, spread maksimal 20 bps dan volatilitas positif antara lima kali spread dan 300 bps.
+
+Model memakai maksimal delapan posisi dalam tujuh hari. Bobot turun separuh setiap dua hari dan berlipat dua untuk setiap kecocokan pemicu dan horizon. Angka ini merupakan aturan awal dengan sedikit contoh. Batas manual yang lebih kecil, cadangan biaya dan pemeriksaan independen worker tetap berlaku.
+
+`LIVE_MULTI_NATIVE_STOP=on` mengaktifkan [STOP_LOSS_LIMIT Tokocrypto](https://www.tokocrypto.com/apidocs/#new-order-signed) setelah BUY terkonfirmasi jika pair, saldo bebas dan ukuran order memenuhi syarat. Harga pemicu mengikuti ambang rugi 3% atas biaya posisi dengan cadangan biaya jual worker 1%, dibulatkan naik ke tick. Harga limit 0,5% di bawah pemicu dibulatkan turun. Jumlah jual mengikuti langkah volume dan cadangan biaya. Sebagian kecil aset dapat tersisa. Bursa bisa menolak order atau melewatkan harga limit ketika harga meloncat.
+
+VPS tetap memeriksa bid. Sebelum SELL lain, worker membatalkan order GTC berdasarkan ID bursa, memeriksa status akhir dan menghitung ulang sisa dan saldo. Bila API tidak dapat memastikan statusnya, pengiriman berikutnya diblokir dan perlu memeriksa order di Tokocrypto. Jeda trading atau mematikan worker tidak membatalkan stop-limit yang sudah dikirim. Jangan mengganti worker dengan versi lama saat order masih terbuka. Kedua variabel bernilai `off` secara bawaan.
+
 ### Pemantauan keputusan BUY
 
 Di **Trading Live → Skor AI & BUY ditolak**, pilih kandidat saat ini atau salah satu dari 60 penolakan terbaru. Ringkasan memakai semua penolakan yang tercatat di periode aktif.

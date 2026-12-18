@@ -1,0 +1,224 @@
+"""Read-only API and independent observation ledger for scanner diagnostics."""
+
+import json
+import os
+import sqlite3
+from contextlib import closing
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from statistics import median
+
+from .live_worker import FEE_RESERVE, _size
+
+MINUTE = 60_000
+HORIZONS = (15, 30, 60, 120, 180, 240)
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS monitor (
+    id INTEGER PRIMARY KEY CHECK(id=1), period INTEGER NOT NULL, started INTEGER NOT NULL,
+    ends INTEGER NOT NULL, fee TEXT NOT NULL, slip TEXT NOT NULL, observed INTEGER NOT NULL, payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS observations (
+    id INTEGER PRIMARY KEY, period INTEGER NOT NULL, signal INTEGER NOT NULL, market TEXT NOT NULL,
+    kind INTEGER NOT NULL, observed INTEGER NOT NULL, candidate TEXT NOT NULL,
+    decision TEXT NOT NULL DEFAULT 'checking',
+    UNIQUE(period,signal,market)
+);
+CREATE INDEX IF NOT EXISTS decision_idx ON observations(period,decision,signal DESC);
+CREATE TABLE IF NOT EXISTS outcomes (
+    observation INTEGER NOT NULL REFERENCES observations(id),
+    minutes INTEGER NOT NULL, due INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+    observed INTEGER, bid TEXT, net TEXT, reason TEXT, source TEXT,
+    PRIMARY KEY(observation,minutes)
+);
+CREATE INDEX IF NOT EXISTS due_idx ON outcomes(due) WHERE status='pending';
+"""
+
+
+def database():
+    return Path(os.getenv("DIAGNOSTICS_DIR", "data/diagnostics")) / "observations.db"
+
+
+def _encode(value):
+    return json.dumps(value, separators=(",", ":"), allow_nan=False, ensure_ascii=False)
+
+
+def _ro(path):
+    return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=.4)
+
+
+def _positive(value):
+    x = Decimal(str(value))
+    if not x.is_finite() or x <= 0:
+        raise ValueError("Nilai harus positif.")
+    return x
+
+
+def _outcome(candidate, book, fee, slip):
+    """Fixed-time exit on the sellable portion, without valuing leftover dust as profit."""
+    try:
+        ask = _positive(candidate["ask"])
+        cap = min(Decimal(8), _positive(candidate["order_limit_usdt"]))
+        qty = _size(cap / (ask * (1 + FEE_RESERVE)), ask, book)
+        if not qty or qty * ask > _positive(candidate["ask_volume_usdt"]):
+            return None, "Volume ask atau ukuran lot saat sinyal tidak cukup."
+        bid = _positive(book.bid)
+        sell = _size(qty * (1 - fee) / (1 + FEE_RESERVE), bid, book)
+        if not sell or sell > _positive(book.bid_quantity):
+            return None, "Volume bid atau ukuran lot saat keluar tidak cukup."
+        per_unit = ask * (1 + slip) / (1 - fee)
+        return sell * (bid * (1 - slip) * (1 - fee) - per_unit), None
+    except (ArithmeticError, ValueError, TypeError, KeyError):
+        return None, "Harga, batas BUY atau volume tidak valid."
+
+
+class Observations:
+    def __init__(self, path):
+        self.path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(self.connect()) as db:
+            db.executescript(_SCHEMA)
+
+    def connect(self):
+        db = sqlite3.connect(self.path, timeout=.6)
+        db.execute("PRAGMA foreign_keys=ON")
+        return db
+
+    def previous(self):
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT observed FROM monitor WHERE id=1").fetchone()
+            return row[0] if row else 0
+
+    def record(self, cfg, stamp, rows, source):
+        """Capture the first quote once. Confirm rejection only after the whole entry window."""
+        period = cfg.started_ms
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            saved = db.execute("SELECT period,started,observed FROM monitor WHERE id=1").fetchone()
+            if saved and stamp <= saved[2]:
+                return
+            started = saved[1] if saved and saved[0] == period else stamp
+            db.execute("""INSERT INTO monitor VALUES(1,?,?,?,?,?,?,?)
+                        ON CONFLICT(id) DO UPDATE SET period=excluded.period,started=excluded.started,
+                        ends=excluded.ends,fee=excluded.fee,slip=excluded.slip,observed=excluded.observed,
+                        payload=excluded.payload""",
+                       (period, started, cfg.ends_ms, str(cfg.fee_rate), str(cfg.slippage), stamp, _encode(rows)))
+            for row in rows:
+                signal = row.get("signal_ms")
+                if (row.get("signal") != "BUY" or row.get("admitted") is not False
+                        or type(signal) is not int or not period <= signal < stamp <= signal + MINUTE
+                        or row.get("observed_ms") != stamp or row.get("kind") not in (1, 3)):
+                    continue
+                db.execute("""INSERT OR IGNORE INTO observations
+                            (period,signal,market,kind,observed,candidate) VALUES(?,?,?,?,?,?)""",
+                           (period, signal, row["market"], row["kind"], stamp, _encode(row)))
+            pending = db.execute("""SELECT id,signal,market,observed FROM observations
+                                  WHERE period=? AND decision='checking' AND signal+?<?""",
+                                 (period, MINUTE, stamp)).fetchall()
+            if pending:
+                # The scanner keeps any later admission, even if a still later snapshot rejects it.
+                with closing(_ro(source / "combined-signals.db")) as signals:
+                    signals.execute("BEGIN")
+                    for key, signal, name, observed in pending:
+                        receipt = signals.execute("SELECT payload FROM signals WHERE signal_ms=? AND market=?",
+                                                  (signal, name)).fetchone()
+                        event = json.loads(receipt[0]) if receipt else {}
+                        if event.get("market") != name or event.get("signal_ms") != signal:
+                            continue
+                        rejected = event.get("admitted") is False
+                        db.execute("UPDATE observations SET decision=? WHERE id=?",
+                                   ("rejected" if rejected else "excluded", key))
+                        if rejected:
+                            db.executemany("INSERT INTO outcomes(observation,minutes,due) VALUES(?,?,?)",
+                                           [(key, minutes, observed + minutes * MINUTE) for minutes in HORIZONS])
+
+    def watching(self, now):
+        with closing(self.connect()) as db:
+            return set(db.execute("""SELECT DISTINCT o.market,o.kind FROM observations o JOIN outcomes r
+                                  ON o.id=r.observation WHERE r.status='pending' AND r.due BETWEEN ? AND ?""",
+                                  (now - MINUTE, now + 2 * MINUTE)))
+
+    def mark(self, now, books):
+        """A fresh public bid at/after the due time or an explicit gap. Never use a later backfill."""
+        with closing(self.connect()) as db, db:
+            rows = db.execute("""SELECT r.observation,r.minutes,r.due,o.market,o.kind,o.candidate,m.fee,m.slip
+                               FROM outcomes r JOIN observations o ON o.id=r.observation
+                               JOIN monitor m ON o.period=m.period WHERE r.status='pending' AND r.due<=?""",
+                              (now,)).fetchall()
+            for key, minutes, due, name, kind, payload, fee, slip in rows:
+                net = stamp = bid = source = None
+                if now <= due + MINUTE:
+                    quote = books.get((name, kind))
+                    if not quote:
+                        continue
+                    stamp, book, source = quote
+                    if not due <= stamp <= now or not book.quote_expires_ms or book.quote_expires_ms <= now:
+                        continue
+                    bid = str(book.bid)
+                    net, reason = _outcome(json.loads(payload), book, Decimal(fee), Decimal(slip))
+                else:
+                    reason = "Tidak ada bid terverifikasi dalam 60 detik setelah jatuh tempo."
+                db.execute("""UPDATE outcomes SET status=?,observed=?,bid=?,net=?,reason=?,source=?
+                           WHERE observation=? AND minutes=? AND status='pending'""",
+                           ("missing" if net is None else "measured", stamp, bid,
+                            None if net is None else str(net), reason, source, key, minutes))
+
+
+def _empty(status):
+    return dict(status=status, started_ms=None, observed_ms=None, ends_ms=None, fee_rate=None, slippage=None,
+                candidates=[], rejected=[], summary=[], rejected_count=0, pending_count=0)
+
+
+def _read(db, now):
+    db.row_factory = sqlite3.Row
+    db.execute("BEGIN")
+    state = db.execute("SELECT * FROM monitor WHERE id=1").fetchone()
+    if not state:
+        return _empty("waiting")
+    period = (state["period"],)
+    status = "running" if 0 <= now - state["observed"] <= 35_000 else "stale"
+    if now >= state["ends"]:
+        status = "finished"
+    counts = db.execute("""SELECT count(*) FROM observations
+                         WHERE period=? AND decision='rejected'""", period).fetchone()[0]
+    stats = {m: dict(pending=0, missing=0, values=[]) for m in HORIZONS}
+    pending = set()
+    for oid, minutes, outcome, value in db.execute("""
+        SELECT r.observation,r.minutes,r.status,r.net FROM outcomes r JOIN observations o
+        ON o.id=r.observation WHERE o.period=? AND o.decision='rejected'""", period):
+        if outcome == "measured":
+            stats[minutes]["values"].append(Decimal(value))
+        else:
+            stats[minutes][outcome] += 1
+            if outcome == "pending":
+                pending.add(oid)
+    summary = []
+    for minutes, item in stats.items():
+        values = item.pop("values")
+        summary.append(dict(minutes=minutes, total=counts, measured=len(values),
+                            profitable=sum(v > 0 for v in values), breakeven=sum(v >= 0 for v in values),
+                            median_net_usdt=float(median(values)) if values else None, **item))
+    history = []
+    for key, payload in db.execute("""SELECT id,candidate FROM observations WHERE period=? AND decision='rejected'
+                                    ORDER BY signal DESC,market LIMIT 60""", period):
+        signal = json.loads(payload)
+        signal["results"] = [
+            dict(minutes=m, due_ms=due, status=state, observed_ms=stamp, bid=bid, source=source,
+                 net_usdt=float(value) if value is not None else None, reason=reason)
+            for m, due, state, stamp, bid, value, reason, source in db.execute("""
+                SELECT minutes,due,status,observed,bid,net,reason,source FROM outcomes
+                WHERE observation=? ORDER BY minutes""", (key,))
+        ]
+        history.append(signal)
+    return dict(status=status, started_ms=state["started"], observed_ms=state["observed"], ends_ms=state["ends"],
+                fee_rate=float(state["fee"]), slippage=float(state["slip"]), candidates=json.loads(state["payload"]),
+                rejected=history, summary=summary, rejected_count=counts, pending_count=len(pending))
+
+
+def read_report(path, now):
+    if not path.is_file():
+        return _empty("waiting")
+    try:
+        with closing(_ro(path)) as db:
+            return _read(db, now)
+    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, InvalidOperation):
+        return _empty("unavailable")

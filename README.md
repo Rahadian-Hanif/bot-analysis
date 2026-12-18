@@ -121,6 +121,16 @@ Mode gabungan memerlukan `LIVE_MULTI_COMBINED=on` pada scanner, worker dan API, 
 - Setelah SELL rugi, BUY pada pair yang sama dijeda 30 menit sejak konfirmasi. Jeda melintasi pergantian hari WIB dan tidak menghalangi SELL atau kandidat lain. Dashboard memisahkan estimasi scanner dari prediksi yang dicatat saat worker memverifikasi BUY.
 - Posisi baru dievaluasi pada menit 15, 30, 60, 120, 180 dan 240. Sebelum evaluasi pertama, penurunan satu candle bisa menunggu konfirmasi selama tren satu jam tetap naik. Untuk prediksi 30–60 menit penurunan harus di bawah 0,5% dengan rugi neto maksimal 1,25%. Untuk 120–240 menit batasnya di bawah 1,2% dengan rugi neto maksimal 1,5%. Penurunan beruntun atau batas yang terlewati membatalkan penundaan. Profit Lock menargetkan estimasi neto 0,002 USDT dengan verifikasi ulang bid dan volume. Stop-loss, trailing, batas rugi harian dan tenggat tetap diutamakan. Posisi lama tetap mengikuti kebijakan saat BUY.
 
+### Pemantauan keputusan BUY
+
+Di **Trading Live → Skor AI & BUY ditolak**, pilih kandidat saat ini atau salah satu dari 60 penolakan terbaru. Ringkasan memakai semua penolakan yang tercatat di periode aktif.
+
+- **AI Parallel Scoring** menilai kandidat dengan data yang cukup termasuk saat tren menahan BUY. Perhitungan memakai 25 pembanding dan kebijakan SELL sesuai pemicu. Untuk pengamatan tanpa pemicu, simulasi memakai kebijakan adaptif. Skor ini hanya untuk pemantauan.
+- **Multi-Horizon Diagnostics** menampilkan keputusan scanner pada 15, 30, 60, 120, 180 dan 240 menit. Ketiadaan data ditandai tersendiri. Lolos scanner belum berarti order terisi.
+- **Rejected BUY Tracker** mencatat ask pertama yang teramati dan menunggu jendela BUY 60 detik selesai. Sinyal yang kemudian lolos dikeluarkan. Per horizon, tracker memakai bid baru pertama dalam 60 detik setelah jatuh tempo. Estimasi menghitung biaya serta slippage kedua sisi atas jumlah yang bisa dijual dengan memperhitungkan lot dan volume. Ini simulasi tahan tetap tanpa aturan keluar dini. Data hilang tidak masuk median atau hitungan impas. Sinyal yang bertumpang tindih tidak dijumlahkan sebagai laba portofolio.
+
+Jalankan layanan `buy-diagnostics` bersama profil `research` dan `full-scanner`. Layanan ini hanya membaca volume riset, berlangganan harga publik dan menulis ke volume `diagnostic-data`. API membaca volume itu melalui `GET /api/trading/live/diagnostics` setelah login. Riwayat baru dimulai saat pengamatan aktif. Order dan aturan trading tidak bergantung pada layanan ini.
+
 ### AI Multi-Horizon dan Adaptive Recovery
 
 Dengan `PAPER_MULTI_OPPORTUNITIES=on`, layanan `full-scanner` memulai perbandingan terpisah dalam `horizon-paper.db`. Acuan meniru pilot Adaptive Hold dengan BUY 15 menit. Kandidat memakai tiga perubahan di bawah. Kedua simulasi memakai ask dan bid aktual, biaya per sisi, satu posisi, batas BUY 8 USDT dan ambang rugi 1 USDT per hari WIB. Periode dimulai saat pengamatan pertama dan berakhir bersama Full Market Scanner. Hasil lama tetap tersedia.

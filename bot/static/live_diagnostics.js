@@ -1,0 +1,241 @@
+(() => {
+  "use strict";
+
+  const panel = document.getElementById("live-trading-view");
+  const root = document.getElementById("live-diagnostics");
+  const strategy = document.getElementById("trading-strategy-link");
+  if (!panel || !root || !strategy) return;
+
+  const el = name => document.getElementById("diag-" + name);
+  const durations = [15, 30, 60, 120, 180, 240];
+  const number = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 5 });
+  const price = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 12 });
+  const rate = new Intl.NumberFormat("id-ID", { style: "percent", maximumFractionDigits: 5 });
+  const clock = new Intl.DateTimeFormat("id-ID", {
+    timeZone: "Asia/Jakarta", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit"
+  });
+  const numeric = v => (typeof v === "number" || (typeof v === "string" && v.trim())) && Number.isFinite(Number(v));
+  const fmt = (v, format = number) => numeric(v) ? format.format(v) : "—";
+  const stamp = ms => Number.isFinite(ms) && ms > 0 ? clock.format(ms) : "—";
+  const list = values => Array.isArray(values) ? values : [];
+  const at = (values, minutes) => list(values).find(row => row.minutes === minutes);
+  const scored = h => numeric(h.wins) && numeric(h.estimated_net_usdt) && numeric(h.median_net_usdt);
+  let snapshot;
+  let rejected = false;
+  let selected = ["", ""];
+
+  function node(tag, text, className) {
+    const item = document.createElement(tag);
+    item.textContent = text ?? "";
+    if (className) item.className = className;
+    return item;
+  }
+
+  function pnl(value) {
+    const valid = numeric(value);
+    const sign = valid && Number(value) > 0 ? "+" : "";
+    const tiny = valid && Math.abs(value) < .00001 && Number(value) !== 0;
+    const text = tiny ? (value < 0 ? "−" : "+") + price.format(Math.abs(value)) : sign + fmt(value);
+    const item = node("span", text, "pnl-value");
+    if (valid) item.dataset.pnl = value > 0 ? "gain" : value < 0 ? "loss" : "flat";
+    return item;
+  }
+
+  function cell(label, value, className) {
+    const field = node("div", "", className);
+    if (label) field.append(node("small", label, "diag-label"));
+    field.append(value);
+    return field;
+  }
+
+  function resultCell(result) {
+    const measured = result?.status === "measured" && numeric(result.net_usdt);
+    const pending = result?.status === "pending";
+    const value = measured ? pnl(result.net_usdt) : pending ? "Menunggu" : "Tanpa data";
+    const field = cell("Jika ditahan", value, "diag-result");
+    if (measured) field.append(node("small", "Bid " + fmt(result.bid, price) + " · " + stamp(result.observed_ms)));
+    else if (pending && result.due_ms) field.append(node("small", stamp(result.due_ms) + " WIB"));
+    else if (result?.reason) field.append(node("small", result.reason));
+    return field;
+  }
+
+  function horizonRow(item, minutes) {
+    const h = at(item.horizons, minutes);
+    const row = node("li");
+    const verdict = h?.live_reason || item.reason || "Data filter belum tersedia.";
+    const decision = cell("Filter scanner", h?.live_admitted ? "Lolos · " + verdict : verdict);
+    decision.dataset.passed = String(h?.live_admitted === true);
+    row.append(node("strong", minutes + " mnt"), decision, cell("Estimasi live", pnl(h?.live_estimate_usdt)));
+    if (h && scored(h)) {
+      const score = cell("Untung / 25", h.wins + " / 25");
+      score.dataset.passed = String(h.confident === true);
+      score.append(node("small", h.confident ? "Lolos AI" : "Tertahan"));
+      row.append(score, cell("Median AI", pnl(h.median_net_usdt)), cell("Neto AI", pnl(h.estimated_net_usdt)));
+    } else {
+      row.append(cell("Skor AI", h?.score_reason || "Skor belum tersedia.", "diag-unscored"));
+    }
+    if (rejected) row.append(resultCell(at(item.results, minutes)));
+    return row;
+  }
+
+  const key = item => rejected ? item.market + "|" + item.signal_ms : item.market;
+
+  function matches(item) {
+    switch (el("filter").value) {
+      case "buy": return item.signal === "BUY";
+      case "confident": return list(item.horizons).some(h => h.confident === true);
+      case "missing": return !list(item.horizons).some(scored);
+      case "measured": return list(item.results).some(r => r.status === "measured");
+      case "profit": return list(item.results).some(r => r.status === "measured" && r.net_usdt > 0);
+      default: return true;
+    }
+  }
+
+  function renderList() {
+    if (!snapshot) return;
+    const all = list(rejected ? snapshot.rejected : snapshot.candidates);
+    const items = all.filter(matches);
+    const pair = el("pair");
+    const options = items.map(item => {
+      const tag = rejected ? stamp(item.observed_ms) : item.signal;
+      const scores = list(item.horizons).filter(scored);
+      const count = scores.length ? Math.max(...scores.map(h => h.wins)) + "/25 terbaik" : "Tanpa skor";
+      return new Option([item.market, tag, item.trigger, count].filter(Boolean).join(" · "), key(item));
+    });
+    if (!options.length) options.push(new Option("Belum ada pasangan", ""));
+    if (pair.options.length !== options.length ||
+        options.some((opt, i) => pair.options[i].value !== opt.value || pair.options[i].text !== opt.text)) {
+      pair.replaceChildren(...options);
+    }
+    pair.disabled = !items.length;
+    const scope = rejected ? "Riwayat terbaru · " : "Kandidat scanner · ";
+    el("scope").textContent = !all.length
+      ? rejected ? "Menunggu BUY yang dikonfirmasi ditolak sejak awal pemantauan." : "Belum ada kandidat untuk dinilai."
+      : !items.length ? "Filter ini belum memiliki hasil." : scope + items.length + " dari " + all.length + " · Waktu dalam WIB";
+    el("detail").hidden = !items.length;
+    if (!items.length) return;
+    const item = items.find(v => key(v) === selected[+rejected]) ?? items[0];
+    pair.value = key(item);
+    selected[+rejected] = pair.value;
+    el("market").textContent = [item.market, item.trigger].filter(Boolean).join(" · ");
+    el("verdict").textContent = rejected ? "BUY ditolak" : item.admitted ? "Lolos scanner"
+      : item.signal === "BUY" ? "BUY tertahan" : item.signal || "Menunggu data";
+    el("verdict").dataset.passed = String(item.admitted === true);
+    el("observed").textContent = "Diamati " + stamp(item.observed_ms) + " WIB";
+    el("reason").textContent = item.reason ?? "";
+    el("prices").textContent = [
+      "Batas BUY " + fmt(item.order_limit_usdt) + " USDT",
+      "Ask " + fmt(item.ask, price) + " (volume " + fmt(item.ask_volume_usdt) + " USDT)",
+      "Bid " + fmt(item.bid, price) + " (volume " + fmt(item.bid_volume_usdt) + " USDT)"
+    ].join(" · ");
+    el("grid").dataset.tracked = String(rejected);
+    el("outcome").hidden = !rejected;
+    el("horizons").replaceChildren(...durations.map(m => horizonRow(item, m)));
+  }
+
+  function switchSource(history) {
+    rejected = history;
+    el("current").setAttribute("aria-pressed", String(!history));
+    el("history").setAttribute("aria-pressed", String(history));
+    el("filter").value = "all";
+    for (const option of el("filter").options) {
+      option.hidden = history ? option.value === "buy" : ["measured", "profit"].includes(option.value);
+    }
+    renderList();
+  }
+
+  function summaryCard(minutes) {
+    const data = at(snapshot.summary, minutes);
+    const card = node("li");
+    card.append(node("strong", minutes + " menit"), pnl(data?.median_net_usdt));
+    if (data?.measured > 0) {
+      card.append(node("small", data.profitable + " untung dari " + data.measured),
+        node("small", data.breakeven + " impas atau lebih"));
+    } else {
+      card.append(node("small", "Belum terukur"));
+    }
+    if (data?.pending) card.append(node("small", data.pending + " menunggu"));
+    if (data?.missing) card.append(node("small", data.missing + " tanpa data"));
+    return card;
+  }
+
+  function setStatus(label, state) {
+    el("status").textContent = label;
+    el("status").dataset.state = state;
+  }
+
+  function render(data) {
+    snapshot = data;
+    const states = {
+      running: ["Pemantauan aktif", "ready"], stale: ["Data terlambat", "waiting"],
+      waiting: ["Menunggu pengamatan", "waiting"], finished: ["Periode selesai", "waiting"]
+    };
+    setStatus(...(states[data.status] ?? ["Data belum tersedia", "offline"]));
+    el("data").hidden = data.status === "unavailable" && !data.observed_ms;
+    el("period").textContent = [
+      data.started_ms && "Sejak " + stamp(data.started_ms),
+      data.observed_ms && "Pembaruan " + stamp(data.observed_ms),
+      data.ends_ms && "Akhir periode " + stamp(data.ends_ms),
+      "WIB"
+    ].filter(Boolean).join(" · ");
+    el("count").textContent = fmt(data.rejected_count) + " ditolak · " + fmt(data.pending_count) + " masih menunggu";
+    el("summary").replaceChildren(...durations.map(summaryCard));
+    el("cost").textContent = "Biaya " + fmt(data.fee_rate, rate) + " dan slippage " +
+      fmt(data.slippage, rate) + " per sisi. BUY ditolak dicatat setelah jendela 60 detik berakhir. Hanya data terukur sejak awal pemantauan yang dihitung.";
+    el("current").textContent = "Kandidat (" + list(data.candidates).length + ")";
+    el("history").textContent = "BUY ditolak (" + list(data.rejected).length + ")";
+    renderList();
+  }
+
+  // Observe the existing multi-coin control so the report cannot wake up on a BTC-only dashboard.
+  let timer;
+  let request;
+  let next = 0;
+  const active = () => !panel.hidden && !strategy.hidden && document.visibilityState !== "hidden";
+
+  function schedule() {
+    window.clearTimeout(timer);
+    if (active() && !request) timer = window.setTimeout(refresh, Math.max(0, next - Date.now()));
+  }
+
+  async function refresh() {
+    if (!active() || request) return;
+    const controller = new AbortController();
+    request = controller;
+    next = Date.now() + 15000;
+    try {
+      const response = await fetch("/api/trading/live/diagnostics", {
+        cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)])
+      });
+      if (controller.signal.aborted) return;
+      if (response.status === 401) return window.location.replace("/login");
+      if (!response.ok) throw new Error("Diagnostics unavailable");
+      const data = await response.json();
+      if (!controller.signal.aborted && active()) render(data);
+    } catch {
+      if (!controller.signal.aborted) setStatus(snapshot ? "Pembaruan gagal · Data terakhir" : "Pemantauan belum tersedia", "offline");
+    } finally {
+      request = null;
+      schedule();
+    }
+  }
+
+  function visibility() {
+    root.hidden = el("link").hidden = strategy.hidden;
+    if (!active()) request?.abort();
+    schedule();
+  }
+
+  el("current").addEventListener("click", () => switchSource(false));
+  el("history").addEventListener("click", () => switchSource(true));
+  el("filter").addEventListener("change", renderList);
+  el("pair").addEventListener("change", event => {
+    selected[+rejected] = event.target.value;
+    renderList();
+  });
+  panel.addEventListener("dashboard:tab-activated", visibility);
+  panel.addEventListener("dashboard:tab-deactivated", visibility);
+  new MutationObserver(visibility).observe(strategy, { attributes: true, attributeFilter: ["hidden"] });
+  document.addEventListener("visibilitychange", visibility);
+  visibility();
+})();

@@ -73,6 +73,7 @@ services:
       LIVE_MULTI_COMBINED: "${LIVE_MULTI_COMBINED:-off}"
       RESEARCH_DIR: /app/research
       APP_BIND: "${APP_BIND:-127.0.0.1}"
+      DIAGNOSTICS_DIR: /app/diagnostics
       DB_CONNECTION: "${DB_CONNECTION:-pgsql}"
       DB_HOST: "${DB_HOST:-host.docker.internal}"
       DB_PORT: "${DB_PORT:-5432}"
@@ -90,6 +91,7 @@ services:
       - bot-data:/app/data
       - live-data:/app/live
       - research-data:/app/research
+      - diagnostic-data:/app/diagnostics:ro
     extra_hosts:
       - "host.docker.internal=host-gateway"
     command: ["uvicorn", "bot.api:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]
@@ -213,6 +215,17 @@ services:
     volumes:
       - research-data:/app/research
     command: ["python", "-m", "bot.scalping_paper"]
+
+  buy-diagnostics:
+    <<: *python-service
+    profiles: [research]
+    environment:
+      RESEARCH_DIR: /app/research
+      DIAGNOSTICS_DIR: /app/data
+    volumes:
+      - research-data:/app/research:ro
+      - diagnostic-data:/app/data
+    command: ["python", "-m", "bot.diagnostic_monitor"]
 
   full-scanner:
     <<: *python-service
@@ -404,3 +417,4 @@ volumes:
   bot-data:
   live-data:
   research-data:
+  diagnostic-data:

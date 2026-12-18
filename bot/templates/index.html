@@ -7,6 +7,7 @@
   <title>Dashboard · Bot Analisis Tokocrypto</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/static/dashboard.css?v=25">
+  <link rel="stylesheet" href="/static/live_diagnostics.css?v=1">
   <script src="/static/dashboard.js?v=5" defer></script>
   <script src="/static/evaluation.js?v=5" defer></script>
   <script src="/static/scanner_readiness.js?v=1" defer></script>
@@ -34,6 +35,7 @@
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
   <script src="/static/live.js?v=16" defer></script>
+  <script src="/static/live_diagnostics.js?v=1" defer></script>
   <script src="/static/live_insights.js?v=2" defer></script>
   <script src="/static/live_watch.js?v=2" defer></script>
   <script src="/static/live_reconciliation.js?v=2" defer></script>
@@ -1414,6 +1416,7 @@
         <button type="button" data-dashboard-jump="trading-controls">Posisi &amp; pengaturan</button>
         <button type="button" data-dashboard-jump="trading-strategy" id="trading-strategy-link" hidden>Strategi</button>
         <button type="button" data-dashboard-jump="trading-scanner">Kandidat scanner</button>
+        <button type="button" data-dashboard-jump="live-diagnostics" id="diag-link" hidden>Skor AI &amp; BUY ditolak</button>
         <button type="button" data-dashboard-jump="trading-assessments" id="trading-assessments-link" hidden>Riwayat sinyal</button>
         <button type="button" data-dashboard-jump="trading-portfolio">Order &amp; aset</button>
         <button type="button" data-dashboard-jump="live-report-settings-history">Riwayat pengaturan</button>
@@ -1529,6 +1532,68 @@
           <div><dt>Model aturan SELL siap</dt><dd id="trading-model-exit">—</dd><dd id="trading-model-complete" class="subtle"></dd></div>
         </dl>
         <p class="subtle live-report-note">BUY otomatis hanya jika sinyal, likuiditas dan risiko lolos pemeriksaan. <span id="trading-forecast-policy"></span><span id="trading-hold-estimate" hidden> Durasi estimasi tidak menentukan waktu SELL.</span> Hasil aktual bisa berbeda.</p>
+      </section>
+
+      <section id="live-diagnostics" class="panel history-panel" aria-labelledby="diag-title" hidden>
+        <div class="panel-heading">
+          <h2 id="diag-title">AI Parallel Scoring</h2>
+          <span id="diag-status" class="health" role="status">Memuat pengamatan…</span>
+        </div>
+        <p class="diag-note">AI menilai kandidat meski filter tren menolaknya. Skor simulasi ini tidak mengirim order atau mengubah keputusan live.</p>
+        <div id="diag-data" hidden>
+          <p id="diag-period" class="diag-note"></p>
+          <section class="diag-block" aria-labelledby="diag-tracker-title">
+            <div class="panel-heading">
+              <h3 id="diag-tracker-title">Rejected BUY Tracker</h3>
+              <span id="diag-count"></span>
+            </div>
+            <p class="diag-note">Median hasil bersih per sinyal (USDT). Simulasi memakai ask awal dan bid dengan volume cukup hingga 60 detik setelah tiap durasi tercapai.</p>
+            <ol id="diag-summary" aria-label="Hasil simulasi sinyal BUY yang ditolak"></ol>
+            <p id="diag-cost" class="diag-note"></p>
+          </section>
+          <section class="diag-block" aria-labelledby="diag-detail-title">
+            <div class="panel-heading">
+              <h3 id="diag-detail-title">Multi-Horizon Diagnostics</h3>
+              <div class="diag-switch" role="group" aria-label="Sumber penilaian">
+                <button id="diag-current" type="button" aria-pressed="true">Kandidat</button>
+                <button id="diag-history" type="button" aria-pressed="false">BUY ditolak</button>
+              </div>
+            </div>
+            <div class="diag-filters">
+              <label>Filter
+                <select id="diag-filter">
+                  <option value="all">Semua</option>
+                  <option value="buy">Sinyal BUY</option>
+                  <option value="confident">Lolos skor AI</option>
+                  <option value="missing">Belum ada skor</option>
+                  <option value="measured" hidden>Sudah terukur</option>
+                  <option value="profit" hidden>Horizon untung</option>
+                </select>
+              </label>
+              <label>Pasangan dan pemicu
+                <select id="diag-pair"></select>
+              </label>
+            </div>
+            <p id="diag-scope" class="diag-note"></p>
+            <div id="diag-detail" hidden>
+              <div class="diag-decision">
+                <strong id="diag-market"></strong>
+                <span id="diag-verdict"></span>
+                <span id="diag-observed"></span>
+                <span id="diag-reason"></span>
+              </div>
+              <p id="diag-prices" class="diag-note"></p>
+              <div id="diag-grid">
+                <div class="diag-head" aria-hidden="true">
+                  <span>Horizon</span><span>Filter scanner</span><span>Estimasi live</span>
+                  <span>Untung / 25</span><span>Median AI</span><span>Neto AI</span><span id="diag-outcome">Jika ditahan</span>
+                </div>
+                <ol id="diag-horizons" aria-label="Alasan scanner dan hasil AI per horizon"></ol>
+              </div>
+              <p class="diag-note">Semua estimasi dalam USDT setelah biaya. Skor AI memakai 25 pembanding dengan simulasi aturan SELL. Kandidat yang lolos scanner tetap diverifikasi sebelum order.</p>
+            </div>
+          </section>
+        </div>
       </section>
 
       <section id="trading-assessments" class="panel history-panel live-report" aria-labelledby="trading-assessments-title" hidden>

@@ -25,6 +25,7 @@ from .aggressive_paper import read_aggressive_paper_report
 from .auth import SESSION_TTL_SECONDS, AuthSettings, client_key, normalize_username, validate_origin
 from .auth_store import AuthStore
 from .breakeven_report import read_breakeven_report
+from .buy_diagnostics import database as diagnostics_database, read_report as read_diagnostics
 from .config import Settings, database_path, is_recent
 from .evaluate import dashboard_evaluation
 from .execution_stress_report import read_stress_report
@@ -565,6 +566,12 @@ def live_trading_status() -> dict:
         return _public_live_status(LiveStore(live_database_path()), Settings.from_env())
     except (sqlite3.Error, ValueError):
         raise HTTPException(503, "Status trading live sementara tidak tersedia.") from None
+
+
+@app.get("/api/trading/live/diagnostics", dependencies=[Depends(require_login)])
+def live_buy_diagnostics(response: Response) -> dict:
+    response.headers["Cache-Control"] = "private, no-store"
+    return read_diagnostics(diagnostics_database(), time.time_ns() // 1_000_000)
 
 
 @app.get("/api/trading/live/reconciliation", dependencies=[Depends(require_login)])

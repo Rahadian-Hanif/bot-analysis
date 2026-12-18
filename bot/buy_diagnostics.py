@@ -37,6 +37,17 @@ CREATE TABLE IF NOT EXISTS missed_samples (
 CREATE TABLE IF NOT EXISTS missed_reports (
     period INTEGER PRIMARY KEY, revision TEXT NOT NULL, payload TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS momentum_cases (
+    observation INTEGER PRIMARY KEY REFERENCES observations(id), features TEXT NOT NULL, forecast TEXT,
+    replay INTEGER NOT NULL, created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS momentum_reports (
+    period INTEGER PRIMARY KEY, revision TEXT NOT NULL, started INTEGER NOT NULL, payload TEXT NOT NULL,
+    training TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS momentum_status (
+    id INTEGER PRIMARY KEY CHECK(id=1), observed INTEGER NOT NULL, payload TEXT NOT NULL
+);
 """
 
 
@@ -94,7 +105,7 @@ class Observations:
             row = db.execute("SELECT observed FROM monitor WHERE id=1").fetchone()
             return row[0] if row else 0
 
-    def record(self, cfg, stamp, rows, source):
+    def record(self, cfg, stamp, rows, source, *, momentum=None):
         """Capture the first quote once. Confirm rejection only after the whole entry window."""
         period = cfg.started_ms
         with closing(self.connect()) as db, db:
@@ -108,6 +119,10 @@ class Observations:
                         ends=excluded.ends,fee=excluded.fee,slip=excluded.slip,observed=excluded.observed,
                         payload=excluded.payload""",
                        (period, started, cfg.ends_ms, str(cfg.fee_rate), str(cfg.slippage), stamp, _encode(rows)))
+            if isinstance(momentum, dict):
+                db.execute("""INSERT INTO momentum_status VALUES(1,?,?) ON CONFLICT(id)
+                           DO UPDATE SET observed=excluded.observed,payload=excluded.payload""",
+                           (stamp, _encode(momentum)))
             for row in rows:
                 signal = row.get("signal_ms")
                 if (row.get("signal") != "BUY" or row.get("admitted") is not False
@@ -171,7 +186,8 @@ class Observations:
 
 def _empty(status):
     return dict(status=status, started_ms=None, observed_ms=None, ends_ms=None, fee_rate=None, slippage=None,
-                candidates=[], rejected=[], summary=[], rejected_count=0, pending_count=0, learning=None)
+                candidates=[], rejected=[], summary=[], rejected_count=0, pending_count=0, learning=None,
+                momentum=None)
 
 
 def _learning(db, period):
@@ -180,6 +196,29 @@ def _learning(db, period):
         row = db.execute("SELECT payload FROM missed_reports WHERE period=?", period).fetchone()
         return json.loads(row[0]) if row else None
     except (ValueError, TypeError, sqlite3.Error):
+        return None
+
+
+def _momentum(db, state, now, status):
+    try:
+        row = db.execute("""SELECT r.payload,s.payload FROM momentum_reports r
+                         LEFT JOIN momentum_status s ON s.id=1 AND s.observed=? WHERE r.period=?""",
+                         (state["observed"], state["period"])).fetchone()
+        if not row:
+            return None
+        report = json.loads(row[0])
+        latest = json.loads(row[1]) if row[1] else {}
+        mode = latest.get("state", "off") if status == "running" else "stale"
+        label = {
+            "standby": "Prioritas live aktif untuk BUY yang lolos",
+            "ready": "Prioritas live aktif untuk BUY yang lolos",
+            "fallback": "Data AI belum lengkap · urutan lama dipakai",
+            "stale": "Menunggu pembaruan scanner",
+        }.get(mode, "Hanya pemantauan · prioritas belum aktif")
+        active = [q for q in latest.get("active", []) if mode in ("ready", "fallback")
+                  and 0 <= now - state["observed"] <= 25_000 and 0 < now - q["signal_ms"] <= MINUTE]
+        return dict(report, mode=mode, mode_label=label, active=active)
+    except (ValueError, KeyError, AttributeError, TypeError, sqlite3.Error):
         return None
 
 
@@ -227,7 +266,7 @@ def _read(db, now):
     return dict(status=status, started_ms=state["started"], observed_ms=state["observed"], ends_ms=state["ends"],
                 fee_rate=float(state["fee"]), slippage=float(state["slip"]), candidates=json.loads(state["payload"]),
                 rejected=history, summary=summary, rejected_count=counts, pending_count=len(pending),
-                learning=_learning(db, period))
+                learning=_learning(db, period), momentum=_momentum(db, state, now, status))
 
 
 def read_report(path, now):

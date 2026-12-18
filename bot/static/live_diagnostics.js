@@ -232,6 +232,110 @@
       : recent.length ? "Menunggu simulasi selesai untuk mengukur selisih prediksi." : "";
   }
 
+  function renderMomentumStats(name, title, data) {
+    const heading = node("th", title);
+    heading.scope = "rowgroup";
+    heading.colSpan = 3;
+    const count = data?.count;
+    const summary = count > 0
+      ? [fmt(count) + " sinyal terukur", fmt(data.actual_positive) + " untung di simulasi"]
+      : ["Belum ada pasangan terukur"];
+    if (data?.pending > 0) summary.push(fmt(data.pending) + " menunggu");
+    if (data?.missing > 0) summary.push(fmt(data.missing) + " tanpa hasil");
+    heading.append(node("small", summary.join(" · ")));
+    const row = node("tr", "", "diag-period-row");
+    row.append(heading);
+    const rows = [row];
+    if (count > 0) {
+      rows.push(comparisonRow("MAE (USDT)", fmt(data.mae_usdt), fmt(data.old_mae_usdt)),
+        comparisonRow("Prediksi untung", fmt(data.positive), fmt(data.old_positive)),
+        comparisonRow("Terbukti untung", fmt(data.hits), fmt(data.old_hits), "Dari prediksi untung"));
+    }
+    el("momentum-" + name).replaceChildren(...rows);
+  }
+
+  function renderMomentumReference(ref) {
+    el("momentum-reference").hidden = !ref;
+    if (!ref) return;
+    const short = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 3 });
+    const value = (v, unit) => numeric(v) ? fmt(v, short) + unit : "—";
+    el("momentum-example").replaceChildren("Pola " + ref.market + " · " + stamp(ref.observed_ms) +
+      " WIB · Volume " + value(ref.volume_growth_ratio, "×") + " candle sebelumnya · Simulasi ",
+      pnl(ref.net_usdt), " USDT");
+    const values = [
+      ["Harga 5 menit", ref.momentum_5_pct, "%"],
+      ["Percepatan harga", ref.accel_5_pp, " pp"],
+      ["Volume vs median 20 candle", ref.volume_ratio, "×"],
+      ["Volume vs candle sebelumnya", ref.volume_growth_ratio, "×"],
+      ["Percepatan volume", ref.volume_accel, "×"],
+      ["Volume 3 vs 3 candle sebelumnya", ref.volume_3_ratio, "×"]
+    ];
+    el("momentum-features").replaceChildren(...values.map(([label, v, unit]) => {
+      const pair = node("div");
+      pair.append(node("dt", label), node("dd", value(v, unit)));
+      return pair;
+    }));
+  }
+
+  function momentumEvidence(item) {
+    const evidence = numeric(item.wins) && numeric(item.neighbors)
+      ? fmt(item.wins) + "/" + fmt(item.neighbors) + " pembanding untung" : "";
+    return [item.similar === true && "Mirip FLOKI", evidence].filter(Boolean).join(" · ");
+  }
+
+  function momentumCandidate(item) {
+    const card = node("li");
+    const promoted = item.admitted === true && item.promoted === true;
+    const state = promoted ? "Naik ke prioritas utama" : item.admitted === true ? "Lolos scanner" : "Tertahan";
+    const verdict = node("strong", state);
+    if (promoted) verdict.className = "diag-highlight";
+    card.append(node("strong", item.market), verdict, node("small", [stamp(item.observed_ms) + " WIB",
+      item.trigger, momentumEvidence(item)].filter(Boolean).join(" · ")));
+    if (numeric(item.estimate_usdt)) card.append("Estimasi 15 menit ", pnl(item.estimate_usdt), " USDT");
+    return card;
+  }
+
+  function momentumRow(item) {
+    const row = comparisonRow(item.market, pnl(item.estimate_usdt), pnl(item.old_usdt),
+      [stamp(item.observed_ms), item.replay ? "Uji ulang" : "Baru", momentumEvidence(item)].filter(Boolean).join(" · "));
+    if (item.similar === true) row.cells[0].className = "diag-highlight";
+    const result = node("td");
+    result.append(item.status === "measured" && numeric(item.net_usdt) ? pnl(item.net_usdt)
+      : item.status === "pending" ? "Menunggu" : "Tanpa data");
+    row.append(result);
+    return row;
+  }
+
+  function momentumUnavailable() {
+    el("momentum-active").replaceChildren();
+    el("momentum-scan").textContent = "Data kandidat BUY terkini belum tersedia.";
+  }
+
+  function renderMomentum(data, running) {
+    el("momentum-data").hidden = !data;
+    el("momentum-time").textContent = data?.updated_ms ? "Pembaruan " + stamp(data.updated_ms) + " WIB" : "";
+    el("momentum-mode").textContent = !data ? "Menunggu data model." : [
+      data.mode_label, fmt(data.trained) + " data latih", fmt(data.profitable) + " untung"
+    ].filter(Boolean).join(" · ");
+    if (!data) return;
+    if (running) {
+      const active = list(data.active);
+      el("momentum-scan").textContent = active.length
+        ? "Kandidat BUY pada pemindaian terakhir masih perlu verifikasi sebelum order."
+        : "Kandidat BUY muncul selama 60 detik setelah candle ditutup.";
+      el("momentum-active").replaceChildren(...active.map(momentumCandidate));
+    } else {
+      momentumUnavailable();
+    }
+    renderMomentumReference(data.reference);
+    renderMomentumStats("forward", "Sejak aktivasi", data.forward);
+    renderMomentumStats("replay", "Uji ulang historis", data.replay);
+    const recent = list(data.recent);
+    el("momentum-recent").hidden = !recent.length;
+    el("momentum-empty").hidden = recent.length > 0;
+    el("momentum-rows").replaceChildren(...recent.map(momentumRow));
+  }
+
   function setStatus(label, state) {
     el("status").textContent = label;
     el("status").dataset.state = state;
@@ -259,6 +363,7 @@
     el("history").textContent = "BUY ditolak (" + list(data.rejected).length + ")";
     renderList();
     renderLearning(data.learning);
+    renderMomentum(data.momentum, data.status === "running");
   }
 
   // Observe the existing multi-coin control so the report cannot wake up on a BTC-only dashboard.
@@ -287,7 +392,10 @@
       const data = await response.json();
       if (!controller.signal.aborted && active()) render(data);
     } catch {
-      if (!controller.signal.aborted) setStatus(snapshot ? "Pembaruan gagal · Data terakhir" : "Pemantauan belum tersedia", "offline");
+      if (!controller.signal.aborted) {
+        momentumUnavailable();
+        setStatus(snapshot ? "Pembaruan gagal · Data terakhir" : "Pemantauan belum tersedia", "offline");
+      }
     } finally {
       request = null;
       schedule();

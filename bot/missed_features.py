@@ -3,15 +3,51 @@
 import sqlite3
 from collections import defaultdict
 from contextlib import closing
+from decimal import Decimal
 from math import isfinite
 from pathlib import Path
-from statistics import pstdev
+from statistics import median, pstdev
 
 from .candle_cache import CandleCache, _unpack
 from .full_universe import Pair
 from .market import Candle
 from .scanner_activity import ActivityCandle, _ratio
 from .training_strategy import BAR_MS
+
+
+def signal_dynamics(window: list[Candle]) -> dict[str, float]:
+    """Use the last 21 closed 5m bars, with the signal candle supplied last."""
+    if not window or len(window) < 21:
+        return {}
+    bars = window[-21:]
+    volumes = []
+    for i, bar in enumerate(bars):
+        if (not isinstance(bar, ActivityCandle) or type(bar.open_time) is not int
+                or type(bar.close_time) is not int or bar.open_time < 0 or bar.open_time % BAR_MS
+                or bar.open_time != bars[0].open_time + i * BAR_MS
+                or bar.close_time != bar.open_time + BAR_MS - 1):
+            return {}
+        if not all(isinstance(v, Decimal) and v.is_finite()
+                   for v in (bar.close, bar.high, bar.low, bar.quote_volume)):
+            return {}
+        if not 0 < bar.low <= bar.close <= bar.high or bar.quote_volume < 0:
+            return {}
+        volumes.append(bar.quote_volume)
+    try:
+        baseline = median(volumes[:-1])
+        prior_three = sum(volumes[-6:-3])
+        if not baseline or not prior_three or not volumes[-2]:
+            return {}
+        a, b, c = (bar.close for bar in bars[-3:])
+        result = {
+            "accel_5_pp": float(100 * (c / b - b / a)),
+            "volume_growth_ratio": float(volumes[-1] / volumes[-2]),
+            "volume_accel": float((volumes[-1] - 2 * volumes[-2] + volumes[-3]) / baseline),
+            "volume_3_ratio": float(sum(volumes[-3:]) / prior_three),
+        }
+    except ArithmeticError:
+        return {}
+    return result if all(map(isfinite, result.values())) else {}
 
 
 def _describe(window: list[Candle]) -> dict[str, float]:
@@ -30,7 +66,7 @@ def _describe(window: list[Candle]) -> dict[str, float]:
     return result
 
 
-def candle_features(directory: Path, rows: list[dict]) -> dict[int, dict[str, float]]:
+def candle_features(directory: Path, rows: list[dict], *, with_dynamics: bool = False) -> dict[int, dict[str, float]]:
     """Use the 20 preceding bars and the signal bar. Never substitute a later close."""
     groups = defaultdict(list)
     for row in rows:
@@ -57,7 +93,10 @@ def candle_features(directory: Path, rows: list[dict]) -> dict[int, dict[str, fl
                     if not 21 <= stop <= len(bars) or bars[stop - 1].close_time != row["signal"]:
                         continue
                     try:
-                        values = _describe(bars[stop - 21:stop])
+                        window = bars[stop - 21:stop]
+                        values = _describe(window)
+                        if with_dynamics:
+                            values.update(signal_dynamics(window))
                     except (ArithmeticError, ValueError):
                         continue
                     if all(map(isfinite, values.values())):

@@ -7,7 +7,7 @@
   <title>Dashboard · Bot Analisis Tokocrypto</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/static/dashboard.css?v=25">
-  <link rel="stylesheet" href="/static/live_diagnostics.css?v=2">
+  <link rel="stylesheet" href="/static/live_diagnostics.css?v=3">
   <script src="/static/dashboard.js?v=5" defer></script>
   <script src="/static/evaluation.js?v=5" defer></script>
   <script src="/static/scanner_readiness.js?v=1" defer></script>
@@ -35,7 +35,7 @@
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
   <script src="/static/live.js?v=16" defer></script>
-  <script src="/static/live_diagnostics.js?v=2" defer></script>
+  <script src="/static/live_diagnostics.js?v=3" defer></script>
   <script src="/static/live_insights.js?v=2" defer></script>
   <script src="/static/live_watch.js?v=2" defer></script>
   <script src="/static/live_reconciliation.js?v=2" defer></script>
@@ -1539,9 +1539,12 @@
           <h2 id="diag-title">AI Parallel Scoring</h2>
           <span id="diag-status" class="health" role="status">Memuat pengamatan…</span>
         </div>
-        <p class="diag-note">AI menilai kandidat meski filter tren menolaknya. Skor simulasi ini tidak mengirim order atau mengubah keputusan live.</p>
+        <p class="diag-note">AI Parallel Scoring menilai kandidat meski filter tren menolaknya. Skor paralel ini hanya untuk pemantauan.</p>
         <div id="diag-data" hidden>
-          <p id="diag-period" class="diag-note"></p>
+          <div class="panel-heading">
+            <p id="diag-period" class="diag-note"></p>
+            <button type="button" data-dashboard-jump="diag-momentum" id="diag-momentum-link">Lihat AI Momentum &amp; Volume ↓</button>
+          </div>
           <section class="diag-block" aria-labelledby="diag-tracker-title">
             <div class="panel-heading">
               <h3 id="diag-tracker-title">Rejected BUY Tracker</h3>
@@ -1557,7 +1560,7 @@
               <span id="diag-learning-time" class="subtle"></span>
             </div>
             <p id="diag-learning-summary" class="diag-note">Menunggu data pembelajaran.</p>
-            <div id="diag-learning-grid" hidden>
+            <div id="diag-learning-grid" class="diag-model-grid" hidden>
               <section aria-labelledby="diag-example-title">
                 <h4 id="diag-example-title">Perbandingan awal</h4>
                 <p id="diag-example-info" class="diag-note"></p>
@@ -1581,6 +1584,48 @@
                 <p id="diag-forecast-empty" class="diag-note">Menunggu sinyal baru setelah model aktif.</p>
                 <p id="diag-forecast-eval" class="diag-note"></p>
               </section>
+            </div>
+          </section>
+          <section id="diag-momentum" class="diag-block" aria-labelledby="diag-momentum-title">
+            <div class="panel-heading">
+              <h3 id="diag-momentum-title">AI Momentum &amp; Volume</h3>
+              <span id="diag-momentum-time" class="subtle"></span>
+            </div>
+            <p id="diag-momentum-mode" class="diag-note">Menunggu data model.</p>
+            <div id="diag-momentum-data" hidden>
+              <p class="diag-note">Saat prioritas aktif, AI mengurutkan BUY yang sudah lolos dari estimasi bersih 15 menit tertinggi, meski semua estimasi baru negatif. Semua syarat BUY lama tetap berlaku.</p>
+              <p id="diag-momentum-scan" class="diag-note"></p>
+              <ol id="diag-momentum-active" aria-label="Kandidat BUY scanner live"></ol>
+              <details id="diag-momentum-reference" hidden>
+                <summary id="diag-momentum-example"></summary>
+                <dl id="diag-momentum-features"></dl>
+                <p class="diag-note">Percepatan harga adalah selisih dua perubahan harga 5 menit dalam poin persentase. Percepatan volume membandingkan dua perubahan volume 5 menit terakhir. Selisihnya dibagi median volume 20 candle sebelumnya.</p>
+              </details>
+              <div class="diag-model-grid">
+                <section aria-labelledby="diag-momentum-stats-title">
+                  <h4 id="diag-momentum-stats-title">Prediksi pada sinyal yang sama</h4>
+                  <p class="diag-note">Simulasi menghitung hasil bersih setelah biaya jika BUY yang ditolak diambil dan ditahan 15 menit. Makin kecil rata-rata kesalahan absolut (MAE), makin dekat prediksi dengan hasil simulasi.</p>
+                  <table aria-labelledby="diag-momentum-stats-title">
+                    <thead>
+                      <tr><th scope="col">Ukuran</th><th scope="col">Momentum</th><th scope="col">kNN awal</th></tr>
+                    </thead>
+                    <tbody id="diag-momentum-forward"></tbody>
+                    <tbody id="diag-momentum-replay"></tbody>
+                  </table>
+                  <p class="diag-note">Uji ulang membandingkan model baru dengan prediksi kNN yang tersimpan sebelum aktivasi. Hasilnya belum membuktikan kemampuan model pada sinyal baru.</p>
+                </section>
+                <section aria-labelledby="diag-momentum-recent-title">
+                  <h4 id="diag-momentum-recent-title">Perbandingan terbaru · USDT bersih</h4>
+                  <p class="diag-note">Model baru memberi bobot pada 7 sinyal terdekat dari minimal 15 hasil. “Mirip FLOKI” berarti FLOKI termasuk di antara 7 pembanding. Kemiripan belum menjamin untung.</p>
+                  <table id="diag-momentum-recent" aria-labelledby="diag-momentum-recent-title" hidden>
+                    <thead>
+                      <tr><th scope="col">Sinyal · WIB</th><th scope="col">Momentum</th><th scope="col">kNN awal</th><th scope="col">Simulasi</th></tr>
+                    </thead>
+                    <tbody id="diag-momentum-rows"></tbody>
+                  </table>
+                  <p id="diag-momentum-empty" class="diag-note">Menunggu prediksi kedua model untuk sinyal yang sama.</p>
+                </section>
+              </div>
             </div>
           </section>
           <section class="diag-block" aria-labelledby="diag-detail-title">

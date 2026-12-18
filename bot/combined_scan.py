@@ -5,7 +5,7 @@ import json
 import sqlite3
 from contextlib import closing
 
-from . import combined_models, exit_learning
+from . import combined_models, exit_learning, momentum_priority
 from .combined_strategy import evaluate
 from .paper180_bank import PaperBank, save_model
 from .scalping_paper import _expected_close
@@ -139,8 +139,9 @@ class CombinedScan:
         long_models, paths = await self.models.sync(feed.pairs, active, now)
         rows = await asyncio.to_thread(rank, scanner, extra, long_models, names, feed.pairs, books, candles, now,
                                        paths=paths)
+        rows, priority = await asyncio.to_thread(momentum_priority.prioritize, rows, candles, feed.config, now)
         readiness = self.readiness.measure(feed, names, rows, scanner.estimators, extra, books, candles, now)
-        stats = dict(coverage, shortlisted=len(names), exit_ready=len(paths),
+        stats = dict(coverage, shortlisted=len(names), exit_ready=len(paths), momentum=priority,
                      ready=sum(r["status"] == "ready" and r["market"] in paths for r in rows),
                      horizon_ready=len(names) - readiness["missing_horizons"], readiness=readiness,
                      model180_ready=sum(180 in m for m in long_models.values()),

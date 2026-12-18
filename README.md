@@ -132,7 +132,15 @@ Di **Trading Live → Skor AI & BUY ditolak**, pilih kandidat saat ini atau sala
 
 Model belajar dari hasil bersih 15 menit yang sudah terukur sebelum candle sinyal baru ditutup dalam periode yang sama. Minimal 15 hasil dan 7 tetangga dengan sedikitnya 4 fitur numerik yang bervariasi diperlukan untuk membuat estimasi. Setelah penolakan terkonfirmasi, layanan menyimpan rata-rata 7 hasil terdekat dan rata-rata seluruh data latih sebagai acuan, maksimal 2 menit sejak pengamatan pertama. Riwayat lama hanya menjadi data latih. Dashboard membandingkan rata-rata galat absolut kedua metode pada prediksi yang sama setelah hasilnya terukur. Satu contoh untung belum membuktikan pola yang berulang.
 
-Jalankan layanan `buy-diagnostics` bersama profil `research` dan `full-scanner`. Layanan ini hanya membaca volume riset, berlangganan harga publik dan menulis ke volume `diagnostic-data`. API membaca volume itu melalui `GET /api/trading/live/diagnostics` setelah login. Riwayat baru dimulai saat pengamatan aktif. Order dan aturan trading tidak bergantung pada layanan ini.
+Jalankan layanan `buy-diagnostics` bersama profil `research` dan `full-scanner`. Layanan ini hanya membaca volume riset, berlangganan harga publik dan menulis ke volume `diagnostic-data`. API membaca volume itu melalui `GET /api/trading/live/diagnostics` setelah login. Riwayat baru dimulai saat pengamatan aktif.
+
+### AI Momentum & Volume
+
+Model pembanding memakai maksimal 1.500 hasil simulasi bersih 15 menit terakhir yang diketahui sebelum candle sinyal ditutup. Dibutuhkan minimal 15 hasil lengkap. Model memberi bobot dua kali pada perubahan harga 5 menit, percepatan harga, rasio volume terhadap candle sebelumnya dan percepatan volume. Percepatan volume adalah selisih dua perubahan volume berturut-turut dibagi median 20 candle sebelumnya. Model juga memakai pemicu, momentum 15 dan 60 menit, jarak SMA, volatilitas, spread dan perbandingan volume 3 candle terakhir dengan 3 sebelumnya. Prediksi merata-ratakan 7 hasil dengan bobot yang lebih besar untuk sinyal terdekat. Penanda FLOKI hanya menunjukkan keanggotaan dalam 7 pembanding.
+
+Panel membandingkan prediksi baru dengan prediksi kNN lama yang tersimpan untuk sinyal yang sama. Hasil historis direkonstruksi berdasarkan urutan waktu dan dipisahkan dari prediksi baru yang dibekukan sebelum simulasi berakhir. Galat absolut dihitung hanya untuk pasangan dengan hasil terukur. Simulasi atas BUY yang ditolak tidak mengukur laba transaksi live.
+
+Untuk pilot gabungan, `LIVE_MOMENTUM_PRIORITY=on` pada `full-scanner` mengurutkan ulang hanya kandidat BUY yang sudah lolos berdasarkan estimasi bersih 15 menit tertinggi, termasuk bila semua estimasi baru negatif. Nilai yang sama mempertahankan urutan lama. Scanner membaca volume diagnostik secara baca saja. Jika data terlambat, periode atau biaya berbeda, atau ada kandidat lolos tanpa skor, urutan awal tetap dipakai. Worker memverifikasi ulang keputusan asli beserta batas risiko dan cooldown. Pengaturan ini tidak menambah izin BUY atau mengubah SELL. Nilai bawaan `off` mempertahankan urutan semula.
 
 ### AI Multi-Horizon dan Adaptive Recovery
 

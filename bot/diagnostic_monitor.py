@@ -12,6 +12,7 @@ from .buy_diagnostics import Observations, _ro, database
 from .diagnostic_quotes import QuoteFeed
 from .forward_paper import _read_configuration
 from .missed_learning import refresh
+from .momentum_learning import refresh_momentum
 from .parallel_scoring import score_rows
 from .quote_paper import _now_ms
 from .research import research_directory
@@ -44,7 +45,7 @@ def _ingest(store, directory, last, now):
     config, snapshot = packet
     rows = score_rows(directory, snapshot, config)
     stamp = snapshot["last_observed_ms"]
-    store.record(config, stamp, rows, directory)
+    store.record(config, stamp, rows, directory, momentum=snapshot.get("coverage", {}).get("momentum"))
     return stamp, rows
 
 
@@ -80,6 +81,11 @@ async def _learn(store, directory):
         except Exception as exc:
             # Diagnostics must continue to collect time-sensitive bids independently.
             logger.warning("Missed BUY learning delayed (%s)", type(exc).__name__)
+        else:
+            try:
+                await asyncio.to_thread(refresh_momentum, store, directory, _now_ms())
+            except Exception as exc:
+                logger.warning("Momentum learning delayed (%s)", type(exc).__name__)
         await asyncio.sleep(10)
 
 

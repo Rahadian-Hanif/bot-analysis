@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/static/dashboard.css?v=25">
   <link rel="stylesheet" href="/static/live_diagnostics.css?v=3">
   <link rel="stylesheet" href="/static/live_risk.css?v=1">
+  <link rel="stylesheet" href="/static/live_surge.css?v=1">
   <script src="/static/dashboard.js?v=5" defer></script>
   <script src="/static/evaluation.js?v=5" defer></script>
   <script src="/static/scanner_readiness.js?v=1" defer></script>
@@ -37,6 +38,7 @@
   <script src="/static/order_preview.js?v=1" defer></script>
   <script src="/static/live.js?v=16" defer></script>
   <script src="/static/live_risk.js?v=1" defer></script>
+  <script src="/static/live_surge.js?v=1" defer></script>
   <script src="/static/live_diagnostics.js?v=3" defer></script>
   <script src="/static/live_insights.js?v=2" defer></script>
   <script src="/static/live_watch.js?v=2" defer></script>
@@ -1417,6 +1419,7 @@
       <nav id="trading-multi-nav" class="section-links" aria-label="Bagian trading multi-koin" hidden>
         <button type="button" data-dashboard-jump="trading-controls">Posisi &amp; pengaturan</button>
         <button type="button" data-dashboard-jump="live-risk" id="live-risk-link" hidden>Risiko AI &amp; stop-limit</button>
+        <button type="button" data-dashboard-jump="live-surge" id="live-surge-link" hidden>Lonjakan momentum</button>
         <button type="button" data-dashboard-jump="trading-strategy" id="trading-strategy-link" hidden>Strategi</button>
         <button type="button" data-dashboard-jump="trading-scanner">Kandidat scanner</button>
         <button type="button" data-dashboard-jump="live-diagnostics" id="diag-link" hidden>Skor AI &amp; BUY ditolak</button>
@@ -1561,6 +1564,42 @@
               </div>
             </section>
           </div>
+        </div>
+      </section>
+
+      <section id="live-surge" class="panel history-panel live-report" aria-labelledby="live-surge-title" hidden>
+        <div class="panel-heading">
+          <h2 id="live-surge-title">AI Deteksi Lonjakan Momentum</h2>
+          <span id="live-surge-status" class="health" role="status">Memuat status</span>
+        </div>
+        <p id="live-surge-time" class="subtle"></p>
+        <div id="live-surge-data" hidden>
+          <p id="live-surge-policy"></p>
+          <section aria-labelledby="live-surge-active-heading">
+            <h3 id="live-surge-active-heading">Lonjakan saat ini</h3>
+            <p id="live-surge-empty" class="subtle"></p>
+            <ol id="live-surge-active" class="surge-list" hidden></ol>
+          </section>
+          <div class="surge-grid">
+            <section aria-labelledby="live-surge-summary-heading">
+              <h3 id="live-surge-summary-heading">Ringkasan deteksi</h3>
+              <small id="live-surge-period"></small>
+              <p id="live-surge-summary"></p>
+              <p id="live-surge-outcomes"></p>
+              <p class="surge-total">Median simulasi <strong id="live-surge-median"></strong></p>
+            </section>
+            <section id="live-surge-reference" aria-labelledby="live-surge-example" hidden>
+              <h3 id="live-surge-example"></h3>
+              <p id="live-surge-features"></p>
+              <p class="subtle">Contoh ini di luar perhitungan hasil sejak aktivasi.</p>
+              <p class="surge-total">Simulasi 15 menit <strong id="live-surge-reference-net"></strong></p>
+            </section>
+          </div>
+          <p class="subtle">Estimasi dan simulasi memakai batas scanner hingga 8 USDT setelah memperhitungkan biaya. Simulasi memakai bid yang teramati 15 menit setelah sinyal ditolak. Hasil transaksi riil bisa berbeda.</p>
+          <details id="live-surge-history" hidden>
+            <summary>Riwayat deteksi terbaru</summary>
+            <ol id="live-surge-recent" class="surge-list"></ol>
+          </details>
         </div>
       </section>
 

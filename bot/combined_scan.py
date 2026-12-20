@@ -11,6 +11,7 @@ from .paper180_bank import PaperBank, save_model
 from .scalping_paper import _expected_close
 from .scanner_readiness import Readiness
 from .scanner_strategy import _rank
+from .surge_priority import SurgePriority
 
 
 _FILE = "combined-signals.db"
@@ -132,6 +133,7 @@ class CombinedScan:
         self.bank = bank
         self.models = CombinedBank(directory, bank)
         self.readiness = Readiness()
+        self.surge = SurgePriority()
 
     async def observe(self, feed, now, names, books, candles, extra, coverage):
         scanner = self.bank.scanner
@@ -140,11 +142,13 @@ class CombinedScan:
         rows = await asyncio.to_thread(rank, scanner, extra, long_models, names, feed.pairs, books, candles, now,
                                        paths=paths)
         rows, priority = await asyncio.to_thread(momentum_priority.prioritize, rows, candles, feed.config, now)
+        rows, surge = await asyncio.to_thread(self.surge.prioritize, rows, candles, feed.config, now)
         readiness = self.readiness.measure(feed, names, rows, scanner.estimators, extra, books, candles, now)
-        stats = dict(coverage, shortlisted=len(names), exit_ready=len(paths), momentum=priority,
+        stats = dict(coverage, shortlisted=len(names), exit_ready=len(paths), momentum=priority, surge=surge,
                      ready=sum(r["status"] == "ready" and r["market"] in paths for r in rows),
                      horizon_ready=len(names) - readiness["missing_horizons"], readiness=readiness,
                      model180_ready=sum(180 in m for m in long_models.values()),
                      model240_ready=sum(240 in m for m in long_models.values()),
                      long_ready=sum(len(m) == 2 and len(extra.get(n, {})) == 3 for n, m in long_models.items()))
         await asyncio.to_thread(publish, self.directory, feed.config, now, rows, stats)
+        await asyncio.to_thread(self.surge.record, self.directory, feed.config.started_ms, now, surge)

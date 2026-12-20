@@ -156,6 +156,18 @@ Panel membandingkan prediksi baru dengan prediksi kNN lama yang tersimpan untuk 
 
 Untuk pilot gabungan, `LIVE_MOMENTUM_PRIORITY=on` pada `full-scanner` mengurutkan ulang hanya kandidat BUY yang sudah lolos berdasarkan estimasi bersih 15 menit tertinggi, termasuk bila semua estimasi baru negatif. Nilai yang sama mempertahankan urutan lama. Scanner membaca volume diagnostik secara baca saja. Jika data terlambat, periode atau biaya berbeda, atau ada kandidat lolos tanpa skor, urutan awal tetap dipakai. Worker memverifikasi ulang keputusan asli beserta batas risiko dan cooldown. Pengaturan ini tidak menambah izin BUY atau mengubah SELL. Nilai bawaan `off` mempertahankan urutan semula.
 
+### Deteksi lonjakan momentum
+
+`LIVE_SURGE_PRIORITY=on` hanya berlaku di `full-scanner` dengan strategi gabungan. Di tab **Trading Live → Lonjakan momentum**, contoh ZIL/USDT tanggal 20 Desember 2026 pukul 18.40 WIB ditampilkan terpisah dari hasil sejak aktivasi. Contoh historis ini dipakai untuk merancang ciri lonjakan. Hasilnya bukan validasi independen.
+
+Detektor memakai 21 candle 5 menit yang berurutan dan sudah ditutup. Ambang awal adalah kenaikan 5 menit minimal 0,7%, kenaikan 15 menit minimal 1%, serta percepatan minimal 0,5 poin persentase. Volume terakhir minimal tiga kali median 20 candle sebelumnya. Volume tiga candle terakhir juga harus mencapai tiga kali volume tiga candle sebelumnya. Dengan begitu lonjakan masih terdeteksi ketika volume memuncak satu candle lebih awal.
+
+Model mencocokkan perubahan harga, percepatan, volume, spread dan pemicu dengan 25 pola terdekat dari simulasi BUY yang ditolak. Model hanya memakai hasil bersih 15 menit yang sudah tersedia sebelum candle sinyal. Estimasi disesuaikan dengan batas kandidat hingga 8 USDT. Pengaruh 10% laba terbesar dibatasi, seluruh kerugian tetap dihitung. Prioritas memerlukan minimal 15 hasil positif, median dan estimasi bersih positif, serta spread maksimal 0,20%.
+
+Sesudah pengurutan Momentum & Volume, hanya kandidat yang sudah disetujui scanner dapat bertukar urutan. Bila data pelatihan belum siap atau terlambat, urutan semula berlaku. Worker memverifikasi kembali kondisi pasar, kuota risiko dan harga sebelum mengirim order. Tidak ada akses kunci trading di detektor.
+
+Prediksi pertama disimpan per pair dan candle di `surge-priority.db` setelah snapshot scanner diterbitkan. Simulasi pembanding hanya dihitung untuk penolakan final dengan waktu kutipan yang sama. Bid yang tidak tersedia dipisahkan dari hasil terukur. Status naik prioritas tidak berarti BUY terisi.
+
 ### AI Multi-Horizon dan Adaptive Recovery
 
 Dengan `PAPER_MULTI_OPPORTUNITIES=on`, layanan `full-scanner` memulai perbandingan terpisah dalam `horizon-paper.db`. Acuan meniru pilot Adaptive Hold dengan BUY 15 menit. Kandidat memakai tiga perubahan di bawah. Kedua simulasi memakai ask dan bid aktual, biaya per sisi, satu posisi, batas BUY 8 USDT dan ambang rugi 1 USDT per hari WIB. Periode dimulai saat pengamatan pertama dan berakhir bersama Full Market Scanner. Hasil lama tetap tersedia.

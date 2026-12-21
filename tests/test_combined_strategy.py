@@ -7,7 +7,7 @@ from decimal import Decimal as D
 from unittest.mock import patch
 
 from bot.adaptive_model import load_estimator, train
-from bot.combined_strategy import FAST_TRIGGERS, enabled, evaluate
+from bot.combined_strategy import FAST_TRIGGERS, crossover, enabled, evaluate, quarter_buy
 from bot.horizon_model import decode_horizons, forecasts, train_horizons
 from bot.horizon_rules import opportunity
 from bot.scanner_activity import ActivityCandle
@@ -41,6 +41,7 @@ class CombinedStrategyTests(unittest.TestCase):
             os.environ["LIVE_MULTI_COMBINED"] = "on"
             self.assertTrue(enabled())
         row = self.decide(_candles(), ask_quantity=D(".06"))
+        self.assertEqual(crossover(_BUY, row["signal_ms"], "BTC/USDT"), ("SMA 9/21", "BUY"))
         self.assertTrue(row["admitted"])
         self.assertEqual((row["trigger"], row["horizon_minutes"]), ("SMA 9/21", 15))
         self.assertEqual(D(row["order_limit_usdt"]), D("6.6"))
@@ -62,6 +63,7 @@ class CombinedStrategyTests(unittest.TestCase):
         bars = _candles(_FAST)
         self.assertEqual(analyze(_FAST, 9, 21).signal, "HOLD")
         row = self.decide(bars, market="DOGE/USDT")
+        self.assertEqual(crossover(_FAST, row["signal_ms"], "DOGE/USDT"), ("SMA 5/13", "BUY"))
         self.assertEqual((row["signal"], row["trigger"]), ("BUY", "SMA 5/13"))
         self.assertTrue(row["admitted"])
         self.assertIn(row["trigger"], FAST_TRIGGERS)
@@ -82,6 +84,7 @@ class CombinedStrategyTests(unittest.TestCase):
         self.assertEqual(analyze(prices, 9, 21).signal, "SELL")
         self.assertEqual(analyze(prices, 5, 13).signal, "BUY")
         row = self.decide(_candles(prices))
+        self.assertEqual(crossover(prices, row["signal_ms"], "ETH/USDT"), (None, "SELL"))
         self.assertIsNone(row["trigger"])
         self.assertEqual(row["signal"], "SELL")
         self.assertFalse(row["admitted"])
@@ -100,19 +103,35 @@ class CombinedStrategyTests(unittest.TestCase):
                         bars[:-2] + [replace(bars[-2], high=D(110)), bars[-1]]):
             self.assertIsNone(self.decide(invalid)["trigger"])
 
-    def test_quarter_buy_is_scoped_and_never_replayed_on_the_next_close(self):
+    def test_spike_still_takes_precedence_over_fast_crossover(self):
+        bars = [ActivityCandle(b.open_time, b.close_time, b.close, b.close + 1, b.close - 1, D(100))
+                for b in _candles(_FAST)]
+        bars[-1] = replace(bars[-1], low=D(99), quote_volume=D(300))
+        self.assertEqual(crossover(_FAST, bars[-1].close_time, "ETH/USDT"), ("SMA 5/13", "BUY"))
+        self.assertEqual(self.decide(bars, market="ETH/USDT")["trigger"], "Volume Spike")
+
+    def test_quarter_buy_for_all_usdt_markets_only_on_the_new_quarter(self):
         prices = [100] * 99 + [110]
         for index in range(80, 93):
             if index % 3:
                 prices[index] = 90
         bars = _candles([100, 100, *prices])[-100:]
-        for market in ("BTC/USDT", "DOGE/USDT", "PEPE/USDT"):
-            row = self.decide(bars, market=market)
-            self.assertEqual(row["trigger"], "SMA 9/21 15m")
-            self.assertTrue(row["admitted"])
-        self.assertIsNone(self.decide(bars, market="ETH/USDT")["trigger"])
-        shifted = [replace(b, open_time=b.open_time + BAR_MS, close_time=b.close_time + BAR_MS) for b in bars]
-        self.assertIsNone(self.decide(shifted)["trigger"])
+        close = bars[-1].close_time
+        for market in ("BTC/USDT", "DOGE/USDT", "PEPE/USDT", "ETH/USDT", "TKO/USDT", "1INCH/USDT"):
+            with self.subTest(market=market):
+                self.assertEqual(crossover(prices, close, market), ("SMA 9/21 15m", "BUY"))
+                row = self.decide(bars, market=market)
+                self.assertEqual(row["trigger"], "SMA 9/21 15m")
+                self.assertTrue(row["admitted"])
+        for market in (None, "ETH/IDR", "USDT/USDT", "/USDT", "ETH/BTC/USDT", "eth/USDT"):
+            with self.subTest(market=market):
+                self.assertIsNone(self.decide(bars, market=market)["trigger"])
+        self.assertFalse(quarter_buy(prices[-63:], close, "ETH/USDT"))
+        self.assertFalse(self.decide(bars, market="ETH/USDT", age=60_001)["admitted"])
+        self.assertFalse(self.decide(bars, market="ETH/USDT", bid_quantity=D(".01"))["admitted"])
+        for offset in (BAR_MS, 2 * BAR_MS):
+            shifted = [replace(b, open_time=b.open_time + offset, close_time=b.close_time + offset) for b in bars]
+            self.assertIsNone(self.decide(shifted, market="ETH/USDT")["trigger"])
 
     def test_dynamic_recovery_only_on_original_buy_and_longer_model(self):
         prices = [110] * 70 + [100] * 29 + [110]

@@ -9,9 +9,10 @@ import httpx
 
 from .aggressive_paper_market import _PUBLIC, _quote_expiry
 from .candle_cache import CandleCache
+from .combined_strategy import crossover
 from .forward_paper import ForwardConfig
 from .full_stream import MarketStream
-from .full_universe import Pair, Ticker, eligible, parse_universe, shortlist
+from .full_universe import Pair, Ticker, eligible, parse_universe, ranked_markets, shortlist
 from .live_exchange import MarketSnapshot, VenueError, _amount, _backoff, _best_level
 from .market import Candle, _closed_candles
 from .quote_paper import _now_ms
@@ -148,6 +149,11 @@ class Feed:
         self.dynamic_selected: list[str] = []
         self.focus: list[str] = []
         self.combined = False
+        self.crossovers: list[str] = []
+        self.crossover_stats = {}
+        self.prior = {}
+        self.warm_cursor = 0
+        self.warming = None
         self.candles: dict[str, list[Candle]] = {}
         self.reason = None
         self.cache = cache
@@ -211,6 +217,7 @@ class Feed:
                 tickers[tick.market] = tick
                 self.candles[tick.market] = history
         prior = self.tickers if self.end == end - BAR_MS else {}
+        self.prior = prior
         self.selected = shortlist(tickers, self.pairs, self.config, prior)
         if self.dynamic:
             self.dynamic_selected = shortlist(tickers, self.pairs, self.config, prior, dynamic=True)
@@ -224,6 +231,64 @@ class Feed:
         self.background = [n for n, p in self.pairs.items() if p.rules and p.kind == 1]
         self.reason = None
 
+    def _scan_crossovers(self, end: int, now: int) -> list[str]:
+        """Check every valid spot listing before applying any top-N cut to SMA signals.
+
+        Repeat on each observation: the last closed kline can arrive after
+        the first ticker snapshot. Only closed, gap-free windows participate.
+        """
+        self.crossovers = []
+        self.crossover_stats = {}
+        if not (self.combined and self.dynamic) or self.reason or end != self.end:
+            return []
+        missing, detected = [], set()
+        total = scanned = 0
+        for name, pair in self.pairs.items():
+            if not pair.rules:
+                continue
+            total += 1
+            if not self._merge(name, end):
+                if pair.kind == 1:
+                    missing.append(name)
+                continue
+            prices = [bar.close for bar in self.candles[name]]
+            if any(not price.is_finite() or price <= 0 for price in prices):
+                continue
+            scanned += 1
+            if crossover(prices, end - 1, name)[1] == "BUY":
+                detected.add(name)
+        # Do not discard a late first ticker. Keep the prior 5m observation
+        # for the existing price-jump filter and require a fresh book later.
+        ticks = {name: self.tickers[name] for name in detected if name in self.tickers}
+        if detected - ticks.keys():
+            late = self.stream.tickers(now)
+            ticks.update({n: late[n] for n in detected - ticks.keys() if n in late})
+        qualified = ranked_markets(ticks, self.pairs, self.config, self.prior, dynamic=True)
+        existing = set(self.dynamic_selected) | set(self.focus)
+        self.crossovers = [n for n in qualified if n not in existing]
+        self.crossover_stats = dict(total=total, scanned=scanned, detected=len(detected),
+                                    qualified=len(qualified), added=len(self.crossovers), active_ms=end)
+        return missing
+
+    def _warm_missing(self, missing, work, now, end):
+        """Offer one missing history to the existing paced queue after urgent jobs."""
+        if not missing or not 90_000 <= now - end < BAR_MS - 60_000:
+            return
+        if self.warming in self.pending and not self.pending[self.warming].done():
+            if self.warming in missing and self.pairs[self.warming] not in work:
+                work.append(self.pairs[self.warming])
+            return
+        if self.api.pace.locked() or now < max(self.api.resume_ms, self.api.next_request_ms):
+            return
+        busy = {pair.market for pair in work} | self.pending.keys()
+        for _ in range(len(missing)):
+            name = missing[self.warm_cursor % len(missing)]
+            self.warm_cursor += 1
+            if name not in busy and now >= self.retry.get(name, 0):
+                self.warming = name
+                work.append(self.pairs[name])
+                break
+
     def _prepare(self, now: int) -> None:
         # Preview the next ranking on the existing WebSocket feed. Never publish
         # these names, ticker timestamps or prices as actual signal candidates.
@@ -232,7 +297,7 @@ class Feed:
             return
         self.preview_ms = now
         preview = shortlist(self.stream.tickers(now), self.pairs, self.config, self.tickers, dynamic=True)
-        active = set((*MARKETS, *self.selected, *self.dynamic_selected))
+        active = set((*MARKETS, *self.selected, *self.dynamic_selected, *self.crossovers))
         self.standby = [name for name in preview if name not in active][:8]
 
     async def _persist(self, names, end: int) -> None:
@@ -332,9 +397,12 @@ class Feed:
     async def snapshot(self, required: set[str]):
         now = _now_ms()
         await self.refresh(now)
-        self._prepare(_now_ms())
-        end = _expected_close(_now_ms(), "5m") + 1
-        names = tuple(dict.fromkeys((*sorted(required), *self.dynamic_selected, *self.selected, *MARKETS)))
+        now = _now_ms()
+        end = _expected_close(now, "5m") + 1
+        missing = self._scan_crossovers(end, now)
+        self._prepare(now)
+        names = tuple(dict.fromkeys((*sorted(required), *self.dynamic_selected, *self.selected, *MARKETS,
+                                     *self.crossovers)))
         pairs = [self.pairs[n] for n in names if n in self.pairs and self.pairs[n].rules]
         warm = [self.pairs[n] for n in self.standby if n in self.pairs and n not in names]
         # After the entry window, give one likely newcomer a turn even when
@@ -345,6 +413,7 @@ class Feed:
             work = held + warm[:1] + rest + warm[1:]
         else:
             work = pairs + warm
+        self._warm_missing(missing, work, now, end)
         available = await self._update(work, end)
         await self._persist(available.keys(), end)
         candles = {n: available[n] for n in names if n in available}

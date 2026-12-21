@@ -65,7 +65,7 @@ async def _observe(feed: Feed, bank: ModelBank, store: FullScannerStore, horizon
     extra = await asyncio.to_thread(horizons.required) if horizons else set()
     books, candles, coverage = await feed.snapshot(required | extra)
     now = _now_ms()
-    added = feed.dynamic_selected if horizons else []
+    added = [*feed.dynamic_selected, *feed.crossovers] if horizons else []
     names = tuple(dict.fromkeys((*added, *MARKETS, *feed.selected, *sorted(required), *feed.standby)))
     bank.sync(feed.pairs, names, now)
     # Consume local model hits on the first scan after rotation. Never wait

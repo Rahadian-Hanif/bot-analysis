@@ -36,7 +36,7 @@
   <script src="/static/signal_quality.js?v=1" defer></script>
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
-  <script src="/static/live.js?v=16" defer></script>
+  <script src="/static/live.js?v=17" defer></script>
   <script src="/static/live_risk.js?v=1" defer></script>
   <script src="/static/live_surge.js?v=1" defer></script>
   <script src="/static/live_diagnostics.js?v=3" defer></script>
@@ -1624,6 +1624,12 @@
           <div><dt id="trading-expected-label">Estimasi neto</dt><dd id="trading-expected" class="pnl-value">—</dd><dd id="trading-median" class="subtle" hidden></dd></div>
         </dl>
         <p id="trading-reason" class="live-report-note"></p>
+        <dl id="trading-crossover" class="order-preview-values" aria-label="Full Market Crossover Scanner" hidden>
+          <div><dt>Pasangan USDT dipindai</dt><dd id="trading-cross-scanned"></dd><dd class="subtle">100 candle 5 menit lengkap</dd></div>
+          <div><dt>Crossover SMA naik</dt><dd id="trading-cross-detected"></dd><dd class="subtle" id="trading-cross-time"></dd></div>
+          <div><dt>Lolos filter pasar</dt><dd id="trading-cross-qualified"></dd><dd class="subtle">Sebelum penilaian AI</dd></div>
+          <div><dt>Kandidat tambahan</dt><dd id="trading-cross-added"></dd><dd class="subtle">Di luar 20 teratas dan 8 pantauan</dd></div>
+        </dl>
         <scanner-readiness id="trading-readiness" hidden></scanner-readiness>
         <dl id="trading-long-models" class="order-preview-values" aria-label="Kesiapan model untuk kandidat saat ini" hidden>
           <div><dt>Model 180 menit</dt><dd id="trading-model-180">—</dd></div>

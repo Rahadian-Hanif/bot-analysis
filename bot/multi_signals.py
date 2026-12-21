@@ -32,8 +32,8 @@ HOLD_MS = 15 * 60_000
 SIGNAL_MAX_MS = 60_000
 TRAILING = Decimal("0.0015")
 STRATEGIES = (
-    ("full", "Full Market Scanner", "20 kandidat USDT dan hingga 8 koin pantauan yang lolos filter pasar"),
-    ("sma", "SMA 9/21", "Sinyal 5 menit dan penutupan 15 menit untuk BTC, DOGE, PEPE"),
+    ("full", "Full Market Scanner", "Crossover SMA di seluruh pasar USDT, 20 kandidat teratas dan 8 koin pantauan"),
+    ("sma", "SMA 9/21", "Sinyal saat candle 5 dan 15 menit ditutup untuk semua pair USDT yang memenuhi syarat"),
     ("fast", "Scalping agresif", "SMA 5/13 pada candle 5 menit tertutup"),
     ("spike", "Volume Spike", "Lonjakan volume dan volatilitas dengan penembusan harga"),
     ("trend", "Tren dinamis", "Pemulihan tren hanya untuk SMA 9/21 dan prediksi 30 menit atau lebih"),

@@ -18,8 +18,10 @@ from bot.live_multi import MultiWorker
 from bot.live_store import LiveStore
 from bot.multi_signals import confirm, display, opportunity_report, pick
 from bot.scanner_strategy import Scanner
+from bot.training_strategy import BAR_MS
 from tests.test_adaptive_model import _START, _history
 from tests.test_full_universe import _pairs, _row
+from tests.test_full_crossover import _quarter
 from tests.test_horizon_model import _bars
 from tests.test_multi_signals import _NAME, _NOW, _SETTINGS, _BARS
 
@@ -42,7 +44,7 @@ class CombinedBridgeTests(unittest.IsolatedAsyncioTestCase):
         flags.start()
         self.addCleanup(flags.stop)
 
-    async def report(self, outcome=111, bars=_BARS):
+    async def report(self, outcome=111, bars=_BARS, *, now=_NOW):
         model = _fit(self.root / "full-models.db", self.pair, _history(outcome), self.cutoff)
         bank = ModelBank(self.root, self.cutoff, Public(AsyncMock()), Scanner(self.config, {_NAME: model}))
         save_models(self.root / FILENAME, self.pair, _bars(2000), self.cutoff)
@@ -51,14 +53,26 @@ class CombinedBridgeTests(unittest.IsolatedAsyncioTestCase):
         save_paths(self.root, self.pair, [replace(b, low=D(100)) for b in _bars()], self.cutoff)
         scanner = CombinedScan(self.root, bank)
         books = {_NAME: self.book}
-        self.store.observe(self.config, _NOW, books, [], [], self.stats)
-        await scanner.observe(self.feed, _NOW, [_NAME], books, {_NAME: bars}, {}, self.stats)
+        self.store.observe(self.config, now, books, [], [], self.stats)
+        await scanner.observe(self.feed, now, [_NAME], books, {_NAME: bars}, {}, self.stats)
         bank.api.client.get.assert_not_awaited()
-        return opportunity_report(self.root, _NOW)
+        return opportunity_report(self.root, now)
 
     def verify(self, report, *, book=None, bars=_BARS, now=_NOW):
         return confirm(self.root, _SETTINGS, report, report["markets"][0], self.pair, book or self.book,
                        bars, D(8), now)
+
+    async def test_new_quarter_market_must_pass_independent_worker_recheck(self):
+        bars = _quarter(end=_START + 102 * BAR_MS)
+        now = bars[-1].close_time + 2001
+        self.stats["ticker_ms"] = now
+        self.book = replace(self.book, quote_expires_ms=now + 9000)
+        report = await self.report(112, bars, now=now)
+        self.assertEqual(pick(report, now)["trigger"], "SMA 9/21 15m")
+        self.assertGreater(self.verify(report, bars=bars, now=now), 0)
+        changed = bars[:-1] + [replace(bars[-1], close=D(100))]
+        self.assertEqual(self.verify(report, bars=changed, now=now), 0)
+        self.assertEqual(self.verify(report, bars=bars, now=now + 60000), 0)
 
     async def test_recompute_long_model_and_never_replay_when_signal_or_model_changes(self):
         report = await self.report()

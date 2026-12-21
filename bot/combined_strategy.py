@@ -23,7 +23,6 @@ _SPIKE = "Volume Spike"
 _FAST = "SMA 5/13"
 FAST_TRIGGERS = (_SPIKE, _FAST)
 TRIGGERS = (_STANDARD, _QUARTER, *FAST_TRIGGERS)
-_QUARTER_MARKETS = {"BTC/USDT", "DOGE/USDT", "PEPE/USDT"}
 _LONGER = (*HORIZONS, 180, 240)
 _FIELDS = ("neighbors", "wins", "probability", "estimated_net_usdt", "median_net_usdt",
            "volatility_ok", "admitted", "reason")
@@ -50,24 +49,41 @@ def confident(choice: dict) -> bool:
             and _positive(choice.get("median_net_usdt")) and _positive(choice.get("estimated_net_usdt")))
 
 
-def _trigger(history, prices, market):
+def quarter_buy(prices, close_ms: int, market: str | None) -> bool:
+    """Evaluate only a newly closed 15m candle from consecutive 5m closes."""
+    if (close_ms + 1) % SIGNAL_MS or not isinstance(market, str) or not market.endswith("/USDT"):
+        return False
+    base = market[:-5]
+    if not base.isalnum() or len(base) > 46 or base != base.upper() or base == "USDT":
+        return False
+    quarters = prices[::-3][::-1]
+    return len(quarters) >= 22 and analyze(quarters, 9, 21).signal == "BUY"
+
+
+def crossover(prices, close_ms: int, market: str | None) -> tuple[str | None, str]:
+    """Use the same SMA priority and SELL veto in preselection and final checks."""
+    if len(prices) < 22:
+        return None, "HOLD"
     primary = analyze(prices, 9, 21).signal
     fast = analyze(prices, 5, 13).signal
     if "SELL" in (primary, fast):
         return None, "SELL"
     if primary == "BUY":
         return _STANDARD, "BUY"
-    # The 15m BTC and meme rules only fire at the close of that quarter.
-    # Using its close again on a later 5m candle would replay an old trade.
-    if market in _QUARTER_MARKETS and (history[-1].close_time + 1) % SIGNAL_MS == 0:
-        quarters = prices[::-3][::-1]
-        if analyze(quarters, 9, 21).signal == "BUY":
-            return _QUARTER, "BUY"
-    if measure(history)["spike"] and prices[-1] > history[-2].high:
-        return _SPIKE, "BUY"
+    if quarter_buy(prices, close_ms, market):
+        return _QUARTER, "BUY"
     if fast == "BUY":
         return _FAST, "BUY"
     return None, "HOLD"
+
+
+def _trigger(history, prices, market):
+    trigger, signal = crossover(prices, history[-1].close_time, market)
+    if signal == "SELL" or trigger in (_STANDARD, _QUARTER):
+        return trigger, signal
+    if measure(history)["spike"] and prices[-1] > history[-2].high:
+        return _SPIKE, "BUY"
+    return trigger, signal
 
 
 def evaluate(

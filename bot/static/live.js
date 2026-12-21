@@ -319,6 +319,20 @@
     decisionKey = nextDecisions;
   }
 
+  function renderCrossover(scan, observed) {
+    const counts = [scan?.total, scan?.scanned, scan?.detected, scan?.qualified, scan?.added];
+    const current = Number.isSafeInteger(scan?.active_ms) && scan.active_ms > 0
+      && observed >= scan.active_ms && observed - scan.active_ms < 300_000
+      && counts.every((n, i) => Number.isInteger(n) && n >= 0 && (!i || n <= counts[i - 1]));
+    field("crossover").hidden = !current;
+    if (!current) return;
+    text("cross-scanned", `${scan.scanned} / ${scan.total}`);
+    text("cross-time", `Penutupan ${date(scan.active_ms)} WIB`);
+    for (const key of ["detected", "qualified", "added"]) {
+      text("cross-" + key, countFormat.format(scan[key]));
+    }
+  }
+
   function renderScanner(multi) {
     const { candidate, last_observed_ms: observed, coverage } = multi;
     const now = Date.now();
@@ -332,6 +346,7 @@
     const row = fresh && !closing ? candidate : null;
     const combined = multi.combined === true;
     const horizons = combined || multi.opportunities_enabled === true;
+    renderCrossover(combined && fresh && !coverage?.reason ? coverage?.crossover : null, observed);
     field("readiness").update?.(horizons ? coverage : null, observed, status);
     field("pilot").hidden = !Number.isFinite(end) && !finished;
     field("pilot").dataset.warning = String(finished || (Number.isFinite(end) && end - now <= 86_400_000));

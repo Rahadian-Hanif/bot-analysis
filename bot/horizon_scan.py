@@ -95,11 +95,12 @@ class HorizonScan:
         names = feed.dynamic_selected if not coverage.get("reason") else []
         active = names
         if self.combined and not coverage.get("reason"):
-            active = list(dict.fromkeys([*names, *feed.focus]))
+            active = list(dict.fromkeys([*names, *feed.focus, *feed.crossovers]))
         extra = await self.sync(feed.pairs, [*active, *feed.standby], now)
         if self.combined:
             try:
-                await self.combined.observe(feed, now, active, books, candles, extra, coverage)
+                live_coverage = dict(coverage, crossover=feed.crossover_stats)
+                await self.combined.observe(feed, now, active, books, candles, extra, live_coverage)
             except (*_ERRORS, sqlite3.Error, KeyError, TypeError) as error:
                 logger.warning("Combined scanner delayed (%s)", type(error).__name__)
         rows = await asyncio.to_thread(ranked, self.bank.scanner, extra, names, books, candles, now)

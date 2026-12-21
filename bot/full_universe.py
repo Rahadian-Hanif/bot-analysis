@@ -171,6 +171,14 @@ def shortlist(
     *, dynamic: bool = False,
 ) -> list[str]:
     """Rank up to 20 affordable two-sided books for candle analysis, never direct BUYs."""
+    return ranked_markets(tickers, pairs, config, previous, dynamic=dynamic)[:_SHORTLIST_SIZE]
+
+
+def ranked_markets(
+    tickers: dict[str, Ticker], pairs: dict[str, Pair], config: ForwardConfig, previous: dict[str, Ticker],
+    *, dynamic: bool = False,
+) -> list[str]:
+    """Apply the same market filters before any limit on the number of candidates."""
     ranked = []
     for name, tick in tickers.items():
         pair = pairs.get(name)
@@ -182,4 +190,4 @@ def shortlist(
             continue
         if score is not None:
             ranked.append((-score, name))
-    return [name for _, name in sorted(ranked)[:_SHORTLIST_SIZE]]
+    return [name for _, name in sorted(ranked)]

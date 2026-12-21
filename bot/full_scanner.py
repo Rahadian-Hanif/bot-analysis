@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx
 
 from .candle_cache import CandleCache
-from .combined_strategy import enabled as combined_enabled
+from .combined_strategy import enabled as combined_enabled, radar_enabled
 from .full_feed import Feed, Public, _ERRORS
 from .horizon_scan import HorizonScan
 from .full_models import ModelBank, freeze
@@ -65,7 +65,7 @@ async def _observe(feed: Feed, bank: ModelBank, store: FullScannerStore, horizon
     extra = await asyncio.to_thread(horizons.required) if horizons else set()
     books, candles, coverage = await feed.snapshot(required | extra)
     now = _now_ms()
-    added = [*feed.dynamic_selected, *feed.crossovers] if horizons else []
+    added = [*feed.dynamic_selected, *feed.crossovers, *feed.breakouts] if horizons else []
     names = tuple(dict.fromkeys((*added, *MARKETS, *feed.selected, *sorted(required), *feed.standby)))
     bank.sync(feed.pairs, names, now)
     # Consume local model hits on the first scan after rotation. Never wait
@@ -96,12 +96,13 @@ async def run() -> None:
     async with httpx.AsyncClient(timeout=6, trust_env=False, follow_redirects=False) as client:
         api = Public(client)
         feed = Feed(api, config, CandleCache(directory))
-        stream = asyncio.create_task(feed.stream.run())
         bank = ModelBank(directory, cutoff, api, Scanner(config, {}))
         feed.dynamic = os.getenv("PAPER_MULTI_OPPORTUNITIES", "off").strip().lower() == "on"
         feed.combined = combined_enabled()
         if feed.combined and not feed.dynamic:
             raise ValueError("Combined signals require PAPER_MULTI_OPPORTUNITIES=on")
+        feed.radar = feed.stream.minutes_enabled = feed.combined and radar_enabled()
+        stream = asyncio.create_task(feed.stream.run())
         horizons = HorizonScan(directory, bank) if feed.dynamic else None
         while _now_ms() < config.ends_ms:
             tick = time.monotonic()
@@ -117,6 +118,8 @@ async def run() -> None:
             # REST backoff must never stop the paper exit loop on streaming quotes.
             await asyncio.sleep(max(1, delay))
         tasks = [stream, *feed.pending.values(), *(task for _, task in bank.pending.values())]
+        if feed.minute_job:
+            tasks.append(feed.minute_job)
         if horizons and horizons.job:
             tasks.append(horizons.job[1])
         if horizons and horizons.experimental.job:

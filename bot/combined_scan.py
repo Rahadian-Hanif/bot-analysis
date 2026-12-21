@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import sqlite3
 from contextlib import closing
 
@@ -14,6 +15,7 @@ from .scanner_strategy import _rank
 from .surge_priority import SurgePriority
 
 
+logger = logging.getLogger(__name__)
 _FILE = "combined-signals.db"
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS snapshot (
@@ -151,4 +153,17 @@ class CombinedScan:
                      model240_ready=sum(240 in m for m in long_models.values()),
                      long_ready=sum(len(m) == 2 and len(extra.get(n, {})) == 3 for n, m in long_models.items()))
         await asyncio.to_thread(publish, self.directory, feed.config, now, rows, stats)
+        if getattr(feed, "radar", False):
+            # Optional diagnostics run after the executable snapshot. The
+            # worker reads only the independently validated combined rows.
+            from . import market_radar
+
+            try:
+                report = market_radar.snapshot(feed, now, rows)
+                if report:
+                    feed.radar_focus = [r["market"] for r in report["signals"]
+                                        if any(f != "volume" for f in r["flags"])]
+                    await asyncio.to_thread(market_radar.publish, self.directory, report)
+            except (OSError, ValueError, ArithmeticError, KeyError, TypeError) as error:
+                logger.warning("Market radar publication delayed (%s)", type(error).__name__)
         await asyncio.to_thread(self.surge.record, self.directory, feed.config.started_ms, now, surge)

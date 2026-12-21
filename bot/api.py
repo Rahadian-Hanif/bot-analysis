@@ -574,6 +574,18 @@ def live_buy_diagnostics(response: Response) -> dict:
     return read_diagnostics(diagnostics_database(), time.time_ns() // 1_000_000)
 
 
+@app.get("/api/trading/live/radar", dependencies=[Depends(require_login)])
+def live_market_radar(response: Response) -> dict:
+    from .combined_strategy import enabled, radar_enabled
+    from .market_radar import read_report
+    from .research import research_directory
+
+    response.headers["Cache-Control"] = "private, no-store"
+    if not enabled() or not radar_enabled():
+        return {"status": "waiting"}
+    return read_report(research_directory(), time.time_ns() // 1_000_000)
+
+
 @app.get("/api/trading/live/surge", dependencies=[Depends(require_login)])
 def live_surge_report(response: Response) -> dict:
     from .surge_report import report

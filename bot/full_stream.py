@@ -26,11 +26,12 @@ def _connect():
     return connect(_URL, proxy=None, open_timeout=12, close_timeout=3, max_size=65_536)
 
 
-async def _subscribe(socket, symbols: list[str]) -> None:
+async def _subscribe(socket, symbols: list[str], *, minutes=False) -> None:
+    suffixes = ("@kline_1m",) if minutes else ("@ticker", "@kline_5m")
     for index in range(0, len(symbols), _BATCH):
         if index:
             await asyncio.sleep(1)
-        streams = [s + suffix for s in symbols[index:index + _BATCH] for suffix in ("@ticker", "@kline_5m")]
+        streams = [s + suffix for s in symbols[index:index + _BATCH] for suffix in suffixes]
         await socket.send(json.dumps({"method": "SUBSCRIBE", "params": streams, "id": 1 + index // _BATCH}))
 
 
@@ -40,6 +41,8 @@ class MarketStream:
         self._symbols: dict[str, str] = {}
         self._quotes: dict[str, dict] = {}
         self._bars: dict[str, dict[int, ActivityCandle | None]] = {}
+        self.minutes_enabled = False
+        self._minutes: dict[str, dict[int, ActivityCandle | None]] = {}
         self._changed = asyncio.Event()
 
     def configure(self, pairs: dict[str, Pair]) -> None:
@@ -55,6 +58,7 @@ class MarketStream:
             self._symbols = symbols
             self._quotes.clear()
             self._bars = {k: v for k, v in self._bars.items() if k in self._pairs}
+            self._minutes = {k: v for k, v in self._minutes.items() if k in self._pairs}
             self._changed.set()
 
     def tickers(self, now: int) -> dict[str, Ticker]:
@@ -75,6 +79,10 @@ class MarketStream:
 
     def closed(self, name: str) -> list[ActivityCandle]:
         bars = self._bars.get(name, {})
+        return [bars[t] for t in sorted(bars) if bars[t] is not None]
+
+    def minutes(self, name: str) -> list[ActivityCandle]:
+        bars = self._minutes.get(name, {})
         return [bars[t] for t in sorted(bars) if bars[t] is not None]
 
     def _accept(self, message: dict, symbols: dict[str, str], now: int) -> None:
@@ -104,13 +112,18 @@ class MarketStream:
             elif stamp == old["closeTime"] and old != row:
                 # Keep a timestamp tombstone until a newer consistent event arrives.
                 self._quotes[name] = dict(symbol=pair.symbol, closeTime=stamp)
-        elif channel == "kline_5m" and data.get("e") == "kline":
+        elif channel in ("kline_5m", "kline_1m") and data.get("e") == "kline":
+            minute = channel == "kline_1m"
+            if minute and not self.minutes_enabled:
+                return
+            width = 60_000 if minute else BAR_MS
             k = data.get("k")
             if (not isinstance(k, dict) or k.get("s") != pair.symbol or k.get("x") is not True
-                    or k.get("i") != "5m" or type(k.get("t")) is not int or type(k.get("T")) is not int):
+                    or k.get("i") != ("1m" if minute else "5m")
+                    or type(k.get("t")) is not int or type(k.get("T")) is not int):
                 return
             start, end = k["t"], k["T"]
-            if start <= 0 or start % BAR_MS or end != start + BAR_MS - 1 or end > event or end >= now:
+            if start <= 0 or start % width or end != start + width - 1 or end > event or end >= now:
                 return
             if now - end > 90_000:
                 return
@@ -122,19 +135,19 @@ class MarketStream:
             bar = _with_activity(Candle(start, end, last), row)
             if not isinstance(bar, ActivityCandle):
                 return
-            bars = self._bars.setdefault(name, {})
+            bars = (self._minutes if minute else self._bars).setdefault(name, {})
             if bars.setdefault(start, bar) != bar:
                 bars[start] = None
-            if len(bars) > 100:
+            if len(bars) > (7 if minute else 100):
                 del bars[min(bars)]
 
-    async def _watch(self, symbols: dict[str, str]) -> None:
+    async def _watch(self, symbols: dict[str, str], *, minutes=False) -> None:
         delay = 2
         while True:
             started = _now_ms()
             try:
                 async with _connect() as socket:
-                    await _subscribe(socket, list(symbols))
+                    await _subscribe(socket, list(symbols), minutes=minutes)
                     while True:
                         raw = await asyncio.wait_for(socket.recv(), timeout=40)
                         try:
@@ -144,12 +157,16 @@ class MarketStream:
                         if isinstance(message, dict):
                             if "code" in message or "error" in message:
                                 raise ValueError("Market subscription rejected")
-                            self._accept(message, symbols, _now_ms())
+                            channel = message.get("stream")
+                            if isinstance(channel, str) and channel.endswith("@kline_1m") == minutes:
+                                self._accept(message, symbols, _now_ms())
             except Exception as error:
-                logger.warning("Public market stream interrupted (%s)", type(error).__name__)
+                logger.warning("Public %s stream interrupted (%s)", "1m" if minutes else "market",
+                               type(error).__name__)
             finally:
-                for name in symbols.values():
-                    self._quotes.pop(name, None)
+                if not minutes:
+                    for name in symbols.values():
+                        self._quotes.pop(name, None)
             if _now_ms() - started > 60_000:
                 delay = 2
             await asyncio.sleep(delay)
@@ -159,8 +176,10 @@ class MarketStream:
         while True:
             self._changed.clear()
             entries = sorted(self._symbols.items())
+            # Keep the optional radar feed off the sockets used for order books.
             tasks = [
-                asyncio.create_task(self._watch(dict(entries[i:i + _PARTITION])))
+                asyncio.create_task(self._watch(dict(entries[i:i + _PARTITION]), minutes=minute))
+                for minute in ((False, True) if self.minutes_enabled else (False,))
                 for i in range(0, len(entries), _PARTITION)
             ]
             try:

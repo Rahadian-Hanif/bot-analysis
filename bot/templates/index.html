@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/static/live_diagnostics.css?v=3">
   <link rel="stylesheet" href="/static/live_risk.css?v=1">
   <link rel="stylesheet" href="/static/live_surge.css?v=1">
+  <link rel="stylesheet" href="/static/live_radar.css?v=1">
   <script src="/static/dashboard.js?v=5" defer></script>
   <script src="/static/evaluation.js?v=5" defer></script>
   <script src="/static/scanner_readiness.js?v=1" defer></script>
@@ -39,6 +40,7 @@
   <script src="/static/live.js?v=17" defer></script>
   <script src="/static/live_risk.js?v=1" defer></script>
   <script src="/static/live_surge.js?v=1" defer></script>
+  <script src="/static/live_radar.js?v=1" defer></script>
   <script src="/static/live_diagnostics.js?v=3" defer></script>
   <script src="/static/live_insights.js?v=2" defer></script>
   <script src="/static/live_watch.js?v=2" defer></script>
@@ -1422,6 +1424,7 @@
         <button type="button" data-dashboard-jump="live-surge" id="live-surge-link" hidden>Lonjakan momentum</button>
         <button type="button" data-dashboard-jump="trading-strategy" id="trading-strategy-link" hidden>Strategi</button>
         <button type="button" data-dashboard-jump="trading-scanner">Kandidat scanner</button>
+        <button type="button" data-dashboard-jump="live-radar" id="live-radar-link" hidden>Radar pasar USDT</button>
         <button type="button" data-dashboard-jump="live-diagnostics" id="diag-link" hidden>Skor AI &amp; BUY ditolak</button>
         <button type="button" data-dashboard-jump="trading-assessments" id="trading-assessments-link" hidden>Riwayat sinyal</button>
         <button type="button" data-dashboard-jump="trading-portfolio">Order &amp; aset</button>
@@ -1637,6 +1640,41 @@
           <div><dt>Model aturan SELL siap</dt><dd id="trading-model-exit">—</dd><dd id="trading-model-complete" class="subtle"></dd></div>
         </dl>
         <p class="subtle live-report-note">BUY otomatis hanya jika sinyal, likuiditas dan risiko lolos pemeriksaan. <span id="trading-forecast-policy"></span><span id="trading-hold-estimate" hidden> Durasi estimasi tidak menentukan waktu SELL.</span> Hasil aktual bisa berbeda.</p>
+      </section>
+
+      <section id="live-radar" class="panel history-panel live-report" aria-labelledby="live-radar-title" hidden>
+        <div class="panel-heading">
+          <h2 id="live-radar-title">Radar pasar USDT</h2>
+          <span id="live-radar-status" class="health" role="status">Memuat radar</span>
+        </div>
+        <p id="live-radar-time" class="subtle"></p>
+        <div id="live-radar-data" hidden>
+          <dl class="radar-counts" aria-label="Jumlah pasangan per deteksi">
+            <div><dt>Momentum awal</dt><dd id="live-radar-momentum"></dd></div>
+            <div><dt>Akselerasi volume 1m / 5m</dt><dd id="live-radar-volume"></dd></div>
+            <div><dt>Breakout terkonfirmasi</dt><dd id="live-radar-breakout"></dd></div>
+            <div><dt>Top 10 naik ≥5% dalam 24 jam</dt><dd id="live-radar-gainer"></dd></div>
+          </dl>
+          <p class="subtle" id="live-radar-coverage"></p>
+          <div class="radar-grid">
+            <section aria-labelledby="live-radar-active-title">
+              <h3 id="live-radar-active-title">Sinyal saat ini</h3>
+              <p class="subtle" id="live-radar-empty">Belum ada sinyal pada pemindaian ini.</p>
+              <ul class="radar-events" id="live-radar-active" tabindex="0" aria-labelledby="live-radar-active-title" hidden></ul>
+            </section>
+            <section aria-labelledby="live-radar-top-title">
+              <h3 id="live-radar-top-title">Top Gainers USDT · 24 jam</h3>
+              <p id="live-radar-no-top" class="subtle">Menunggu data harga 24 jam.</p>
+              <ol id="live-radar-top" hidden></ol>
+            </section>
+          </div>
+          <p class="radar-policy">Momentum awal muncul saat harga naik ≥1% dalam 1 atau 5 menit. Akselerasi volume memerlukan kenaikan dari candle sebelumnya dan minimal 2× median volume sebelumnya (5 candle untuk 1m, 20 candle untuk 5m).</p>
+          <p class="radar-policy"><strong>Breakout 5m</strong> memerlukan penutupan di atas harga tertinggi 20 candle sebelumnya dan akselerasi volume 5m. Filter AI, biaya, likuiditas dan risiko tetap berlaku. Data 1 menit dan peringkat 24 jam hanya untuk pemantauan. Lolos scanner belum berarti order terisi.</p>
+          <details id="live-radar-history" hidden>
+            <summary>Riwayat 1 jam terakhir · maksimal 120 sinyal</summary>
+            <ol class="radar-events" id="live-radar-recent" tabindex="0" aria-label="Sinyal sebelumnya, terbaru di atas"></ol>
+          </details>
+        </div>
       </section>
 
       <section id="live-diagnostics" class="panel history-panel" aria-labelledby="diag-title" hidden>

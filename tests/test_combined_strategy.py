@@ -7,7 +7,7 @@ from decimal import Decimal as D
 from unittest.mock import patch
 
 from bot.adaptive_model import load_estimator, train
-from bot.combined_strategy import FAST_TRIGGERS, crossover, enabled, evaluate, quarter_buy
+from bot.combined_strategy import FAST_TRIGGERS, breakout_level, crossover, enabled, evaluate, quarter_buy
 from bot.horizon_model import decode_horizons, forecasts, train_horizons
 from bot.horizon_rules import opportunity
 from bot.scanner_activity import ActivityCandle
@@ -18,7 +18,15 @@ from tests.test_horizon_model import _BOOK, _BUY, _CONFIG, _START, _bars, _candl
 
 
 _FAST = [90] * 79 + [100] * 20 + [110]
+_BREAKOUT = [90] * 82 + [99] * 9 + [100] * 8 + [110]
 _DURATIONS = (30, 60, 120, 180, 240)
+
+
+def _breakout_bars(prices=_BREAKOUT):
+    bars = [ActivityCandle(b.open_time, b.close_time, b.close, b.close + 1, b.close - 1, D(100))
+            for b in _candles(prices)]
+    bars[-1] = replace(bars[-1], quote_volume=D(200))
+    return bars
 
 
 class CombinedStrategyTests(unittest.TestCase):
@@ -89,8 +97,9 @@ class CombinedStrategyTests(unittest.TestCase):
         self.assertEqual(row["signal"], "SELL")
         self.assertFalse(row["admitted"])
 
+    @patch.dict(os.environ, LIVE_MARKET_RADAR="off")
     def test_spike_needs_both_ratios_and_break_of_previous_high(self):
-        base = _candles([90] * 82 + [99] * 9 + [100] * 8 + [110])
+        base = _candles(_BREAKOUT)
         bars = [ActivityCandle(b.open_time, b.close_time, b.close, b.close + 1, b.close - 1, D(100))
                 for b in base]
         bars[-1] = replace(bars[-1], low=D(99), quote_volume=D(300))
@@ -109,6 +118,51 @@ class CombinedStrategyTests(unittest.TestCase):
         bars[-1] = replace(bars[-1], low=D(99), quote_volume=D(300))
         self.assertEqual(crossover(_FAST, bars[-1].close_time, "ETH/USDT"), ("SMA 5/13", "BUY"))
         self.assertEqual(self.decide(bars, market="ETH/USDT")["trigger"], "Volume Spike")
+
+    def test_breakout_requires_valid_contiguous_activity_and_strict_price_and_volume(self):
+        bars = _breakout_bars()[-21:]
+        self.assertEqual(breakout_level(bars), D(101))
+        for index, changes in (
+            (0, dict(high=D(110))), (-2, dict(quote_volume=D(200))),
+            (-1, dict(quote_volume=D("199.99"))), (5, dict(quote_volume=D(-1))),
+            (2, dict(quote_volume=D("NaN"))), (7, dict(high=D("Infinity"))),
+            (-1, dict(low=D(111))), (4, dict(close_time=bars[4].close_time - 1)),
+        ):
+            with self.subTest(index=index, changes=changes):
+                invalid = list(bars)
+                invalid[index] = replace(bars[index], **changes)
+                self.assertIsNone(breakout_level(invalid))
+        self.assertIsNone(breakout_level(bars[1:]))
+        self.assertIsNone(breakout_level([bars[1], *bars[1:]]))
+        self.assertIsNone(breakout_level([_candles()[79], *bars[1:]]))
+        self.assertIsNone(breakout_level([replace(b, quote_volume=D(0)) for b in bars[:-1]] + [bars[-1]]))
+
+    def test_breakout_is_opt_in_and_requires_normal_admission(self):
+        bars = _breakout_bars()
+        with patch.dict(os.environ, LIVE_MARKET_RADAR="off"):
+            self.assertIsNone(self.decide(bars)["trigger"])
+        with patch.dict(os.environ, LIVE_MARKET_RADAR="on"):
+            row = self.decide(bars)
+            self.assertEqual((row["trigger"], row["signal"]), ("Breakout 5m", "BUY"))
+            self.assertFalse(row["dynamic_trend"])
+            self.assertTrue(row["admitted"])
+            for options in (dict(age=60_001), dict(bid_quantity=D(".01")), dict(bid=D(108)),
+                            dict(outcome=111, models={})):
+                with self.subTest(options=options):
+                    self.assertFalse(self.decide(bars, **options)["admitted"])
+
+    @patch.dict(os.environ, LIVE_MARKET_RADAR="on")
+    def test_breakout_never_supersedes_sell_or_an_existing_buy(self):
+        sell = _breakout_bars([90] * 78 + [70] + [103] * 11 + [108] + [100] * 8 + [110])
+        self.assertEqual(breakout_level(sell), D(109))
+        veto = self.decide(sell)
+        self.assertEqual((veto["signal"], veto["trigger"], veto["admitted"]), ("SELL", None, False))
+        spike = _breakout_bars()
+        spike[-1] = replace(spike[-1], low=D(99))
+        for bars, expected in ((_breakout_bars(_FAST), "SMA 5/13"), (_breakout_bars(_BUY), "SMA 9/21"),
+                               (spike, "Volume Spike")):
+            self.assertIsNotNone(breakout_level(bars))
+            self.assertEqual(self.decide(bars)["trigger"], expected)
 
     def test_quarter_buy_for_all_usdt_markets_only_on_the_new_quarter(self):
         prices = [100] * 99 + [110]

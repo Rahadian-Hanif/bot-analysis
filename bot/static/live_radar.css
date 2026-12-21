@@ -1,0 +1,68 @@
+#live-radar {
+  container-type: inline-size;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+#live-radar p { margin: 7px 0 0; font-size: .82rem; line-height: 1.55; }
+#live-radar :is(p, small, .radar-flags):empty { display: none; }
+#live-radar small { display: block; color: var(--muted); font-size: .78rem; }
+#live-radar .radar-counts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 14px 0 0;
+}
+#live-radar .radar-counts div {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background: var(--surface-inset);
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+#live-radar dt { color: var(--muted); font-size: .8rem; }
+#live-radar dd { margin: 4px 0 0; font-size: 1.12rem; font-weight: 680; }
+#live-radar .radar-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(240px, 1fr);
+  gap: 16px 24px;
+  margin-top: 16px;
+}
+#live-radar h3 { font-size: .91rem; margin: 0; }
+#live-radar :is(ul, ol) { list-style: none; padding: 0; margin: 8px 0 0; }
+#live-radar li { border-top: 1px solid var(--border); font-size: .85rem; }
+#live-radar-top li {
+  display: grid;
+  align-items: baseline;
+  grid-template-columns: 1.25rem minmax(0, 1fr) auto;
+  gap: 6px;
+  padding: 7px 0;
+}
+#live-radar .radar-events { max-height: 23rem; overflow-y: auto; scrollbar-color: var(--border-strong) transparent; }
+#live-radar .radar-events:focus-visible { outline-offset: -2px; }
+#live-radar .radar-events li { display: grid; gap: 6px; padding: 10px 8px 10px 0; }
+#live-radar .radar-title,
+#live-radar .radar-metrics,
+#live-radar .radar-flags { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 16px; }
+#live-radar .radar-title { justify-content: space-between; }
+#live-radar .radar-flags { column-gap: 6px; }
+#live-radar .radar-flags span {
+  border-radius: 5px;
+  background: var(--surface-raised);
+  padding: 2px 7px;
+  font-size: .74rem;
+  font-weight: 650;
+}
+#live-radar .radar-momentum { color: var(--slow); }
+#live-radar .radar-volume { color: var(--fast); }
+#live-radar .radar-breakout { color: var(--accent); }
+#live-radar .radar-metrics { font-size: .8rem; }
+#live-radar .radar-policy { margin-top: 12px; color: var(--muted); }
+#live-radar .radar-policy strong { color: var(--hold); }
+#live-radar-history { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 12px; }
+#live-radar-history summary { cursor: pointer; font-weight: 650; font-size: .86rem; }
+@container (max-width: 700px) {
+  #live-radar .radar-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #live-radar .radar-grid { grid-template-columns: minmax(0, 1fr); }
+}

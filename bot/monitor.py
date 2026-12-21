@@ -40,6 +40,7 @@ from .monitor_store import (
     write_monitor_state,
 )
 from .multi_alerts import multi_alerts
+from .radar_alerts import radar_alerts
 from .store import read_new_decisions, read_status
 from .telegram import TelegramDeliveryError, TelegramNotifier
 
@@ -421,6 +422,12 @@ def observe(
                 logger.warning("Notifikasi multi-koin ditunda (%s).", type(exc).__name__)
         alerts.extend(_live_health_alerts(connection, live, status, now, settings, paper_outage=state.outage_id is not None))
 
+        if _multi_enabled() and os.getenv("LIVE_MARKET_RADAR", "off").strip().lower() == "on":
+            try:
+                alerts.extend(radar_alerts(connection, now))
+            except (OSError, sqlite3.Error, ValueError, ArithmeticError, LookupError, TypeError) as exc:
+                logger.warning("Ringkasan radar pasar ditunda (%s).", type(exc).__name__)
+
         queued_alerts = [alert for alert in alerts if enqueue_notification(connection, alert)]
         write_monitor_state(connection, state)
     return queued_alerts
@@ -450,8 +457,11 @@ async def _deliver(monitor_path: str, notifier: TelegramNotifier) -> None:
                         backoff = min(30 * 2 ** min(notification.attempts, 7), 3600)
                         retry_after = min(exc.retry_after or 0, _MAX_TELEGRAM_RETRY_SECONDS)
                         delay = max(backoff, retry_after)
-                        retry_at = _now_ms() + math.ceil(delay * 1000)
-                        await asyncio.to_thread(postpone_notification, monitor_path, notification.id, retry_at)
+                        now = _now_ms()
+                        retry_at = now + math.ceil(delay * 1000)
+                        pause_until = now + math.ceil(retry_after * 1000) if retry_after else 0
+                        await asyncio.to_thread(postpone_notification, monitor_path, notification.id, retry_at,
+                                                pause_until)
                         logger.warning("Pengiriman Telegram gagal. Dicoba lagi dalam %.0f detik.", delay)
                     else:
                         await asyncio.to_thread(mark_delivered, monitor_path, notification.id, _now_ms())

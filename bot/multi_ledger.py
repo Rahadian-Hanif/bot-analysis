@@ -472,8 +472,8 @@ class Ledger:
                 if opportunities_enabled():
                     db.execute("INSERT INTO multi_recovery_entries(signal_ms) VALUES(?)", (signal_ms,))
                 if combined_enabled():
-                    from .combined_strategy import FAST_TRIGGERS, TRIGGERS
-                    if trigger not in TRIGGERS:
+                    from .combined_strategy import BREAKOUT, FAST_TRIGGERS, TRIGGERS, radar_enabled
+                    if trigger not in TRIGGERS or (trigger == BREAKOUT and not radar_enabled()):
                         raise ValueError("Sumber sinyal gabungan tidak valid.")
                     policy = "fast" if trigger in FAST_TRIGGERS else "adaptive"
                     db.execute("INSERT INTO multi_combined_entries(signal_ms,trigger,exit_policy) VALUES(?,?,?)",

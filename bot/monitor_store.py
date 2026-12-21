@@ -46,6 +46,18 @@ CREATE TABLE IF NOT EXISTS multi_alert_cursor (
     recap_day TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS radar_alert_cursor (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    observed_ms INTEGER NOT NULL,
+    last_batch_ms INTEGER NOT NULL,
+    announced TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS telegram_pause (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    until_ms INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS live_health_watch (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     enabled_since_ms INTEGER NOT NULL,
@@ -237,21 +249,44 @@ def enqueue_notification(connection: sqlite3.Connection, alert: Alert) -> bool:
 
 
 def next_notification(path: str, now: int) -> PendingNotification | None:
-    with closing(_connect(path)) as connection:
+    with closing(_connect(path)) as connection, connection:
+        # Discard only obsolete, unsent market digests. Never replay a missed
+        # price signal after downtime or mark it as successfully delivered.
+        stale = connection.execute(
+            """SELECT id,event_key FROM notification_outbox
+               WHERE delivered_at IS NULL AND event_key GLOB 'radar:*'
+               AND CAST(substr(event_key, 7) AS INTEGER) < ?""", (now - 90_000,)
+        ).fetchall()
+        if stale:
+            connection.executemany(
+                "DELETE FROM notification_outbox WHERE id=? AND event_key=? AND delivered_at IS NULL",
+                stale,
+            )
         row = connection.execute(
             """
             SELECT id, message, attempts, next_attempt_at FROM notification_outbox
-            WHERE delivered_at IS NULL ORDER BY id LIMIT 1
-            """
+            WHERE delivered_at IS NULL
+              AND (event_key NOT GLOB 'radar:*' OR CAST(substr(event_key, 7) AS INTEGER) <= ?)
+              AND NOT EXISTS(SELECT 1 FROM telegram_pause WHERE until_ms > ?)
+            ORDER BY (event_key GLOB 'radar:*'), id LIMIT 1
+            """, (now, now),
         ).fetchone()
-    # Respect the Telegram retry deadline for the queue as a whole.
+    # Orders, stops and operational alerts retain FIFO priority over radar.
     if row is None or row["next_attempt_at"] > now:
         return None
     return PendingNotification(row["id"], row["message"], row["attempts"])
 
 
-def postpone_notification(path: str, notification_id: int, retry_at: int) -> None:
+def postpone_notification(path: str, notification_id: int, retry_at: int, pause_until: int = 0) -> None:
     with closing(_connect(path)) as connection, connection:
+        if pause_until > 0:
+            # A Telegram retry-after applies to the whole chat even if the
+            # failed digest expires before its retry deadline.
+            connection.execute(
+                """INSERT INTO telegram_pause VALUES (1, ?)
+                   ON CONFLICT(id) DO UPDATE SET until_ms=MAX(until_ms,excluded.until_ms)""",
+                (pause_until,),
+            )
         connection.execute(
             """
             UPDATE notification_outbox

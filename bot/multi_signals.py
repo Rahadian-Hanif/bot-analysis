@@ -36,6 +36,8 @@ STRATEGIES = (
     ("sma", "SMA 9/21", "Sinyal saat candle 5 dan 15 menit ditutup untuk semua pair USDT yang memenuhi syarat"),
     ("fast", "Scalping agresif", "SMA 5/13 pada candle 5 menit tertutup"),
     ("spike", "Volume Spike", "Lonjakan volume dan volatilitas dengan penembusan harga"),
+    ("breakout", combined_strategy.BREAKOUT, "Penutupan 5 menit melewati harga tertinggi 20 candle sebelumnya, "
+     "volume USDT naik dan minimal 2× median 20 candle"),
     ("trend", "Tren dinamis", "Pemulihan tren hanya untuk SMA 9/21 dan prediksi 30 menit atau lebih"),
     ("net", "AI Multi-Horizon", "Estimasi bersih 15, 30, 60, 120, 180 dan 240 menit sesuai model tersedia"),
     ("adaptive", "Adaptive Hold dan Recovery", "Evaluasi pertama pada menit ke-15 dan perpanjangan bersyarat"),
@@ -67,6 +69,7 @@ def pick(report: dict | None, now: int, *, cooldowns=None) -> dict | None:
             continue
         if combined and (row.get("exit_trained") is not True or not combined_strategy.confident(row)
                          or (cooldowns or {}).get(row.get("market"), 0) > now
+                         or (row.get("trigger") == combined_strategy.BREAKOUT and not combined_strategy.radar_enabled())
                          or row.get("trigger") not in combined_strategy.TRIGGERS or row.get("kind") not in (1, 3)
                          or now + minutes * 60_000 >= report["ends_ms"]):
             continue
@@ -108,7 +111,8 @@ def display(directory: Path, now: int, *, cooldowns=None) -> dict:
         report = candidate = None
     combined = enabled() and combined_strategy.enabled()
     return dict(candidate=candidate, opportunities_enabled=enabled(), coverage=(report or {}).get("coverage", {}),
-                strategies=[dict(id=k, label=v, role=r) for k, v, r in STRATEGIES] if combined else [],
+                strategies=[dict(id=k, label=v, role=r) for k, v, r in STRATEGIES
+                            if k != "breakout" or combined_strategy.radar_enabled()] if combined else [],
                 last_decisions=(report or {}).get("last_decisions", []) if combined else [],
                 scanner_ends_ms=(report or {}).get("ends_ms"), scanner_status=(report or {}).get("status"),
                 last_observed_ms=(report or {}).get("last_observed_ms"))

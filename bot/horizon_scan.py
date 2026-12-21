@@ -95,7 +95,7 @@ class HorizonScan:
         names = feed.dynamic_selected if not coverage.get("reason") else []
         active = names
         if self.combined and not coverage.get("reason"):
-            active = list(dict.fromkeys([*names, *feed.focus, *feed.crossovers]))
+            active = list(dict.fromkeys([*names, *feed.focus, *feed.crossovers, *feed.breakouts]))
         extra = await self.sync(feed.pairs, [*active, *feed.standby], now)
         if self.combined:
             try:

@@ -33,11 +33,14 @@ services:
       <<: *paper-environment
       LIVE_DB_PATH: /app/live/live.db
       LIVE_MULTI_PILOT: "${LIVE_MULTI_PILOT:-off}"
+      LIVE_MARKET_RADAR: "${LIVE_MARKET_RADAR:-off}"
+      RESEARCH_DIR: /app/research
       TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
       TELEGRAM_CHAT_ID: "${TELEGRAM_CHAT_ID:-}"
     volumes:
       - bot-data:/app/data
       - live-data:/app/live:ro
+      - research-data:/app/research:ro
     command: ["python", "-m", "bot.monitor"]
 
   live:
@@ -51,6 +54,7 @@ services:
       LIVE_MULTI_HOLD: "${LIVE_MULTI_HOLD:-fixed}"
       LIVE_MULTI_OPPORTUNITIES: "${LIVE_MULTI_OPPORTUNITIES:-off}"
       LIVE_MULTI_COMBINED: "${LIVE_MULTI_COMBINED:-off}"
+      LIVE_MARKET_RADAR: "${LIVE_MARKET_RADAR:-off}"
       LIVE_MULTI_AI_RISK: "${LIVE_MULTI_AI_RISK:-off}"
       LIVE_MULTI_NATIVE_STOP: "${LIVE_MULTI_NATIVE_STOP:-off}"
       RESEARCH_DIR: /app/research
@@ -73,6 +77,7 @@ services:
       LIVE_MULTI_HOLD: "${LIVE_MULTI_HOLD:-fixed}"
       LIVE_MULTI_OPPORTUNITIES: "${LIVE_MULTI_OPPORTUNITIES:-off}"
       LIVE_MULTI_COMBINED: "${LIVE_MULTI_COMBINED:-off}"
+      LIVE_MARKET_RADAR: "${LIVE_MARKET_RADAR:-off}"
       LIVE_MULTI_AI_RISK: "${LIVE_MULTI_AI_RISK:-off}"
       LIVE_MULTI_NATIVE_STOP: "${LIVE_MULTI_NATIVE_STOP:-off}"
       RESEARCH_DIR: /app/research
@@ -241,6 +246,7 @@ services:
       LIVE_SURGE_PRIORITY: "${LIVE_SURGE_PRIORITY:-off}"
       PAPER_MULTI_OPPORTUNITIES: "${PAPER_MULTI_OPPORTUNITIES:-off}"
       LIVE_MULTI_COMBINED: "${LIVE_MULTI_COMBINED:-off}"
+      LIVE_MARKET_RADAR: "${LIVE_MARKET_RADAR:-off}"
     volumes:
       - research-data:/app/research
       - diagnostic-data:/app/diagnostics:ro

@@ -7,6 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import httpx
+
 from bot.combined_models import FILENAME, load_models, save_models
 from bot.exit_learning import save_paths
 from bot.combined_scan import CombinedScan, publish, read_report
@@ -16,10 +18,11 @@ from bot.full_scanner_store import FullScannerStore
 from bot.live_exchange import OrderReport
 from bot.live_multi import MultiWorker
 from bot.live_store import LiveStore
-from bot.multi_signals import confirm, display, opportunity_report, pick
+from bot.multi_signals import candles, confirm, display, opportunity_report, pick
 from bot.scanner_strategy import Scanner
 from bot.training_strategy import BAR_MS
 from tests.test_adaptive_model import _START, _history
+from tests.test_combined_strategy import _breakout_bars
 from tests.test_full_universe import _pairs, _row
 from tests.test_full_crossover import _quarter
 from tests.test_horizon_model import _bars
@@ -73,6 +76,35 @@ class CombinedBridgeTests(unittest.IsolatedAsyncioTestCase):
         changed = bars[:-1] + [replace(bars[-1], close=D(100))]
         self.assertEqual(self.verify(report, bars=changed, now=now), 0)
         self.assertEqual(self.verify(report, bars=bars, now=now + 60000), 0)
+
+    async def test_breakout_rechecked_with_fresh_worker_activity_and_flag(self):
+        bars = _breakout_bars()
+        close = bars[-1].close_time
+
+        def response(request):
+            self.assertEqual(dict(request.url.params), {
+                "symbol": self.pair.symbol, "interval": "5m", "limit": "100", "endTime": str(close),
+            })
+            return httpx.Response(200, json=[
+                [b.open_time, str(b.close), str(b.high), str(b.low), str(b.close), "1", b.close_time,
+                 str(b.quote_volume)] for b in bars
+            ])
+
+        with patch.dict(os.environ, LIVE_MARKET_RADAR="on"):
+            report = await self.report(112, bars)
+            self.assertEqual(pick(report, _NOW)["trigger"], "Breakout 5m")
+            async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
+                fresh = await candles(client, self.pair, close)
+            self.assertEqual(fresh, bars)
+            self.assertGreater(self.verify(report, bars=fresh), 0)
+            self.assertEqual(self.verify(report, bars=fresh[:-1] + [replace(fresh[-1], quote_volume=D(199))]), 0)
+            self.assertEqual(self.verify(report, bars=fresh[:-2] + [replace(fresh[-2], high=D(110)), fresh[-1]]), 0)
+            self.assertEqual(self.verify(report, bars=fresh[:-1] + [_BARS[-1]]), 0)
+            with patch("bot.exit_learning.load_paths", return_value={}):
+                self.assertEqual(self.verify(report, bars=fresh), 0)
+        with patch.dict(os.environ, LIVE_MARKET_RADAR="off"):
+            self.assertIsNone(pick(report, _NOW))
+            self.assertEqual(self.verify(report, bars=fresh), 0)
 
     async def test_recompute_long_model_and_never_replay_when_signal_or_model_changes(self):
         report = await self.report()

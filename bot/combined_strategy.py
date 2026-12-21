@@ -2,7 +2,9 @@
 
 import os
 from dataclasses import replace
+from decimal import Decimal
 from math import isfinite
+from statistics import median
 
 from .adaptive_model import _NEIGHBORS, assess
 from .forward_paper import ForwardConfig
@@ -11,7 +13,7 @@ from .horizon_model import HORIZONS, forecasts
 from .horizon_rules import sized_limit
 from .live_exchange import MarketSnapshot
 from .market import Candle
-from .scanner_activity import measure
+from .scanner_activity import ActivityCandle, measure
 from .scanner_strategy import _fresh
 from .strategy import analyze
 from .training_strategy import BAR_MS, SIGNAL_MS
@@ -21,8 +23,9 @@ _STANDARD = "SMA 9/21"
 _QUARTER = "SMA 9/21 15m"
 _SPIKE = "Volume Spike"
 _FAST = "SMA 5/13"
+BREAKOUT = "Breakout 5m"
 FAST_TRIGGERS = (_SPIKE, _FAST)
-TRIGGERS = (_STANDARD, _QUARTER, *FAST_TRIGGERS)
+TRIGGERS = (_STANDARD, _QUARTER, *FAST_TRIGGERS, BREAKOUT)
 _LONGER = (*HORIZONS, 180, 240)
 _FIELDS = ("neighbors", "wins", "probability", "estimated_net_usdt", "median_net_usdt",
            "volatility_ok", "admitted", "reason")
@@ -31,6 +34,35 @@ MIN_WINS = 15
 
 def enabled() -> bool:
     return os.getenv("LIVE_MULTI_COMBINED", "off").strip().lower() == "on"
+
+
+def radar_enabled() -> bool:
+    return os.getenv("LIVE_MARKET_RADAR", "off").strip().lower() == "on"
+
+
+def breakout_level(history: list[Candle]) -> Decimal | None:
+    """Return the prior 20-bar high only on a confirmed, closed 5m breakout."""
+    if not history or len(history) < 21:
+        return None
+    window = history[-21:]
+    for i, bar in enumerate(window):
+        if (not isinstance(bar, ActivityCandle) or type(bar.open_time) is not int
+                or type(bar.close_time) is not int or bar.open_time < 0 or bar.open_time % BAR_MS
+                or bar.open_time != window[0].open_time + i * BAR_MS
+                or bar.close_time != bar.open_time + BAR_MS - 1
+                or not all(isinstance(v, Decimal) and v.is_finite()
+                           for v in (bar.low, bar.close, bar.high, bar.quote_volume))
+                or not 0 < bar.low <= bar.close <= bar.high or bar.quote_volume < 0):
+            return None
+    prior, current = window[:-1], window[-1]
+    level = max(bar.high for bar in prior)
+    if current.close <= level or current.quote_volume <= prior[-1].quote_volume:
+        return None
+    try:
+        typical = median(bar.quote_volume for bar in prior)
+        return level if typical > 0 and current.quote_volume >= 2 * typical else None
+    except ArithmeticError:
+        return None
 
 
 def _positive(value) -> bool:
@@ -83,6 +115,8 @@ def _trigger(history, prices, market):
         return trigger, signal
     if measure(history)["spike"] and prices[-1] > history[-2].high:
         return _SPIKE, "BUY"
+    if signal == "HOLD" and radar_enabled() and breakout_level(history) is not None:
+        return BREAKOUT, "BUY"
     return trigger, signal
 
 

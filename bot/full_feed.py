@@ -9,7 +9,7 @@ import httpx
 
 from .aggressive_paper_market import _PUBLIC, _quote_expiry
 from .candle_cache import CandleCache
-from .combined_strategy import crossover
+from .combined_strategy import breakout_level, crossover
 from .forward_paper import ForwardConfig
 from .full_stream import MarketStream
 from .full_universe import Pair, Ticker, eligible, parse_universe, ranked_markets, shortlist
@@ -17,7 +17,7 @@ from .live_exchange import MarketSnapshot, VenueError, _amount, _backoff, _best_
 from .market import Candle, _closed_candles
 from .quote_paper import _now_ms
 from .scalping_paper import _expected_close
-from .scanner_activity import _with_activity
+from .scanner_activity import ActivityCandle, _with_activity
 from .scanner_feed import MARKETS
 from .training_strategy import BAR_MS
 
@@ -134,6 +134,25 @@ async def _next_ticker(api: Public, pair: Pair, end: int) -> tuple[Ticker, list[
     return tick, history[-100:]
 
 
+async def _alternate_minutes(api, pair, end):
+    """Secondary venue has no shared stream. Only the most recent closed minutes matter."""
+    result = await api.get(endpoint(pair, "klines"), symbol=pair.symbol, interval="1m",
+                           limit=6, endTime=end - 1)
+    rows = result.json()
+    if not isinstance(rows, list) or len(rows) != 6:
+        return []
+    bars = []
+    for i, row in enumerate(rows):
+        start = end - (6 - i) * 60_000
+        if not isinstance(row, list) or len(row) < 8 or row[0] != start or row[6] != start + 59_999:
+            return []
+        bar = _with_activity(Candle(start, start + 59_999, _amount(row[4])), row)
+        if not isinstance(bar, ActivityCandle):
+            return []
+        bars.append(bar)
+    return bars
+
+
 class Feed:
     def __init__(self, api: Public, config: ForwardConfig, cache: CandleCache | None = None):
         self.api = api
@@ -149,6 +168,12 @@ class Feed:
         self.dynamic_selected: list[str] = []
         self.focus: list[str] = []
         self.combined = False
+        self.radar = False
+        self.breakouts: list[str] = []
+        self.radar_focus: list[str] = []
+        self.minute_job = None
+        self.minute_end = 0
+        self.alternate_minutes = {}
         self.crossovers: list[str] = []
         self.crossover_stats = {}
         self.prior = {}
@@ -174,6 +199,7 @@ class Feed:
             self.candles.pop(n, None)
             self.retry.pop(n, None)
             self.saved.pop(n, None)
+            self.alternate_minutes.pop(n, None)
         self.pairs = pairs
         self.stream.configure(pairs)
         if not self.cache:
@@ -231,6 +257,18 @@ class Feed:
         self.background = [n for n, p in self.pairs.items() if p.rules and p.kind == 1]
         self.reason = None
 
+    async def _read_minutes(self, alternate, end):
+        # This task does not hold up publication of the trading snapshot.
+        for pair in alternate:
+            if end != self.minute_end:
+                return
+            try:
+                bars = await _alternate_minutes(self.api, pair, end)
+                if bars and self.pairs.get(pair.market) == pair:
+                    self.alternate_minutes[pair.market] = bars
+            except _ERRORS as exc:
+                logger.warning("Minute radar delayed for %s (%s)", pair.market, type(exc).__name__)
+
     def _scan_crossovers(self, end: int, now: int) -> list[str]:
         """Check every valid spot listing before applying any top-N cut to SMA signals.
 
@@ -238,10 +276,11 @@ class Feed:
         the first ticker snapshot. Only closed, gap-free windows participate.
         """
         self.crossovers = []
+        self.breakouts = []
         self.crossover_stats = {}
         if not (self.combined and self.dynamic) or self.reason or end != self.end:
             return []
-        missing, detected = [], set()
+        missing, detected, breaking = [], set(), set()
         total = scanned = 0
         for name, pair in self.pairs.items():
             if not pair.rules:
@@ -255,17 +294,23 @@ class Feed:
             if any(not price.is_finite() or price <= 0 for price in prices):
                 continue
             scanned += 1
-            if crossover(prices, end - 1, name)[1] == "BUY":
+            signal = crossover(prices, end - 1, name)[1]
+            if signal == "BUY":
                 detected.add(name)
+            elif self.radar and signal == "HOLD" and breakout_level(self.candles[name]) is not None:
+                breaking.add(name)
         # Do not discard a late first ticker. Keep the prior 5m observation
         # for the existing price-jump filter and require a fresh book later.
-        ticks = {name: self.tickers[name] for name in detected if name in self.tickers}
-        if detected - ticks.keys():
+        candidates = detected | breaking
+        ticks = {name: self.tickers[name] for name in candidates if name in self.tickers}
+        if candidates - ticks.keys():
             late = self.stream.tickers(now)
-            ticks.update({n: late[n] for n in detected - ticks.keys() if n in late})
-        qualified = ranked_markets(ticks, self.pairs, self.config, self.prior, dynamic=True)
+            ticks.update({n: late[n] for n in candidates - ticks.keys() if n in late})
+        ranked = ranked_markets(ticks, self.pairs, self.config, self.prior, dynamic=True)
+        qualified = [n for n in ranked if n in detected]
         existing = set(self.dynamic_selected) | set(self.focus)
         self.crossovers = [n for n in qualified if n not in existing]
+        self.breakouts = [n for n in ranked if n in breaking and n not in existing]
         self.crossover_stats = dict(total=total, scanned=scanned, detected=len(detected),
                                     qualified=len(qualified), added=len(self.crossovers), active_ms=end)
         return missing
@@ -281,6 +326,14 @@ class Feed:
         if self.api.pace.locked() or now < max(self.api.resume_ms, self.api.next_request_ms):
             return
         busy = {pair.market for pair in work} | self.pending.keys()
+        # Use alternate free slots to prepare moving markets. No extra REST lanes.
+        if self.radar and self.warm_cursor % 2 == 0:
+            for name in self.radar_focus:
+                if name in missing and name not in busy and now >= self.retry.get(name, 0):
+                    self.warming = name
+                    self.warm_cursor += 1
+                    work.append(self.pairs[name])
+                    return
         for _ in range(len(missing)):
             name = missing[self.warm_cursor % len(missing)]
             self.warm_cursor += 1
@@ -297,7 +350,7 @@ class Feed:
             return
         self.preview_ms = now
         preview = shortlist(self.stream.tickers(now), self.pairs, self.config, self.tickers, dynamic=True)
-        active = set((*MARKETS, *self.selected, *self.dynamic_selected, *self.crossovers))
+        active = set((*MARKETS, *self.selected, *self.dynamic_selected, *self.crossovers, *self.breakouts))
         self.standby = [name for name in preview if name not in active][:8]
 
     async def _persist(self, names, end: int) -> None:
@@ -399,10 +452,15 @@ class Feed:
         await self.refresh(now)
         now = _now_ms()
         end = _expected_close(now, "5m") + 1
+        if self.radar and not self.reason and now // 60_000 * 60_000 > self.minute_end:
+            self.minute_end = now // 60_000 * 60_000
+            alternate = [p for p in self.pairs.values() if p.kind == 3 and p.rules]
+            if alternate and (not self.minute_job or self.minute_job.done()):
+                self.minute_job = asyncio.create_task(self._read_minutes(alternate, self.minute_end))
         missing = self._scan_crossovers(end, now)
         self._prepare(now)
         names = tuple(dict.fromkeys((*sorted(required), *self.dynamic_selected, *self.selected, *MARKETS,
-                                     *self.crossovers)))
+                                     *self.crossovers, *self.breakouts)))
         pairs = [self.pairs[n] for n in names if n in self.pairs and self.pairs[n].rules]
         warm = [self.pairs[n] for n in self.standby if n in self.pairs and n not in names]
         # After the entry window, give one likely newcomer a turn even when

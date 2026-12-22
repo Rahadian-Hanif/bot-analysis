@@ -88,6 +88,7 @@
     el("policy").textContent = (entry
       ? "AI bisa mengusulkan BUY meski estimasi 15 menit negatif."
       : "AI hanya mengurutkan kandidat BUY yang sudah lolos scanner.")
+      + " Minimal 15 dari 25 pembanding harus untung. Estimasi, median bersih, dan simulasi SELL harus positif."
       + " Worker memeriksa ulang sinyal dan risiko sebelum mengirim order.";
     el("active").hidden = !active.length;
     el("empty").hidden = active.length > 0;

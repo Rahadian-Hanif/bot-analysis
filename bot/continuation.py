@@ -34,6 +34,9 @@ class Learner:
         key = (config.started_ms, config.ends_ms, config.fee_rate, config.slippage, signal)
         try:
             with closing(_read(database())) as db:
+                # Keep the bounded training sort off the VPS disk. The worker
+                # also runs with the diagnostics volume mounted read-only.
+                db.execute("PRAGMA temp_store=MEMORY")
                 db.execute("BEGIN")
                 row = db.execute("SELECT period,ends,fee,slip,observed FROM monitor WHERE id=1").fetchone()
                 if (not row or row[:2] != key[:2] or Decimal(row[2]) != config.fee_rate

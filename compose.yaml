@@ -55,6 +55,8 @@ services:
       LIVE_MULTI_OPPORTUNITIES: "${LIVE_MULTI_OPPORTUNITIES:-off}"
       LIVE_MULTI_COMBINED: "${LIVE_MULTI_COMBINED:-off}"
       LIVE_MARKET_RADAR: "${LIVE_MARKET_RADAR:-off}"
+      LIVE_CONTINUATION: "${LIVE_CONTINUATION:-off}"
+      DIAGNOSTICS_DIR: /app/diagnostics
       LIVE_MULTI_AI_RISK: "${LIVE_MULTI_AI_RISK:-off}"
       LIVE_MULTI_NATIVE_STOP: "${LIVE_MULTI_NATIVE_STOP:-off}"
       RESEARCH_DIR: /app/research
@@ -65,6 +67,7 @@ services:
       - bot-data:/app/data
       - live-data:/app/live
       - research-data:/app/research:ro
+      - diagnostic-data:/app/diagnostics:ro
     command: ["python", "-m", "bot.live_worker"]
 
   api:
@@ -78,6 +81,7 @@ services:
       LIVE_MULTI_OPPORTUNITIES: "${LIVE_MULTI_OPPORTUNITIES:-off}"
       LIVE_MULTI_COMBINED: "${LIVE_MULTI_COMBINED:-off}"
       LIVE_MARKET_RADAR: "${LIVE_MARKET_RADAR:-off}"
+      LIVE_CONTINUATION: "${LIVE_CONTINUATION:-off}"
       LIVE_MULTI_AI_RISK: "${LIVE_MULTI_AI_RISK:-off}"
       LIVE_MULTI_NATIVE_STOP: "${LIVE_MULTI_NATIVE_STOP:-off}"
       RESEARCH_DIR: /app/research
@@ -247,6 +251,7 @@ services:
       PAPER_MULTI_OPPORTUNITIES: "${PAPER_MULTI_OPPORTUNITIES:-off}"
       LIVE_MULTI_COMBINED: "${LIVE_MULTI_COMBINED:-off}"
       LIVE_MARKET_RADAR: "${LIVE_MARKET_RADAR:-off}"
+      LIVE_CONTINUATION: "${LIVE_CONTINUATION:-off}"
     volumes:
       - research-data:/app/research
       - diagnostic-data:/app/diagnostics:ro

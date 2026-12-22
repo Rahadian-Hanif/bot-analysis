@@ -12,7 +12,7 @@ import httpx
 from .adaptive_model import assess
 from .combined_exit import MOMENTUM_EXIT, momentum_exit
 from .adaptive_paper import trial_config
-from . import combined_models, combined_strategy
+from . import combined_models, combined_strategy, continuation
 from .config import Settings
 from .full_feed import _history, endpoint
 from .full_models import _decode, _read, load_horizons
@@ -64,6 +64,11 @@ def pick(report: dict | None, now: int, *, cooldowns=None) -> dict | None:
         return None
     for row in report["markets"]:
         minutes = row.get("horizon_minutes", 15)
+        if row.get("continuation") is not None and (
+            not combined or row["continuation"] is not True or not continuation.enabled()
+            or row.get("trigger") != combined_strategy.BREAKOUT or minutes not in (30, 60, 120)
+        ):
+            continue
         allowed = (15, 30, 60, 120, 180, 240) if combined else (15, 30, 60, 120)
         if type(minutes) is not int or minutes not in allowed or now + minutes * 60_000 > report["ends_ms"]:
             continue
@@ -172,10 +177,16 @@ def confirm(
                 key = pair.market, pair.kind
                 longer = combined_models.load_models(directory / combined_models.FILENAME, [key], cutoff)
                 paths = load_paths(directory, [key], cutoff)
+                learner = None
+                if row.get("continuation") is True:
+                    learner = continuation.Learner().current(cfg, now)
+                    if learner is None:
+                        return Decimal(0)
                 decision = combined_strategy.evaluate(meta, estimator, {**(models or {}), **longer.get(key, {})},
                                                       history, cfg, book, market=pair.market, now=now,
-                                                      exit_models=paths.get(key, {}))
+                                                      exit_models=paths.get(key, {}), continuation_model=learner)
                 if (not decision.get("exit_trained") or not combined_strategy.confident(decision)
+                        or decision.get("continuation") is not row.get("continuation")
                         or decision["trigger"] != row["trigger"] or decision["dynamic_trend"] != row["dynamic_trend"]
                         or decision["signal"] != "BUY" or decision["trend_up"] != row["trend_up"]):
                     return Decimal(0)

@@ -6,7 +6,7 @@ import logging
 import sqlite3
 from contextlib import closing
 
-from . import combined_models, exit_learning, momentum_priority
+from . import combined_models, continuation, exit_learning, momentum_priority
 from .combined_strategy import evaluate
 from .paper180_bank import PaperBank, save_model
 from .scalping_paper import _expected_close
@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS signals (
 );
 """
 _FIELDS = ("market", "signal_ms", "trigger", "reason", "admitted", "dynamic_trend",
-           "horizon_minutes", "estimated_net_usdt", "wins", "median_net_usdt", "exit_trained")
+           "horizon_minutes", "estimated_net_usdt", "wins", "median_net_usdt", "exit_trained", "continuation")
 
 
 def _encode(value):
@@ -112,7 +112,7 @@ class CombinedBank(PaperBank):
         return models, trained
 
 
-def rank(scanner, extra, long_models, names, pairs, books, candles, now, *, paths):
+def rank(scanner, extra, long_models, names, pairs, books, candles, now, *, paths, learner=None):
     fresh, rows = scanner.scan(books, candles, now, markets=tuple(n for n in names if n in scanner.models))
     for row in rows:
         name = row["market"]
@@ -122,7 +122,8 @@ def rank(scanner, extra, long_models, names, pairs, books, candles, now, *, path
         try:
             models = {**extra.get(name, {}), **long_models.get(name, {})}
             result = evaluate(scanner.models[name], scanner.estimators[name], models, candles[name],
-                              scanner.config, fresh[name], market=name, now=now, exit_models=paths.get(name, {}))
+                              scanner.config, fresh[name], market=name, now=now, exit_models=paths.get(name, {}),
+                              continuation_model=learner)
             row.update(result)
         except (ArithmeticError, ValueError, KeyError, TypeError):
             row.update(admitted=False, status="invalid", reason="Model atau data strategi tidak valid.")
@@ -136,13 +137,15 @@ class CombinedScan:
         self.models = CombinedBank(directory, bank)
         self.readiness = Readiness()
         self.surge = SurgePriority()
+        self.learner = continuation.Learner()
 
     async def observe(self, feed, now, names, books, candles, extra, coverage):
         scanner = self.bank.scanner
         active = [name for name in names if name in scanner.estimators]
         long_models, paths = await self.models.sync(feed.pairs, active, now)
+        learner = await asyncio.to_thread(self.learner.current, feed.config, now) if continuation.enabled() else None
         rows = await asyncio.to_thread(rank, scanner, extra, long_models, names, feed.pairs, books, candles, now,
-                                       paths=paths)
+                                       paths=paths, learner=learner)
         rows, priority = await asyncio.to_thread(momentum_priority.prioritize, rows, candles, feed.config, now)
         rows, surge = await asyncio.to_thread(self.surge.prioritize, rows, candles, feed.config, now)
         readiness = self.readiness.measure(feed, names, rows, scanner.estimators, extra, books, candles, now)
@@ -164,6 +167,11 @@ class CombinedScan:
                     feed.radar_focus = [r["market"] for r in report["signals"]
                                         if any(f != "volume" for f in r["flags"])]
                     await asyncio.to_thread(market_radar.publish, self.directory, report)
+                    if continuation.enabled():
+                        from . import continuation_report
+
+                        view = continuation_report.snapshot(feed, now, report, rows, books, learner)
+                        await asyncio.to_thread(continuation_report.publish, self.directory, view)
             except (OSError, ValueError, ArithmeticError, KeyError, TypeError) as error:
                 logger.warning("Market radar publication delayed (%s)", type(error).__name__)
         await asyncio.to_thread(self.surge.record, self.directory, feed.config.started_ms, now, surge)

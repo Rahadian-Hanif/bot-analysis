@@ -586,6 +586,18 @@ def live_market_radar(response: Response) -> dict:
     return read_report(research_directory(), time.time_ns() // 1_000_000)
 
 
+@app.get("/api/trading/live/continuation", dependencies=[Depends(require_login)])
+def live_continuation(response: Response) -> dict:
+    from .continuation import enabled
+    from .continuation_report import read_report
+    from .research import research_directory
+
+    response.headers["Cache-Control"] = "private, no-store"
+    if not enabled():
+        return {"status": "off"}
+    return read_report(research_directory(), time.time_ns() // 1_000_000)
+
+
 @app.get("/api/trading/live/surge", dependencies=[Depends(require_login)])
 def live_surge_report(response: Response) -> dict:
     from .surge_report import report

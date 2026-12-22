@@ -122,7 +122,7 @@ def _trigger(history, prices, market):
 
 def evaluate(
     meta, estimator, models, history: list[Candle], config: ForwardConfig, book: MarketSnapshot,
-    *, market: str | None = None, now: int | None = None, exit_models=None,
+    *, market: str | None = None, now: int | None = None, exit_models=None, continuation_model=None,
 ) -> dict:
     """Rebuild the trigger and price all horizons from the caller's own snapshot."""
     history = history[-100:]
@@ -189,12 +189,28 @@ def evaluate(
         fallback = rejected[0] if rejected else current
         selected = max((f for f in choices[1:] if f["admitted"]),
                        key=lambda f: f["estimated_net_usdt"], default=fallback)
+    additional = None
+    if (not block and not selected["admitted"] and trigger == BREAKOUT
+            and signal == "BUY" and continuation_model is not None):
+        from .continuation import alternative
+
+        additional = alternative(continuation_model, base, choices, history, sized, book, observed, exit_models)
+        if additional:
+            selected = additional
     result = dict(base, trigger=trigger, dynamic_trend=dynamic, signal=signal, forecasts=choices,
                   horizon_minutes=selected["minutes"], order_limit_usdt=str(limit),
                   exit_trained=selected.get("exit_trained") is True,
                   volatility_bps=selected.get("volatility_bps", base["volatility_bps"]))
     result.update({key: selected.get(key) for key in _FIELDS})
-    if result["admitted"]:
+    if additional:
+        result.update(continuation=True, reason=(
+            f"AI Momentum Lanjutan · {selected['minutes']} menit lolos model breakout dan simulasi SELL. "
+            f"Batas BUY {limit.normalize():f} USDT."))
+        # The diagnostics observer reads the verdict per horizon independently.
+        previous = next(c for c in choices if c["minutes"] == selected["minutes"])
+        previous.update(selected, continuation=True, reason=result["reason"],
+                        original_estimated_net_usdt=previous["estimated_net_usdt"])
+    elif result["admitted"]:
         note = " · tren 15 menit pulih" if dynamic else ""
         result["reason"] = (f"{trigger}{note} · estimasi bersih {selected['minutes']} menit lolos. "
                             f"Batas BUY {limit.normalize():f} USDT.")

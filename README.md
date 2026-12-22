@@ -172,6 +172,12 @@ Model mencocokkan perubahan harga, percepatan, volume, spread dan pemicu dengan 
 
 Sesudah pengurutan Momentum & Volume, hanya kandidat yang sudah disetujui scanner dapat bertukar urutan. Bila data pelatihan belum siap atau terlambat, urutan semula berlaku. Worker memverifikasi kembali kondisi pasar, kuota risiko dan harga sebelum mengirim order. Tidak ada akses kunci trading di detektor.
 
+### AI Momentum Lanjutan
+
+**AI Momentum Lanjutan** di tab **Trading Live** memakai `LIVE_CONTINUATION=on` bersama `LIVE_MARKET_RADAR=on` dan strategi gabungan. Opsi ini membuka jalur BUY uang riil. Nilai bawaan `off`. Terapkan konfigurasi yang sama pada `full-scanner`, `api` dan `live`. Worker dan scanner hanya membaca volume diagnostik. Panel menampilkan estimasi simulasi setelah biaya untuk 30, 60 dan 120 menit, jumlah pembanding yang untung dan riwayat satu jam terakhir.
+
+Radar memeriksa seluruh pair spot USDT. Untuk breakout 5 menit dengan estimasi awal 15 menit negatif, model membandingkan momentum, percepatan volume, volatilitas dan spread dengan breakout terdahulu yang ditolak. Hanya hasil terukur sebelum candle sinyal yang masuk data latih. Setiap durasi memerlukan 25 pembanding dan minimal 15 yang untung. Median serta estimasi bersih setelah membatasi pengaruh lonjakan ekstrem harus positif. Simulasi SELL per pair juga wajib lolos. Worker menghitung ulang dengan 100 candle tertutup, harga dan anggaran terkini. Data terlambat atau biaya yang berbeda menutup jalur tambahan. Veto SELL dan batas risiko tetap berlaku. Durasi prediksi tidak memaksa posisi ditahan sampai waktu tersebut.
+
 Prediksi pertama disimpan per pair dan candle di `surge-priority.db` setelah snapshot scanner diterbitkan. Simulasi pembanding hanya dihitung untuk penolakan final dengan waktu kutipan yang sama. Bid yang tidak tersedia dipisahkan dari hasil terukur. Status naik prioritas tidak berarti BUY terisi.
 
 ### AI Multi-Horizon dan Adaptive Recovery

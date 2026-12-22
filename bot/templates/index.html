@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/static/live_risk.css?v=1">
   <link rel="stylesheet" href="/static/live_surge.css?v=1">
   <link rel="stylesheet" href="/static/live_radar.css?v=1">
+  <link rel="stylesheet" href="/static/live_continuation.css?v=1">
   <script src="/static/dashboard.js?v=5" defer></script>
   <script src="/static/evaluation.js?v=5" defer></script>
   <script src="/static/scanner_readiness.js?v=1" defer></script>
@@ -41,6 +42,7 @@
   <script src="/static/live_risk.js?v=1" defer></script>
   <script src="/static/live_surge.js?v=1" defer></script>
   <script src="/static/live_radar.js?v=1" defer></script>
+  <script src="/static/live_continuation.js?v=1" defer></script>
   <script src="/static/live_diagnostics.js?v=3" defer></script>
   <script src="/static/live_insights.js?v=2" defer></script>
   <script src="/static/live_watch.js?v=2" defer></script>
@@ -1425,6 +1427,7 @@
         <button type="button" data-dashboard-jump="trading-strategy" id="trading-strategy-link" hidden>Strategi</button>
         <button type="button" data-dashboard-jump="trading-scanner">Kandidat scanner</button>
         <button type="button" data-dashboard-jump="live-radar" id="live-radar-link" hidden>Radar pasar USDT</button>
+        <button type="button" data-dashboard-jump="live-continuation" id="live-continuation-link" hidden>Momentum lanjutan</button>
         <button type="button" data-dashboard-jump="live-diagnostics" id="diag-link" hidden>Skor AI &amp; BUY ditolak</button>
         <button type="button" data-dashboard-jump="trading-assessments" id="trading-assessments-link" hidden>Riwayat sinyal</button>
         <button type="button" data-dashboard-jump="trading-portfolio">Order &amp; aset</button>
@@ -1673,6 +1676,24 @@
           <details id="live-radar-history" hidden>
             <summary>Riwayat 1 jam terakhir · maksimal 120 sinyal</summary>
             <ol class="radar-events" id="live-radar-recent" tabindex="0" aria-label="Sinyal sebelumnya, terbaru di atas"></ol>
+          </details>
+        </div>
+      </section>
+
+      <section id="live-continuation" class="panel history-panel live-report" aria-labelledby="live-continuation-title" hidden>
+        <div class="panel-heading">
+          <h2 id="live-continuation-title">AI Momentum Lanjutan</h2>
+          <span id="live-continuation-status" class="health" role="status">Memuat model</span>
+        </div>
+        <p class="subtle" id="live-continuation-time"></p>
+        <div id="live-continuation-data" hidden>
+          <p id="live-continuation-policy"></p>
+          <h3 id="live-continuation-heading">Breakout 5 menit · estimasi bersih setelah biaya (USDT)</h3>
+          <p class="subtle" id="live-continuation-empty">Belum ada breakout dalam jendela konfirmasi 60 detik.</p>
+          <ul id="live-continuation-active" aria-labelledby="live-continuation-heading" tabindex="0" hidden></ul>
+          <details id="live-continuation-history" hidden>
+            <summary id="live-continuation-summary">Riwayat prediksi</summary>
+            <ol id="live-continuation-recent" aria-labelledby="live-continuation-summary" tabindex="0"></ol>
           </details>
         </div>
       </section>

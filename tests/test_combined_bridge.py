@@ -1,6 +1,9 @@
+import json
 import os
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from decimal import Decimal as D
 from pathlib import Path
@@ -10,10 +13,12 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from bot.combined_models import FILENAME, load_models, save_models
+from bot.buy_diagnostics import _SCHEMA
+from bot.surge_model import signal_features
 from bot.exit_learning import save_paths
 from bot.combined_scan import CombinedScan, publish, read_report
 from bot.full_feed import Public
-from bot.full_models import ModelBank, _fit, freeze
+from bot.full_models import ModelBank, _fit, freeze, fit_horizons
 from bot.full_scanner_store import FullScannerStore
 from bot.live_exchange import OrderReport
 from bot.live_multi import MultiWorker
@@ -47,23 +52,81 @@ class CombinedBridgeTests(unittest.IsolatedAsyncioTestCase):
         flags.start()
         self.addCleanup(flags.stop)
 
-    async def report(self, outcome=111, bars=_BARS, *, now=_NOW):
+    async def report(self, outcome=111, bars=_BARS, *, now=_NOW, negative_horizons=False):
         model = _fit(self.root / "full-models.db", self.pair, _history(outcome), self.cutoff)
         bank = ModelBank(self.root, self.cutoff, Public(AsyncMock()), Scanner(self.config, {_NAME: model}))
-        save_models(self.root / FILENAME, self.pair, _bars(2000), self.cutoff)
+        history = _bars(2000)
+        extra = {}
+        if negative_horizons:
+            history = [replace(b, close=D(99)) for b in history]
+            extra[_NAME] = fit_horizons(self.root / "full-models.db", self.pair, history[-1000:], self.cutoff)
+        save_models(self.root / FILENAME, self.pair, history, self.cutoff)
         # No adverse low in this positive-control fixture. A drop to 80
         # would trigger the protective stop before the profitable close.
         save_paths(self.root, self.pair, [replace(b, low=D(100)) for b in _bars()], self.cutoff)
         scanner = CombinedScan(self.root, bank)
         books = {_NAME: self.book}
         self.store.observe(self.config, now, books, [], [], self.stats)
-        await scanner.observe(self.feed, now, [_NAME], books, {_NAME: bars}, {}, self.stats)
+        await scanner.observe(self.feed, now, [_NAME], books, {_NAME: bars}, extra, self.stats)
         bank.api.client.get.assert_not_awaited()
         return opportunity_report(self.root, now)
 
     def verify(self, report, *, book=None, bars=_BARS, now=_NOW):
         return confirm(self.root, _SETTINGS, report, report["markets"][0], self.pair, book or self.book,
                        bars, D(8), now)
+
+    async def test_continuation_needs_independent_history_and_valid_exit_model(self):
+        bars = _breakout_bars()
+        signal = bars[-1].close_time
+        x = signal_features(bars, dict(bid=self.book.bid, ask=self.book.ask, signal_ms=signal,
+                                       trigger="Breakout 5m"))
+        path = self.root / "observations.db"
+        with closing(sqlite3.connect(path)) as db, db:
+            db.executescript(_SCHEMA)
+            db.execute("INSERT INTO monitor VALUES(1,?,?,?,?,?,?,?)",
+                       (self.config.started_ms, self.config.started_ms, self.config.ends_ms,
+                        str(self.config.fee_rate), str(self.config.slippage), _NOW, "{}"))
+            stamp = signal - 30 * BAR_MS
+            for i in range(25):
+                db.execute("INSERT INTO observations VALUES(?,?,?,?,?,?,?,?)",
+                           (i, self.config.started_ms, stamp, f"A{i}/USDT", 1, stamp + 1,
+                            json.dumps(dict(trigger="Breakout 5m", order_limit_usdt="8")), "rejected"))
+                db.execute("INSERT INTO momentum_cases VALUES(?,?,NULL,0,?)",
+                           (i, json.dumps(x), stamp + 65_000))
+                due = stamp + 1 + 120 * 60_000
+                db.execute("""INSERT INTO outcomes(observation,minutes,due,status,observed,net)
+                              VALUES(?,120,?,'measured',?,'0.08')""", (i, due, due + 1))
+        with patch.dict(os.environ, LIVE_CONTINUATION="on", LIVE_MARKET_RADAR="on",
+                        DIAGNOSTICS_DIR=str(self.root)):
+            report = await self.report(110, bars, negative_horizons=True)
+            row = report["markets"][0]
+            self.assertLess(row["forecasts"][0]["estimated_net_usdt"], 0)
+            passed = [c for c in row["forecasts"] if c["admitted"]]
+            self.assertEqual([c["minutes"] for c in passed], [120])
+            self.assertLess(passed[0]["original_estimated_net_usdt"], 0)
+            self.assertEqual(passed[0]["reason"], row["reason"])
+            self.assertTrue(row.get("continuation"), row["reason"])
+            self.assertEqual(pick(report, _NOW)["horizon_minutes"], 120)
+            self.assertGreater(self.verify(report, bars=bars), 0)
+            self.assertEqual(self.verify(report, bars=bars, book=replace(self.book, bid=D(105))), 0)
+            self.assertEqual(self.verify(report, bars=bars[:-1] + [replace(bars[-1], quote_volume=D(99))]), 0)
+            for changes in (dict(horizon_minutes=60), dict(continuation=None), dict(trigger="SMA 9/21")):
+                self.assertEqual(self.verify(dict(report, markets=[dict(row, **changes)]), bars=bars), 0)
+            with patch.dict(os.environ, LIVE_CONTINUATION="off"):
+                self.assertIsNone(pick(report, _NOW))
+                self.assertEqual(self.verify(report, bars=bars), 0)
+            with patch("bot.exit_learning.load_paths", return_value={}):
+                self.assertEqual(self.verify(report, bars=bars), 0)
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("UPDATE monitor SET observed=?", (_NOW - 45_001,))
+            self.assertEqual(self.verify(report, bars=bars), 0)
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("UPDATE monitor SET observed=?, fee='0.001'", (_NOW,))
+            self.assertEqual(self.verify(report, bars=bars), 0)
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("UPDATE monitor SET fee=?", (str(self.config.fee_rate),))
+                db.execute("UPDATE outcomes SET net='-0.3'")
+            self.assertEqual(self.verify(report, bars=bars), 0)
 
     async def test_new_quarter_market_must_pass_independent_worker_recheck(self):
         bars = _quarter(end=_START + 102 * BAR_MS)

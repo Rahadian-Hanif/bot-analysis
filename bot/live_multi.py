@@ -433,7 +433,8 @@ class MultiWorker(LiveWorker):
                   else "BUY Full Market Scanner terverifikasi.")
         trigger = row.get("trigger") if combined_enabled() else None
         if trigger:
-            reason = f"BUY Gabungan · {trigger} · Multi-Horizon {row['horizon_minutes']} menit terverifikasi."
+            source = "AI Momentum Lanjutan" if row.get("continuation") else "Multi-Horizon"
+            reason = f"BUY Gabungan · {trigger} · {source} {row['horizon_minutes']} menit terverifikasi."
         order = self.ledger.reserve(
             now, name, pair.kind, "BUY", qty, book.ask, reason,
             control.revision, signal_ms=stamp, bid=book.bid,

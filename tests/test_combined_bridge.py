@@ -75,8 +75,7 @@ class CombinedBridgeTests(unittest.IsolatedAsyncioTestCase):
         return confirm(self.root, _SETTINGS, report, report["markets"][0], self.pair, book or self.book,
                        bars, D(8), now)
 
-    async def test_continuation_needs_independent_history_and_valid_exit_model(self):
-        bars = _breakout_bars()
+    def _seed_continuation(self, bars):
         signal = bars[-1].close_time
         x = signal_features(bars, dict(bid=self.book.bid, ask=self.book.ask, signal_ms=signal,
                                        trigger="Breakout 5m"))
@@ -96,6 +95,43 @@ class CombinedBridgeTests(unittest.IsolatedAsyncioTestCase):
                 due = stamp + 1 + 120 * 60_000
                 db.execute("""INSERT INTO outcomes(observation,minutes,due,status,observed,net)
                               VALUES(?,120,?,'measured',?,'0.08')""", (i, due, due + 1))
+        return path
+
+    async def test_adaptive_cost_requires_confirmed_acceleration_and_worker_agreement(self):
+        bars = _breakout_bars()
+        bars[-1] = replace(bars[-1], quote_volume=D(800))
+        self.book = replace(self.book, bid=D("109.74"))
+        path = self._seed_continuation(bars)
+        with patch.dict(os.environ, LIVE_CONTINUATION="on", LIVE_MARKET_RADAR="on",
+                        LIVE_EARLY_MOMENTUM="on", LIVE_SURGE_MAX_RISE_BPS="135", DIAGNOSTICS_DIR=str(self.root)):
+            report = await self.report(110, bars, negative_horizons=True)
+            row = report["markets"][0]
+            self.assertTrue(row.get("adaptive_cost"), row["reason"])
+            self.assertGreater(row["required_rise_bps"], 120)
+            self.assertLessEqual(row["required_rise_bps"], row["allowed_bps"])
+            self.assertLessEqual(row["allowed_bps"], 135)
+            self.assertTrue(row["exit_trained"])
+            self.assertGreater(self.verify(report, bars=bars), 0)
+            qty = confirm(self.root, _SETTINGS, report, row, self.pair, self.book, bars, D(6), _NOW)
+            self.assertGreater(qty, 0)
+            self.assertLessEqual(qty * self.book.ask * D("1.01"), 6)
+            self.assertEqual(self.verify(report, bars=_breakout_bars()), 0)
+            self.assertEqual(self.verify(report, bars=bars, book=replace(self.book, bid=D("109.50"))), 0)
+            for key, value in (("LIVE_EARLY_MOMENTUM", "off"), ("LIVE_SURGE_MAX_RISE_BPS", "120"),
+                               ("LIVE_SURGE_MAX_RISE_BPS", "136"), ("LIVE_MARKET_RADAR", "off")):
+                with patch.dict(os.environ, {key: value}):
+                    self.assertEqual(self.verify(report, bars=bars), 0)
+            with patch("bot.exit_learning.load_paths", return_value={}):
+                self.assertEqual(self.verify(report, bars=bars), 0)
+            for field in (dict(adaptive_cost=None), dict(allowed_bps=136), dict(continuation=None)):
+                self.assertEqual(self.verify(dict(report, markets=[dict(row, **field)]), bars=bars), 0)
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("UPDATE outcomes SET net='0.001'")
+            self.assertEqual(self.verify(report, bars=bars), 0)
+
+    async def test_continuation_needs_independent_history_and_valid_exit_model(self):
+        bars = _breakout_bars()
+        path = self._seed_continuation(bars)
         with patch.dict(os.environ, LIVE_CONTINUATION="on", LIVE_MARKET_RADAR="on",
                         DIAGNOSTICS_DIR=str(self.root)):
             report = await self.report(110, bars, negative_horizons=True)

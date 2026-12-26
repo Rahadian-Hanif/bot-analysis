@@ -14,6 +14,7 @@ from .live_store import SCALPING_PILOT_MAX_DAILY_BUYS
 from .scalping_paper import _expected_close
 from .scalping_store import QUOTE_INTERVAL_SECONDS
 from .scanner_feed import MARKETS
+from .scanner_lifecycle import renewed
 from .scanner_strategy import Portfolio, _depth_block, _fresh
 
 
@@ -116,7 +117,25 @@ class FullScannerStore:
         with closing(self._connect()) as db, db:
             db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
             db.execute("INSERT OR IGNORE INTO trial VALUES(1,?)", (_json(trial_config(now)),))
-            return _read_configuration(db.execute("SELECT config FROM trial").fetchone()[0])
+            return self._window(db, now)
+
+    @staticmethod
+    def _window(db, now: int, expected: ForwardConfig | None = None) -> ForwardConfig:
+        # Both callers hold BEGIN IMMEDIATE. Re-read the stored value so a
+        # concurrent restart cannot append the same ten days a second time.
+        raw = db.execute("SELECT config FROM trial WHERE id=1").fetchone()[0]
+        current = _read_configuration(raw)
+        if expected is not None and raw not in (_json(expected), _json(renewed(expected, now))):
+            raise ValueError("Frozen full scanner settings changed.")
+        updated = renewed(current, now)
+        if updated != current:
+            db.execute("UPDATE trial SET config=? WHERE id=1", (_json(updated),))
+        return updated
+
+    def renew(self, config: ForwardConfig, now: int) -> ForwardConfig:
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            return self._window(db, now, config)
 
     def required(self) -> set[str]:
         """All holdings, including residuals, need prices even after a change of rank."""

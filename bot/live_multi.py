@@ -434,6 +434,8 @@ class MultiWorker(LiveWorker):
         trigger = row.get("trigger") if combined_enabled() else None
         if trigger:
             source = "AI Momentum Lanjutan" if row.get("continuation") else "Multi-Horizon"
+            if row.get("adaptive_cost") is True:
+                source = "AI Lonjakan · biaya adaptif"
             reason = f"BUY Gabungan · {trigger} · {source} {row['horizon_minutes']} menit terverifikasi."
         order = self.ledger.reserve(
             now, name, pair.kind, "BUY", qty, book.ask, reason,

@@ -69,6 +69,14 @@ def pick(report: dict | None, now: int, *, cooldowns=None) -> dict | None:
             or row.get("trigger") != combined_strategy.BREAKOUT or minutes not in (30, 60, 120)
         ):
             continue
+        if row.get("adaptive_cost") is not None:
+            from .early_momentum import adaptive_enabled
+
+            required, cap = row.get("required_rise_bps"), row.get("allowed_bps")
+            if (row["adaptive_cost"] is not True or row.get("continuation") is not True or not adaptive_enabled()
+                    or type(required) not in (int, float) or type(cap) not in (int, float)
+                    or not 120 < required <= cap <= 135):
+                continue
         allowed = (15, 30, 60, 120, 180, 240) if combined else (15, 30, 60, 120)
         if type(minutes) is not int or minutes not in allowed or now + minutes * 60_000 > report["ends_ms"]:
             continue
@@ -187,6 +195,7 @@ def confirm(
                                                       exit_models=paths.get(key, {}), continuation_model=learner)
                 if (not decision.get("exit_trained") or not combined_strategy.confident(decision)
                         or decision.get("continuation") is not row.get("continuation")
+                        or decision.get("adaptive_cost") is not row.get("adaptive_cost")
                         or decision["trigger"] != row["trigger"] or decision["dynamic_trend"] != row["dynamic_trend"]
                         or decision["signal"] != "BUY" or decision["trend_up"] != row["trend_up"]):
                     return Decimal(0)

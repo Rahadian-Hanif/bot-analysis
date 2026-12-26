@@ -22,6 +22,7 @@ from .live_worker import FEE_RESERVE, JAKARTA, _size
 from .market import Candle
 from .multi_hold import Hold, REVIEW_GRACE_MS, current_history, estimated_exit, rising
 from .scalping_paper import _expected_close
+from .scanner_lifecycle import renewed
 from .scanner_strategy import Holding, Portfolio, ZERO, _fresh
 
 
@@ -280,11 +281,12 @@ class HorizonPaper:
             previous = db.execute("SELECT * FROM run").fetchone()
             if previous and now <= previous["observed_ms"]:
                 return None
-            start = _read_configuration(previous["config"]).started_ms if previous else now
+            saved = _read_configuration(previous["config"]) if previous else None
+            start = saved.started_ms if saved else now
             cfg = replace(config, started_ms=start, order_limit=min(config.order_limit, Decimal(8)),
                           max_daily_loss=min(config.max_daily_loss, Decimal(1)),
                           stop_loss=min(config.stop_loss, Decimal("0.03")))
-            if previous and previous["config"] != _json(cfg):
+            if saved and previous["config"] != _json(cfg) and _json(renewed(saved, now)) != _json(cfg):
                 raise ValueError("The multi-horizon comparison's frozen settings changed")
             wallets, missing, deadlines = {}, [], []
             for arm, feed, stats in (("candidate", markets, coverage), ("baseline", baseline, reference)):
@@ -299,7 +301,8 @@ class HorizonPaper:
                 wallets[arm] = _json(wallet)
             db.execute("""
                 INSERT INTO run VALUES(1,?,?,1,?,?,?,?,?)
-                ON CONFLICT(id) DO UPDATE SET observed_ms=excluded.observed_ms, samples=samples+1,
+                ON CONFLICT(id) DO UPDATE SET config=excluded.config,
+                observed_ms=excluded.observed_ms, samples=samples+1,
                 candidate=excluded.candidate, baseline=excluded.baseline, markets=excluded.markets,
                 coverage=excluded.coverage, missing=excluded.missing
             """, (_json(cfg), now, wallets["candidate"], wallets["baseline"], _pack(markets),

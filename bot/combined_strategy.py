@@ -139,6 +139,8 @@ def evaluate(
     breakout = trigger is not None and trigger != _STANDARD
     limit = sized_limit(book, config.order_limit, config.stop_loss)
     sized = replace(config, order_limit=limit) if limit else config
+    if sized.max_rise_bps > 120 and os.getenv("LIVE_EARLY_MOMENTUM", "off").strip().lower() == "on":
+        sized = replace(sized, max_rise_bps=Decimal(120))
     base = assess(meta, history, sized, book, scanner_estimator=estimator, breakout=breakout, combined=True)
     current = dict(minutes=15, **{key: base.get(key) for key in _FIELDS})
     choices = [current]
@@ -206,6 +208,10 @@ def evaluate(
         result.update(continuation=True, reason=(
             f"AI Momentum Lanjutan · {selected['minutes']} menit lolos model breakout dan simulasi SELL. "
             f"Batas BUY {limit.normalize():f} USDT."))
+        if selected.get("adaptive_cost") is True:
+            result.update(adaptive_cost=True, allowed_bps=selected["allowed_bps"],
+                          reason=(f"Lonjakan terkonfirmasi · AI dan SELL lolos {selected['minutes']} menit. "
+                                  f"Batas impas adaptif {selected['allowed_bps']:.2f} bp."))
         # The diagnostics observer reads the verdict per horizon independently.
         previous = next(c for c in choices if c["minutes"] == selected["minutes"])
         previous.update(selected, continuation=True, reason=result["reason"],

@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS signals (
 );
 """
 _FIELDS = ("market", "signal_ms", "trigger", "reason", "admitted", "dynamic_trend",
-           "horizon_minutes", "estimated_net_usdt", "wins", "median_net_usdt", "exit_trained", "continuation")
+           "horizon_minutes", "estimated_net_usdt", "wins", "median_net_usdt", "exit_trained", "continuation",
+           "adaptive_cost", "required_rise_bps", "allowed_bps")
 
 
 def _encode(value):
@@ -172,6 +173,12 @@ class CombinedScan:
 
                         view = continuation_report.snapshot(feed, now, report, rows, books, learner)
                         await asyncio.to_thread(continuation_report.publish, self.directory, view)
+                        from . import early_momentum, early_report
+
+                        if early_momentum.enabled():
+                            early = early_report.snapshot(feed, now, report, rows, books, learner, coverage)
+                            await asyncio.to_thread(continuation_report.publish, self.directory, early,
+                                                    early_report.FILE)
             except (OSError, ValueError, ArithmeticError, KeyError, TypeError) as error:
                 logger.warning("Market radar publication delayed (%s)", type(error).__name__)
         await asyncio.to_thread(self.surge.record, self.directory, feed.config.started_ms, now, surge)

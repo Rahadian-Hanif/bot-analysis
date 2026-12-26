@@ -350,10 +350,16 @@
     field("readiness").update?.(horizons ? coverage : null, observed, status);
     field("pilot").hidden = !Number.isFinite(end) && !finished;
     field("pilot").dataset.warning = String(finished || (Number.isFinite(end) && end - now <= 86_400_000));
-    text("pilot", finished
-      ? "Periode scanner berakhir. BUY baru menunggu periode berikutnya."
-      : closing ? `Waktu tersisa terlalu singkat untuk BUY baru. Scanner berakhir ${date(end)} WIB.`
-        : `Periode scanner berakhir ${date(end)} WIB. Setiap BUY memerlukan sisa waktu yang cukup sesuai durasinya.`);
+    let period = `Periode scanner berakhir ${date(end)} WIB. Setiap BUY memerlukan sisa waktu yang cukup sesuai durasinya.`;
+    if (finished) period = "Periode scanner berakhir. BUY baru menunggu periode berikutnya.";
+    else if (closing) period = `Waktu tersisa terlalu singkat untuk BUY baru. Scanner berakhir ${date(end)} WIB.`;
+    else if (coverage?.continuous_scan === true) {
+      const renew = coverage.renew_at_ms;
+      period = !fresh ? "Menunggu pembaruan status scanner 24/7."
+        : Number.isFinite(renew) && renew > now ? `Scanner 24/7 · Perpanjangan otomatis dijadwalkan ${date(renew)} WIB.`
+          : `Menunggu perpanjangan scanner. Periode saat ini sampai ${date(end)} WIB.`;
+    }
+    text("pilot", period);
     text("expected-label", row?.horizon_minutes ? `Estimasi neto ${row.horizon_minutes} menit`
       : horizons ? "Estimasi neto" : "Estimasi neto 15 menit");
     field("long-models").hidden = !combined;

@@ -25,7 +25,7 @@ _QUERY = """
               AND signal<:close-1800000
         ORDER BY signal DESC,id LIMIT 12000
     )
-    SELECT a.market,a.signal,m.features,a.candidate,
+    SELECT a.market,a.signal,m.features,a.candidate,MAX(o.observed),
            MAX(CASE WHEN o.minutes=30 THEN o.net END),
            MAX(CASE WHEN o.minutes=60 THEN o.net END),
            MAX(CASE WHEN o.minutes=120 THEN o.net END)
@@ -46,6 +46,17 @@ def _breakout(x):
             and x["momentum_15_pct"] > 0 and x["volume_ratio"] >= 2 and x["volume_growth_ratio"] > 1)
 
 
+def acceleration_pattern(x):
+    """A rising 5m bar, positive 15m momentum and a growing volume burst."""
+    return (x.get("volume_ratio", 0) >= 3 and x["volume_growth_ratio"] > 1
+            and x["momentum_5_pct"] >= .30 and x["momentum_15_pct"] > 0
+            and x["accel_5_pp"] >= .20)
+
+
+def accelerating(x):
+    return _breakout(x) and acceleration_pattern(x)
+
+
 def _per_unit(raw, cap):
     try:
         value = float(raw) / cap
@@ -61,9 +72,11 @@ class _Example:
     signal: int
     vector: tuple[float, ...]
     returns: tuple[float | None, ...]
+    spread: float
+    accelerating: bool
 
 
-def _forecast(nearest, index, budget, spread):
+def _forecast(nearest, index, budget, spread, *, early=False):
     minutes = HORIZONS[index]
     net = []
     chosen = {}
@@ -76,6 +89,10 @@ def _forecast(nearest, index, budget, spread):
         if any(abs(t - sample.signal) <= minutes * _MINUTE for t in stamps):
             continue
         stamps.append(sample.signal)
+        if early and spread > sample.spread:
+            # Reprice the proceeds for any extra spread. Historical observations
+            # already include both fees and slippage. Never credit a tighter spread.
+            value -= max(0., 1 + value) * (spread - sample.spread) / (100 - sample.spread)
         net.append(value * budget)
         if len(net) == _K:
             break
@@ -89,25 +106,27 @@ def _forecast(nearest, index, budget, spread):
         middle = median(net)
     return dict(minutes=minutes, wins=wins, neighbors=count, probability=wins / count if count else None,
                 estimated_net_usdt=estimate, median_net_usdt=middle,
-                qualified=count == _K and wins >= MIN_WINS and spread <= _SPREAD and estimate > 0 and middle > 0)
+                qualified=count == _K and wins >= MIN_WINS and (early or spread <= _SPREAD)
+                and estimate > 0 and middle > 0)
 
 
 @dataclass(frozen=True, slots=True)
 class ContinuationModel:
     _scales: tuple = ()
     _samples: tuple[_Example, ...] = ()
+    learned_until_ms: int | None = None
 
     @property
     def trained(self):
         return len(self._samples)
 
-    def predict(self, x: dict, budget: Decimal) -> list[dict]:
+    def predict(self, x: dict, budget: Decimal, *, early=False) -> list[dict]:
         """Use the same empirical momentum and volume ranks as the 15m learner."""
         try:
             valid = (type(budget) in (Decimal, float, int) and isfinite(budget) and 0 < float(budget) <= 8)
         except (ArithmeticError, ValueError):
             valid = False
-        if not valid or not self._samples or not _breakout(x):
+        if not valid or not self._samples or not _breakout(x) or (early and not accelerating(x)):
             return [_forecast((), i, 0., 0.) for i in range(len(HORIZONS))]
         target = _vector(self._scales, x)
 
@@ -115,8 +134,10 @@ class ContinuationModel:
             return sum(abs(t - v) for t, v in zip(target, sample.vector))
 
         # Stable tie-breaking by recency and observation ID, independent of profit.
-        ordered = sorted(self._samples, key=distance)
-        return [_forecast(ordered, i, float(budget), x["spread_pct"]) for i in range(len(HORIZONS))]
+        candidates = (s for s in self._samples if not early or s.accelerating)
+        ordered = sorted(candidates, key=distance)
+        return [_forecast(ordered, i, float(budget), x["spread_pct"], early=early)
+                for i in range(len(HORIZONS))]
 
 
 def load(db, period: int, signal: int) -> ContinuationModel:
@@ -124,7 +145,8 @@ def load(db, period: int, signal: int) -> ContinuationModel:
     if type(signal) is not int or type(period) is not int or not 0 <= period < signal < 2**63:
         return ContinuationModel()
     rows = []
-    for market, stamp, raw, candidate, *labels in db.execute(
+    latest = 0
+    for market, stamp, raw, candidate, measured, *labels in db.execute(
             _QUERY, dict(period=period, close=signal, trigger=BREAKOUT)):
         if (type(stamp) is not int or (stamp + 1) % BAR_MS
                 or not isinstance(market, str) or not market.endswith("/USDT") or not market[:-5].isalnum()):
@@ -141,9 +163,11 @@ def load(db, period: int, signal: int) -> ContinuationModel:
             continue
         returns = tuple(_per_unit(label, cap) for label in labels)
         if any(v is not None for v in returns):
+            latest = max(latest, measured)
             rows.append((market, stamp, x, returns))
     if not rows:
         return ContinuationModel()
     scales = tuple((k, tuple(sorted(x[k] for _, _, x, _ in rows))) for k in _WEIGHTS)
-    samples = tuple(_Example(market, stamp, _vector(scales, x), returns) for market, stamp, x, returns in rows)
-    return ContinuationModel(scales, samples)
+    samples = tuple(_Example(market, stamp, _vector(scales, x), returns, x["spread_pct"], accelerating(x))
+                    for market, stamp, x, returns in rows)
+    return ContinuationModel(scales, samples, latest)

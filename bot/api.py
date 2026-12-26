@@ -598,6 +598,26 @@ def live_continuation(response: Response) -> dict:
     return read_report(research_directory(), time.time_ns() // 1_000_000)
 
 
+@app.get("/api/trading/live/early-momentum", dependencies=[Depends(require_login)])
+def live_early_momentum(response: Response) -> dict:
+    from . import early_momentum, early_report
+    from .continuation_report import read_report
+    from .research import research_directory
+
+    response.headers["Cache-Control"] = "private, no-store"
+    if not early_momentum.enabled():
+        return {"status": "off"}
+    return read_report(research_directory(), time.time_ns() // 1_000_000, early_report.FILE)
+
+
+@app.get("/api/trading/live/sell-evaluation", dependencies=[Depends(require_login)])
+def live_sell_evaluation(response: Response) -> dict:
+    from .sell_evaluation import report
+
+    response.headers["Cache-Control"] = "private, no-store"
+    return report(diagnostics_database(), live_database_path(), time.time_ns() // 1_000_000)
+
+
 @app.get("/api/trading/live/surge", dependencies=[Depends(require_login)])
 def live_surge_report(response: Response) -> dict:
     from .surge_report import report

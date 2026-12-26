@@ -307,6 +307,17 @@ class Feed:
             late = self.stream.tickers(now)
             ticks.update({n: late[n] for n in candidates - ticks.keys() if n in late})
         ranked = ranked_markets(ticks, self.pairs, self.config, self.prior, dynamic=True)
+        if breaking:
+            from .early_momentum import ceiling, screenable
+
+            maximum = ceiling(self.config)
+            if maximum > self.config.max_rise_bps:
+                # Keep wider books out of the normal shortlist. Existing filters
+                # for price jumps, lots, stop liquidity and pair status still apply.
+                widened = {n: ticks[n] for n in breaking - set(ranked) if n in ticks
+                           and screenable(self.candles[n], ticks[n], end - 1)}
+                ranked.extend(ranked_markets(widened, self.pairs, replace(self.config, max_rise_bps=maximum),
+                                             self.prior, dynamic=True))
         qualified = [n for n in ranked if n in detected]
         existing = set(self.dynamic_selected) | set(self.focus)
         self.crossovers = [n for n in qualified if n not in existing]

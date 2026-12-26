@@ -180,6 +180,16 @@ Radar memeriksa seluruh pair spot USDT. Untuk breakout 5 menit dengan estimasi a
 
 Prediksi pertama disimpan per pair dan candle di `surge-priority.db` setelah snapshot scanner diterbitkan. Simulasi pembanding hanya dihitung untuk penolakan final dengan waktu kutipan yang sama. Bid yang tidak tersedia dipisahkan dari hasil terukur. Status naik prioritas tidak berarti BUY terisi.
 
+### Deteksi awal lonjakan dan evaluasi SELL
+
+Aktifkan `LIVE_EARLY_MOMENTUM=on` bersama AI Momentum Lanjutan pada scanner, API dan worker. Panel Trading Live memantau candle 5 menit yang sudah tutup dengan kenaikan minimal 0,30%, percepatan minimal 0,20 poin persentase, momentum 15 menit positif dan volume yang tumbuh hingga minimal 3 kali median sebelumnya. Sinyal awal saja tidak membuka BUY.
+
+Biaya impas normal tetap maksimal 1,20%. Dengan `LIVE_SURGE_MAX_RISE_BPS=135`, hanya breakout terkonfirmasi yang lolos model lonjakan dan simulasi SELL per pair boleh mendapat tambahan hingga 0,15 poin persentase. Tambahan dibatasi separuh nilai yang lebih kecil antara median dan estimasi laba bersih relatif terhadap nominal BUY. Worker memeriksa ulang sebelum order. Untuk menonaktifkan pengecualian, kembalikan nilai ke `120`.
+
+Panel evaluasi membandingkan prediksi SELL dengan simulasi tahan sampai 15, 30, 60 dan 120 menit untuk breakout yang ditolak. Hasil posisi riil dengan prediksi yang dapat dipasangkan ditampilkan terpisah. Evaluasi tidak mengubah waktu SELL.
+
+Dengan `LIVE_CONTINUOUS_SCAN=on` di `full-scanner`, jendela pengamatan diperpanjang 10 hari saat tersisa 24 jam. Riwayat, awal periode, batas waktu posisi dan periode latih dasar per pair tetap. Model breakout diperbarui setiap candle dari simulasi yang sudah terukur sebelum sinyal. Menonaktifkan opsi menghentikan perpanjangan berikutnya.
+
 ### AI Multi-Horizon dan Adaptive Recovery
 
 Dengan `PAPER_MULTI_OPPORTUNITIES=on`, layanan `full-scanner` memulai perbandingan terpisah dalam `horizon-paper.db`. Acuan meniru pilot Adaptive Hold dengan BUY 15 menit. Kandidat memakai tiga perubahan di bawah. Kedua simulasi memakai ask dan bid aktual, biaya per sisi, satu posisi, batas BUY 8 USDT dan ambang rugi 1 USDT per hari WIB. Periode dimulai saat pengamatan pertama dan berakhir bersama Full Market Scanner. Hasil lama tetap tersedia.

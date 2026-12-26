@@ -34,6 +34,8 @@ def _case(feed, model, event, row, book, signal, now):
     fresh = book is not None and _fresh(book, now) and bool(history) and history[-1].close_time == signal
     if fresh:
         x, horizons = score(model, history, book, signal, budget)
+        if current and row.get("adaptive_cost") is True:
+            horizons = model.predict(x, budget, early=True)
     else:
         reason = reason or "Menunggu candle dan kuotasi terbaru."
     admitted = (current and sized and fresh and row.get("admitted") is True and event.get("admitted") is True
@@ -87,14 +89,14 @@ def _recent(active, history, now):
     return recent
 
 
-def publish(directory: Path, report: dict):
+def publish(directory: Path, report: dict, filename=_FILE):
     """Keep one observation per market and close. Commit the whole file atomically."""
-    path = directory / _FILE
+    path = directory / filename
     now = report["observed_ms"]
     recent = []
     try:
         old = json.loads(path.read_bytes())
-        if (old["started_ms"], old["ends_ms"]) == (report["started_ms"], report["ends_ms"]):
+        if old["started_ms"] == report["started_ms"] and old["ends_ms"] <= report["ends_ms"]:
             if old["observed_ms"] >= now:
                 return
             recent = _recent(report["active"], old["active"] + old["recent"], now)
@@ -110,9 +112,9 @@ def publish(directory: Path, report: dict):
             Path(temp.name).unlink(missing_ok=True)
 
 
-def read_report(directory: Path, now: int) -> dict:
+def read_report(directory: Path, now: int, filename=_FILE) -> dict:
     try:
-        report = json.loads((directory / _FILE).read_bytes())
+        report = json.loads((directory / filename).read_bytes())
         stamp = report["observed_ms"]
         if now >= report["ends_ms"]:
             return dict(status="finished", observed_ms=stamp)

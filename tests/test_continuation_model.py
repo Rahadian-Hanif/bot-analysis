@@ -40,6 +40,20 @@ class ContinuationTests(unittest.TestCase):
     def model(self):
         return load(self.db, _PERIOD, _CLOSE)
 
+    def test_acceleration_uses_prior_bursts_and_reprices_wider_spreads(self):
+        strong = dict(_X, volume_ratio=10, volume_growth_ratio=5)
+        for i in range(25):
+            self.add(i+1, x=strong, net=(.01, .10, .16))
+            self.add(100+i, x=_X, net=(2., 2., 2.))
+        model = self.model()
+        self.assertLess(model.learned_until_ms, _CLOSE)
+        self.assertEqual(model.trained, 50)
+        self.assertEqual(model.predict(_X, Decimal(8), early=True)[0]["neighbors"], 0)
+        result = model.predict(dict(strong, spread_pct=.30), Decimal(8), early=True)
+        self.assertEqual([v["wins"] for v in result], [0,25,25])
+        self.assertLess(result[0]["estimated_net_usdt"], 0)
+        self.assertLess(result[1]["estimated_net_usdt"], .10)
+
     def test_distinct_horizons_and_budget_normalization(self):
         for i in range(25):
             self.add(i + 1, net=(.08 if i < 15 else -.04, .16 if i < 14 else -.04, -.12))

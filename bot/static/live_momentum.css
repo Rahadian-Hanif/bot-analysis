@@ -1,0 +1,108 @@
+.momentum-report {
+  container-type: inline-size;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.momentum-report .health { white-space: normal; }
+.momentum-report p { margin: 7px 0 0; font-size: .83rem; line-height: 1.55; }
+.momentum-report h3 { margin: 16px 0 0; font-size: .91rem; line-height: 1.45; }
+.momentum-report :is(p, small):empty { display: none; }
+.momentum-report .momentum-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.momentum-stats dd:not(.subtle) { font-size: 1.04rem; font-weight: 670; }
+.momentum-stats dd.subtle { font-size: .76rem; }
+.momentum-list {
+  margin: 8px 0 0;
+  padding: 0;
+  max-height: 25rem;
+  list-style: none;
+  overflow-y: auto;
+  scrollbar-color: var(--border-strong) transparent;
+}
+.momentum-list:focus-visible { outline-offset: -2px; }
+.momentum-list li {
+  display: grid;
+  grid-template-columns: 1.2fr 1.1fr 1fr 1fr;
+  align-items: baseline;
+  gap: 7px 16px;
+  border-top: 1px solid var(--border);
+  padding: 12px 8px 12px 0;
+  font-size: .83rem;
+  line-height: 1.5;
+}
+.momentum-list li > div { min-width: 0; }
+.momentum-list strong { display: block; font-size: .94rem; }
+.momentum-list small { display: block; margin-top: 3px; color: var(--muted); font-size: .77rem; }
+.momentum-list .momentum-pass { color: var(--accent); font-weight: 650; }
+.momentum-list .momentum-limit { color: var(--fast); }
+.momentum-list .momentum-reason {
+  grid-column: 1 / -1;
+  margin: 0;
+  border-left: 2px solid var(--border-strong);
+  padding-left: 8px;
+  color: var(--hold);
+}
+#live-early-history { margin-top: 12px; border-top: 1px solid var(--border); }
+.momentum-report summary { padding: 12px 0 4px; cursor: pointer; font-size: .86rem; font-weight: 650; }
+.momentum-policy summary { color: var(--hold); font-size: .8rem; }
+.momentum-policy p { border-left: 2px solid var(--border-strong); padding-left: 10px; }
+#live-sell-eval-table { margin-block: 14px 0; }
+#live-sell-eval-table table { table-layout: fixed; }
+#live-sell-eval-table :is(th, td):not(:first-child) { text-align: right; }
+#live-sell-eval-table thead th { white-space: normal; vertical-align: bottom; }
+#live-sell-eval-table thead th:first-child { width: 12%; }
+#live-sell-eval-table tbody th { background: transparent; }
+#live-sell-eval-table tbody td { white-space: nowrap; }
+#live-sell-eval-note { padding-top: 8px; border-top: 1px solid var(--border); }
+
+@container (max-width: 870px) {
+  .momentum-list li,
+  .momentum-report .momentum-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #live-sell-eval-table { margin-inline: 0; }
+  #live-sell-eval-table table { display: block; }
+  #live-sell-eval-table thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  #live-sell-eval-table tbody {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+    gap: 10px;
+  }
+  #live-sell-eval-table tr {
+    display: block;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface-inset);
+  }
+  #live-sell-eval-table tbody :is(th, td) { padding: 3px 0; border: none; }
+  #live-sell-eval-table tbody th { display: block; padding-top: 0; font-size: .9rem; color: var(--hold); }
+  #live-sell-eval-table tbody td { display: flex; justify-content: space-between; gap: 8px; }
+  #live-sell-eval-table td::before {
+    content: attr(data-label);
+    color: var(--muted);
+    text-align: left;
+    white-space: normal;
+    font-size: .79rem;
+    font-weight: 450;
+  }
+  #live-sell-eval-table tbody td:last-child {
+    margin-top: 5px;
+    padding: 7px 0 0;
+    border-top: 1px solid var(--border);
+  }
+}
+@container (max-width: 510px) {
+  .momentum-list li { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .momentum-list li > div:not(:first-child) { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 5px; }
+  .momentum-list li > div:not(:first-child) small { flex-basis: 100%; margin: 0; }
+  .momentum-stats div { padding: 9px; }
+  .momentum-stats dd:not(.subtle) { font-size: .97rem; }
+}
+@container (max-width: 330px) {
+  .momentum-report .momentum-stats { grid-template-columns: minmax(0, 1fr); }
+  #live-sell-eval-table tbody td { flex-wrap: wrap; gap: 0 6px; }
+}

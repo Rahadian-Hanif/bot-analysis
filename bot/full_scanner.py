@@ -20,6 +20,7 @@ from .research import research_directory
 from .scalping_store import QUOTE_INTERVAL_SECONDS
 from .scanner_activity import measure
 from .scanner_feed import MARKETS
+from .scanner_lifecycle import continuous, renewal_at
 from .scanner_strategy import Scanner, _rank
 
 
@@ -61,9 +62,18 @@ def _compare(scanner, books, candles, now, selected, required, tickers, coverage
 
 
 async def _observe(feed: Feed, bank: ModelBank, store: FullScannerStore, horizons=None) -> int | None:
+    now = _now_ms()
+    due = renewal_at(feed.config)
+    if due is not None and now >= due:
+        # Renew before computing books or scores. Every consumer must see
+        # the same new boundary, including both fixed-time paper baselines.
+        config = await asyncio.to_thread(store.renew, feed.config, now)
+        feed.config = bank.scanner.config = config
+        logger.info("Continuous USDT scanner observation window renewed through %d", config.ends_ms)
     required = await asyncio.to_thread(store.required)
     extra = await asyncio.to_thread(horizons.required) if horizons else set()
     books, candles, coverage = await feed.snapshot(required | extra)
+    coverage.update(continuous_scan=continuous(), renew_at_ms=renewal_at(feed.config))
     now = _now_ms()
     added = [*feed.dynamic_selected, *feed.crossovers, *feed.breakouts] if horizons else []
     names = tuple(dict.fromkeys((*added, *MARKETS, *feed.selected, *sorted(required), *feed.standby)))
@@ -104,7 +114,10 @@ async def run() -> None:
         feed.radar = feed.stream.minutes_enabled = feed.combined and radar_enabled()
         stream = asyncio.create_task(feed.stream.run())
         horizons = HorizonScan(directory, bank) if feed.dynamic else None
-        while _now_ms() < config.ends_ms:
+        while continuous() or _now_ms() < feed.config.ends_ms:
+            if stream.done():
+                await stream
+                raise RuntimeError("USDT market stream unexpectedly stopped")
             tick = time.monotonic()
             deadline = None
             try:

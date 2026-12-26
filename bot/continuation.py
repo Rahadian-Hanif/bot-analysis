@@ -62,15 +62,25 @@ def alternative(model, base, choices, history, config, book, now, exits):
     net = base.get("estimated_net_usdt")
     if (model is None or exits is None or not enabled() or base.get("trend_up") is not True
             or base.get("regime") != "bullish" or base.get("volatility_ok") is not True
-            or type(net) not in (float, int) or not isfinite(net) or net >= 0
+            or type(net) not in (float, int) or not isfinite(net)
             or base.get("neighbors") != 25 or base.get("signal") != "BUY"):
         return None
     cost = estimate_entry_cost(bid=book.bid, ask=book.ask, fee_rate=config.fee_rate,
                                slippage=config.slippage, max_rise_bps=config.max_rise_bps)
-    if not cost.within_limit:
-        return None
     signal = history[-1].close_time
-    _, predictions = score(model, history, book, signal, config.order_limit)
+    wider = not cost.within_limit
+    if wider:
+        from . import early_momentum
+
+        if (not early_momentum.enabled() or config.max_rise_bps != 120
+                or cost.required_rise_bps > early_momentum.ceiling(config)
+                or combined_strategy.breakout_level(history) is None):
+            return None
+        predictions = early_momentum.predictions(model, history, book, signal, config)
+    else:
+        if net >= 0:
+            return None
+        _, predictions = score(model, history, book, signal, config.order_limit)
     eligible = {c["minutes"]: c for c in choices if c["minutes"] in continuation_model.HORIZONS
                 and c.get("volatility_ok") is True and c.get("neighbors") == 25
                 and now + c["minutes"] * 60_000 < config.ends_ms}
@@ -89,6 +99,11 @@ def alternative(model, base, choices, history, config, book, now, exits):
         forecast = forecasts[row["minutes"]]
         for field in ("wins", "probability", "median_net_usdt", "estimated_net_usdt"):
             row[field] = min(row[field], forecast[field])
+        if wider:
+            limit = early_momentum.adaptive_limit(config, row)
+            if cost.required_rise_bps > limit:
+                continue
+            row.update(adaptive_cost=True, allowed_bps=float(limit))
         row.update(volatility_ok=True, volatility_bps=eligible[row["minutes"]]["volatility_bps"])
         qualified.append(row)
     return max(qualified, key=lambda c: c["estimated_net_usdt"], default=None)

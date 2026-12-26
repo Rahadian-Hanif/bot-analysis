@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="/static/live_surge.css?v=1">
   <link rel="stylesheet" href="/static/live_radar.css?v=1">
   <link rel="stylesheet" href="/static/live_continuation.css?v=1">
+  <link rel="stylesheet" href="/static/live_momentum.css?v=1">
   <script src="/static/dashboard.js?v=5" defer></script>
   <script src="/static/evaluation.js?v=5" defer></script>
   <script src="/static/scanner_readiness.js?v=1" defer></script>
@@ -38,11 +39,12 @@
   <script src="/static/signal_quality.js?v=1" defer></script>
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
-  <script src="/static/live.js?v=17" defer></script>
+  <script src="/static/live.js?v=18" defer></script>
   <script src="/static/live_risk.js?v=1" defer></script>
   <script src="/static/live_surge.js?v=1" defer></script>
   <script src="/static/live_radar.js?v=1" defer></script>
   <script src="/static/live_continuation.js?v=1" defer></script>
+  <script src="/static/live_momentum.js?v=1" defer></script>
   <script src="/static/live_diagnostics.js?v=3" defer></script>
   <script src="/static/live_insights.js?v=2" defer></script>
   <script src="/static/live_watch.js?v=2" defer></script>
@@ -1427,7 +1429,9 @@
         <button type="button" data-dashboard-jump="trading-strategy" id="trading-strategy-link" hidden>Strategi</button>
         <button type="button" data-dashboard-jump="trading-scanner">Kandidat scanner</button>
         <button type="button" data-dashboard-jump="live-radar" id="live-radar-link" hidden>Radar pasar USDT</button>
+        <button type="button" data-dashboard-jump="live-early" id="live-early-link" hidden>Lonjakan awal &amp; biaya</button>
         <button type="button" data-dashboard-jump="live-continuation" id="live-continuation-link" hidden>Momentum lanjutan</button>
+        <button type="button" data-dashboard-jump="live-sell-eval" id="live-sell-eval-link" hidden>Evaluasi model SELL</button>
         <button type="button" data-dashboard-jump="live-diagnostics" id="diag-link" hidden>Skor AI &amp; BUY ditolak</button>
         <button type="button" data-dashboard-jump="trading-assessments" id="trading-assessments-link" hidden>Riwayat sinyal</button>
         <button type="button" data-dashboard-jump="trading-portfolio">Order &amp; aset</button>
@@ -1680,6 +1684,36 @@
         </div>
       </section>
 
+      <section id="live-early" class="panel history-panel live-report momentum-report" aria-labelledby="live-early-title" hidden>
+        <div class="panel-heading">
+          <h2 id="live-early-title">AI Deteksi Awal Lonjakan</h2>
+          <span id="live-early-status" class="health" role="status">Memuat pemindaian</span>
+        </div>
+        <p id="live-early-time" class="subtle"></p>
+        <div id="live-early-data" hidden>
+          <dl class="order-preview-values momentum-stats" aria-label="Pemindaian dan pembelajaran">
+            <div><dt>Periode scanner</dt><dd id="live-early-mode"></dd><dd class="subtle" id="live-early-renew"></dd></div>
+            <div><dt>Pair USDT siap / total</dt><dd id="live-early-ready"></dd><dd class="subtle">Candle 5 menit lengkap</dd></div>
+            <div><dt>Data latih terkini</dt><dd id="live-early-trained"></dd><dd class="subtle" id="live-early-learned"></dd></div>
+            <div><dt>Filter biaya adaptif</dt><dd id="live-early-cost"></dd><dd class="subtle">Batas normal dan maksimum untuk impas</dd></div>
+          </dl>
+          <p>Sinyal awal hanya untuk pemantauan. Batas biaya bisa naik setelah breakout terkonfirmasi dan lolos penilaian AI serta simulasi SELL. Worker memeriksa ulang harga, volume dan risiko sebelum BUY.</p>
+          <details class="momentum-policy">
+            <summary>Cara membaca sinyal dan batas biaya</summary>
+            <p>Harga penutupan naik minimal 0,30% dalam 5 menit, dengan percepatan minimal 0,20 poin persentase. Perubahan 15 menit harus positif. Volume harus naik dan mencapai minimal 3 kali median 20 candle sebelumnya.</p>
+            <p>AI belajar dari lonjakan serupa yang hasilnya sudah terukur. Untuk menaikkan batas, masing-masing model memerlukan minimal 15 dari 25 pembanding yang untung. Estimasi dan median laba bersih harus menutup setidaknya dua kali tambahan biaya.</p>
+            <p class="subtle">Kenaikan untuk impas mencakup spread, biaya beli dan jual, serta slippage. Satu basis poin (bp) setara dengan 0,01%. Lolos scanner belum berarti order terisi.</p>
+          </details>
+          <h3 id="live-early-now">Sinyal saat ini</h3>
+          <p id="live-early-empty" class="subtle">Belum ada sinyal dalam jendela konfirmasi 60 detik.</p>
+          <ul id="live-early-active" class="momentum-list" aria-labelledby="live-early-now" tabindex="0" hidden></ul>
+          <details id="live-early-history" hidden>
+            <summary id="live-early-summary">Riwayat sinyal</summary>
+            <ol id="live-early-recent" class="momentum-list" aria-labelledby="live-early-summary" tabindex="0"></ol>
+          </details>
+        </div>
+      </section>
+
       <section id="live-continuation" class="panel history-panel live-report" aria-labelledby="live-continuation-title" hidden>
         <div class="panel-heading">
           <h2 id="live-continuation-title">AI Momentum Lanjutan</h2>
@@ -1695,6 +1729,44 @@
             <summary id="live-continuation-summary">Riwayat prediksi</summary>
             <ol id="live-continuation-recent" aria-labelledby="live-continuation-summary" tabindex="0"></ol>
           </details>
+        </div>
+      </section>
+
+      <section id="live-sell-eval" class="panel history-panel live-report momentum-report" aria-labelledby="live-sell-eval-title" hidden>
+        <div class="panel-heading">
+          <h2 id="live-sell-eval-title">Evaluasi Model SELL</h2>
+          <span id="live-sell-eval-status" class="health" role="status">Memuat evaluasi</span>
+        </div>
+        <p id="live-sell-eval-time" class="subtle"></p>
+        <div id="live-sell-eval-data" hidden>
+          <h3>Posisi live yang sudah ditutup</h3>
+          <p class="subtle" id="live-sell-eval-scope"></p>
+          <dl class="order-preview-values momentum-stats" id="live-sell-eval-live" aria-label="Posisi live dengan estimasi saat BUY dan biaya final" hidden>
+            <div><dt>Posisi untung / selesai</dt><dd id="live-sell-eval-count"></dd></div>
+            <div><dt>Total estimasi saat BUY</dt><dd id="live-sell-eval-estimate"></dd></div>
+            <div><dt>Total bersih aktual</dt><dd id="live-sell-eval-net"></dd></div>
+            <div><dt>Rata-rata selisih absolut</dt><dd id="live-sell-eval-mae"></dd></div>
+          </dl>
+          <p id="live-sell-eval-last"></p>
+          <h3 id="live-sell-eval-simulation">Simulasi breakout yang ditolak</h3>
+          <p id="live-sell-eval-period" class="subtle"></p>
+          <p>Estimasi mengikuti aturan SELL bot. Simulasi memakai harga bid pada durasi tetap. Waktu jual bisa berbeda. Semua nilai bersih dalam USDT.</p>
+          <div class="table-scroll" id="live-sell-eval-table" role="region" tabindex="0" aria-labelledby="live-sell-eval-simulation" hidden>
+            <table>
+              <caption class="visually-hidden">Pembanding yang memiliki estimasi model SELL dan hasil simulasi setelah biaya</caption>
+              <thead><tr>
+                <th scope="col">Durasi</th>
+                <th scope="col">Untung / terukur</th>
+                <th scope="col">Lolos model SELL</th>
+                <th scope="col">Untung saat model menolak</th>
+                <th scope="col">Estimasi rata-rata</th>
+                <th scope="col">Hasil rata-rata</th>
+                <th scope="col">Total bersih</th>
+              </tr></thead>
+              <tbody id="live-sell-eval-rows"></tbody>
+            </table>
+          </div>
+          <p id="live-sell-eval-note" class="subtle"></p>
         </div>
       </section>
 

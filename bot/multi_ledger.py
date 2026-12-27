@@ -256,11 +256,14 @@ def _record_prediction(db, signal_ms, now, pilot_end_ms, prediction, *, burst=Fa
                 VALUES(?,?,?,?,?,?)""", (signal_ms, horizon, wins, median, expected, observed))
 
 
-def _check_buy(db, state, live, now, signal_ms, market):
+def _check_buy(db, state, live, now, signal_ms, market, *, trigger=None):
+    from . import live_turbo
+    turbo = trigger in live_turbo.TRIGGERS
+    width = MINUTE if turbo else 300_000
     if (state.market or state.halted or _deferred(db) or state.day != _day(now) or state.equity is None
             or not state.marked_ms or not 0 <= now - state.marked_ms <= _MARK_MS):
         raise ValueError("Posisi masih terbuka atau acuan risiko belum valid.")
-    if (type(signal_ms) is not int or signal_ms != now // 300_000 * 300_000 - 1
+    if (type(signal_ms) is not int or signal_ms != now // width * width - 1
             or not 0 < now - signal_ms <= 60_000
             or signal_ms <= max(live.enabled_since_ms, live.buy_resumed_since_ms)):
         raise ValueError("Menunggu sinyal baru dari candle 5 menit yang sudah ditutup.")
@@ -268,6 +271,12 @@ def _check_buy(db, state, live, now, signal_ms, market):
         raise ValueError("Batas BUY harian tercapai.")
     if market in _cooldowns(db, now):
         raise ValueError(f"BUY {market} dijeda selama 30 menit setelah SELL rugi.")
+    if turbo:
+        allowed = live_turbo.entry_type(db, market, signal_ms, now)
+        if (not live_turbo.enabled() or not combined_enabled() or not native_stops.enabled()
+                or settled_risk.mode() != "tiered" or not allowed
+                or (trigger == live_turbo.REENTRY) != (allowed == live_turbo.REENTRY)):
+            raise ValueError("Syarat BUY Turbo atau Re-entry berubah.")
     return Decimal(db.execute("SELECT loss_limit FROM multi_state WHERE id=1").fetchone()[0])
 
 
@@ -296,6 +305,12 @@ class Ledger:
         with closing(self.store._connect(read_only=True)) as db:
             db.execute("BEGIN")
             return _cooldowns(db, now)
+
+    def turbo_entry(self, market, signal, now):
+        from .live_turbo import entry_type
+        with closing(self.store._connect(read_only=True)) as db:
+            db.execute("BEGIN")
+            return entry_type(db, market, signal, now)
 
     def deferred(self) -> Order | None:
         with closing(self.store._connect(read_only=True)) as db:
@@ -433,7 +448,7 @@ class Ledger:
             if state.pending or (lot and lot.kind != kind):
                 raise ValueError("Menunggu konfirmasi order atau kecocokan pasar.")
             if side == "BUY":
-                limit = _check_buy(db, state, live, now, signal_ms, market)
+                limit = _check_buy(db, state, live, now, signal_ms, market, trigger=trigger)
                 if signal_ms <= (state.last_signal_ms or 0) or not _positive(bid) or bid > price:
                     raise ValueError("Sinyal sudah dipakai atau harga tidak valid.")
                 cost = quantity * price * (1 + FEE_RESERVE)
@@ -465,8 +480,9 @@ class Ledger:
             if stop_price is not None:
                 db.execute("""INSERT INTO multi_native_stops(client_id,stop_price,mode,updated_ms)
                            VALUES(?,?,'submitting',?)""", (client_id, str(stop_price), now))
-            from . import live_aggressive
-            burst = trigger == live_aggressive.TRIGGER
+            from . import live_aggressive, live_turbo
+            turbo = trigger in live_turbo.TRIGGERS
+            burst = trigger == live_aggressive.TRIGGER or turbo
             if burst and (side != "BUY" or not live_aggressive.enabled() or not adaptive_enabled()
                           or not opportunities_enabled() or not combined_enabled() or not native_stops.enabled()
                           or settled_risk.mode() != "tiered" or prediction is None):
@@ -477,13 +493,13 @@ class Ledger:
                 db.execute("""INSERT INTO multi_hold_events(rowid,signal_ms,minutes,pilot_end_ms,decided_ms,note)
                               VALUES(?,?,15,?,?,?)""",
                            (_hold_sequence(db), signal_ms, pilot_end_ms, now, "Evaluasi awal pada menit ke-15."))
-                if opportunities_enabled():
+                if opportunities_enabled() and not turbo:
                     db.execute("INSERT INTO multi_recovery_entries(signal_ms) VALUES(?)", (signal_ms,))
                 if combined_enabled():
                     from .combined_strategy import BREAKOUT, FAST_TRIGGERS, TRIGGERS, radar_enabled
                     if (not burst and trigger not in TRIGGERS) or (trigger == BREAKOUT and not radar_enabled()):
                         raise ValueError("Sumber sinyal gabungan tidak valid.")
-                    policy = "fast" if trigger in FAST_TRIGGERS else "adaptive"
+                    policy = "fast" if turbo or trigger in FAST_TRIGGERS else "adaptive"
                     db.execute("INSERT INTO multi_combined_entries(signal_ms,trigger,exit_policy) VALUES(?,?,?)",
                                (signal_ms, trigger, policy))
             if prediction is not None:
@@ -503,7 +519,10 @@ class Ledger:
             try:
                 live = _controls(db, now, row["revision"], row["side"])
                 if row["side"] == "BUY":
-                    _check_buy(db, _read(db, now), live, now, row["signal_ms"], row["market"])
+                    origin = db.execute("SELECT trigger FROM multi_combined_entries WHERE signal_ms=?",
+                                        (row["signal_ms"],)).fetchone()
+                    _check_buy(db, _read(db, now), live, now, row["signal_ms"], row["market"],
+                               trigger=origin[0] if origin else None)
                     multi_risk.check_cap(db, row["signal_ms"], row["market"], row["revision"], now,
                                          Decimal(row["price"]) * Decimal(row["quantity"]) * (1 + FEE_RESERVE))
             except ValueError:
@@ -709,11 +728,13 @@ class Ledger:
                 for row in db.execute("""SELECT * FROM multi_entry_predictions WHERE signal_ms IN
                                        (SELECT signal_ms FROM multi_orders ORDER BY rowid DESC LIMIT 40)"""):
                     item = dict(row)
-                    if _has_table(db, "multi_combined_entries") and db.execute(
-                        "SELECT 1 FROM multi_combined_entries WHERE signal_ms=? AND trigger='Adaptive Aggressive'",
-                        (item["signal_ms"],)
-                    ).fetchone():
+                    from . import live_aggressive, live_turbo
+                    origin = _has_table(db, "multi_combined_entries") and db.execute(
+                        "SELECT trigger FROM multi_combined_entries WHERE signal_ms=?", (item["signal_ms"],)
+                    ).fetchone()
+                    if origin and origin[0] in (live_aggressive.TRIGGER, *live_turbo.TRIGGERS):
                         item["neighbors"] = 15
+                        item["turbo"] = origin[0] in live_turbo.TRIGGERS
                     predictions[item.pop("signal_ms")] = item
             orders = [dict(row) for row in rows]
             for item in orders:

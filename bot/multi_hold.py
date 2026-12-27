@@ -89,6 +89,8 @@ class Hold:
         return min(end, self.pilot_end_ms) if self.pilot_end_ms else end
 
     def maximum(self, opened_ms: int) -> int:
+        if self.minutes == 5:
+            return 5
         if not self.pilot_end_ms:
             return 15
         stages = COMBINED_STAGES if self.exit_policy else STAGES
@@ -140,6 +142,11 @@ def read_hold(db, state) -> Hold:
                     if prediction and prediction[0] in COMBINED_STAGES:
                         horizon = prediction[0]
             minutes, end, note, net = row
+            # Keep the original schema and recover a short deadline even after restart.
+            from .live_turbo import TRIGGERS
+            if policy and policy[0] in TRIGGERS:
+                return Hold(5, end, "Evaluasi menit ke-3, keluar maksimal menit ke-5.",
+                            trigger=policy[0], exit_policy="fast", horizon_minutes=horizon)
             active = (eligible and minutes == 30 and net is not None and Decimal(net) <= 0
                       and not state.exit_reason)
             return Hold(minutes, end, note, eligible, active, *(policy or (None, None, None)), horizon_minutes=horizon)

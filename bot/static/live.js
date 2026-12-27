@@ -167,7 +167,7 @@
       if (score && Number.isFinite(prediction.observed_ms) && Number.isInteger(prediction.horizon_minutes)
           && Number.isFinite(prediction.estimated_net_usdt)) {
         detail(status, `Verifikasi BUY · ${date(prediction.observed_ms)} WIB`);
-        detail(status, `Estimasi neto ${prediction.horizon_minutes} menit · ${netFormat.format(prediction.estimated_net_usdt)} USDT`);
+        detail(status, `${prediction.turbo ? "Konfirmasi AI" : "Estimasi neto"} ${prediction.horizon_minutes} menit · ${netFormat.format(prediction.estimated_net_usdt)} USDT`);
         detail(status, `${score.wins} · ${score.median}`);
       }
       if (order.order_id || order.status === "closed_without_record") {
@@ -267,6 +267,17 @@
     if (!combined) return;
 
     text("strategy-scope", rules.length ? `${rules.length} aturan terkonfigurasi` : "Menunggu daftar aturan");
+    const t = multi.turbo;
+    field("turbo").hidden = !t;
+    if (t) {
+      const markets = t.top.length ? " · " + t.top.join(", ") : "";
+      text("turbo-radar", t.status === "running"
+        ? `${date(t.observed_ms)} WIB · ${t.ready}/${t.total} pair dengan data volume · ${t.hints} kandidat sebelum verifikasi${markets}`
+        : "Menunggu radar baru. BUY Turbo diblokir.");
+      const summary = s => `${s.wins}/${s.count} posisi untung · neto ${netFormat.format(s.net)} USDT`;
+      text("turbo-result", t.turbo.count ? "Turbo · " + summary(t.turbo) : "Belum ada posisi Turbo selesai.");
+      text("turbo-history", t.overall.count ? `Seluruh strategi live · ${summary(t.overall)} · ${t.overall.predicted} dengan prediksi tersimpan` : "Belum ada SELL selesai.");
+    }
     const nextStrategy = JSON.stringify(rules);
     if (strategyKey !== nextStrategy) {
       field("rules").replaceChildren(...rules.map(rule => {
@@ -411,7 +422,8 @@
       const recovery = multi.recovery_enabled
         ? "Adaptive Recovery dapat memperpanjang sekali dari menit 15 ke 30 jika estimasi rugi paling banyak 0,5% dan tren naik. "
         : "";
-      text("hold-policy", recovery + `Adaptive Hold · Perpanjangan lain memerlukan tren naik dan estimasi laba bersih positif. Batas akhir ${maximum} menit. SELL bisa terjadi lebih awal.`);
+      text("hold-policy", maximum === 5 ? "Turbo · Dynamic Trailing Stop aktif. Tanpa perpanjangan."
+        : recovery + `Adaptive Hold · Perpanjangan lain memerlukan tren naik dan estimasi laba bersih positif. Batas akhir ${maximum} menit. SELL bisa terjadi lebih awal.`);
     }
     field("hold-note").hidden = !adaptive || !opened || !multi.hold_note;
     text("hold-note", adaptive && opened ? multi.hold_note || "" : "");

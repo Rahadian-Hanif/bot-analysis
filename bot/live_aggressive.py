@@ -67,19 +67,27 @@ def fit(settings, signal, now):
         return None
 
 
-def confirm(fitted, row, pair, book, history, cap, now, prediction):
+def confirm(fitted, row, pair, book, history, cap, now, prediction, *, minute_trigger=None):
     if not enabled() or not fitted or not 0 < cap <= 8 or not eligible(pair, cap):
         return Decimal(0)
     cfg, estimator = fitted
     signal = row["signal_ms"]
+    minute = minute_trigger is not None
+    context = now // BAR_MS * BAR_MS - 1 if minute else signal
+    if minute:
+        from . import live_turbo
+        if (not live_turbo.enabled() or minute_trigger not in live_turbo.TRIGGERS
+                or row.get("context_ms") != context or signal != now // 60_000 * 60_000 - 1
+                or estimator.trained < 15):
+            return Decimal(0)
     if (row["market"] != pair.market or not 0 < now - signal <= 60_000 or not _fresh(book, now)
-            or not book.account_can_trade or estimator.cutoff != signal):
+            or not book.account_can_trade or estimator.cutoff != context):
         return Decimal(0)
-    features = model.setup(history, signal)
+    features = model.setup(history, context, minute_context=minute)
     if not features or combined_strategy._trigger(history, [b.close for b in history], pair.market)[1] == "SELL":
         return Decimal(0)
-    verdict = estimator.predict(features, book, cfg)
-    if (not verdict["admitted"] or verdict["minutes"] != row["horizon_minutes"]
+    verdict = estimator.predict(features, book, cfg, minute_context=minute)
+    if (not verdict["admitted"] or (not minute and verdict["minutes"] != row["horizon_minutes"])
             or verdict["neighbors"] != 15 or not 3 <= verdict["wins"] <= 15
             or not isfinite(verdict["estimate"]) or verdict["estimate"] <= 0):
         return Decimal(0)

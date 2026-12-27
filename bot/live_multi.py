@@ -8,7 +8,7 @@ from decimal import Decimal
 import httpx
 
 from . import live_exchange as venue
-from . import live_aggressive, multi_risk, native_stops, settled_risk
+from . import live_aggressive, live_turbo, multi_risk, native_stops, settled_risk
 from .combined_exit import MOMENTUM_EXIT, defer_momentum
 from .config import Settings
 from .full_feed import _LIST
@@ -68,6 +68,7 @@ class MultiWorker(LiveWorker):
         self.directory = research_directory()
         self.start = now_ms()
         self.checked = None
+        self.turbo_checked = None
         self.stream = MarketStream()
         self.stream_task = None
         self.rules = {}
@@ -224,6 +225,8 @@ class MultiWorker(LiveWorker):
         close = _expected_close(now, "5m")
         reason = exit_reason(state, book, self.settings, now, [], check_time=False)
         net, basis = estimated_exit(lot, book, self.settings) if plan.pilot_end_ms else (None, Decimal(0))
+        if not reason and plan.trigger in live_turbo.TRIGGERS:
+            reason = live_turbo.protective_exit(state, book.bid, now, net)
         if not reason and plan.defer_until_ms is not None:
             if now >= plan.defer_until_ms:
                 reason = "Batas tunda Adaptive SELL tercapai."
@@ -373,7 +376,8 @@ class MultiWorker(LiveWorker):
             primary = pick(snapshot, stamp, cooldowns=cooldowns)
             if primary or not (self.risk_tiers and self.adaptive and horizon_entries() and native_stops.enabled()):
                 return primary
-            return live_aggressive.candidate(snapshot, stamp, cooldowns)
+            return (live_aggressive.candidate(snapshot, stamp, cooldowns)
+                    or live_turbo.candidate(self.directory, snapshot, stamp, cooldowns, self.ledger))
 
         row = select(report, now)
         if not row:
@@ -383,16 +387,22 @@ class MultiWorker(LiveWorker):
                 self.activity("waiting", "Menunggu BUY baru yang lolos Full Market Scanner.")
             return
         name, stamp = row["market"], row["signal_ms"]
+        turbo = row.get("trigger") in live_turbo.TRIGGERS
+        checked = self.turbo_checked if turbo else self.checked
         if stamp <= max(self.start, control.enabled_since_ms, control.buy_resumed_since_ms,
-                        state.last_signal_ms or 0, self.checked or 0):
+                        state.last_signal_ms or 0, checked or 0):
             self.activity("waiting", "Menunggu sinyal baru setelah pemeriksaan terakhir.")
             return
-        self.checked = stamp
-        burst = row.get("trigger") == live_aggressive.TRIGGER
+        if turbo:
+            self.turbo_checked = stamp
+        else:
+            self.checked = stamp
+        burst = row.get("trigger") == live_aggressive.TRIGGER or turbo
+        context = row["context_ms"] if turbo else stamp
         if burst:
-            fitted = await asyncio.to_thread(live_aggressive.fit, self.settings, stamp, now)
+            fitted = await asyncio.to_thread(live_aggressive.fit, self.settings, context, now)
             if not fitted:
-                self.activity("waiting", f"Adaptive Aggressive {name} menunggu data AI terverifikasi.")
+                self.activity("waiting", f"{row['trigger']} {name} menunggu data AI terverifikasi.")
                 return
         elif self.risk_tiers:
             rating = multi_risk.score(self.store, row, cap, now, control.revision)
@@ -405,17 +415,25 @@ class MultiWorker(LiveWorker):
         if not pair or not pair.rules:
             raise venue.VenueError("Pasangan tidak tersedia untuk spot di Tokocrypto.")
         # The paper process cannot dictate the order size, price or even the final BUY signal.
-        history = await candles(client, pair, stamp)
+        minute_trigger = None
+        if turbo:
+            minute_trigger = await live_turbo.verify_minutes(client, pair, row)
+            if not minute_trigger:
+                self.activity("waiting", f"Turbo {name} gagal konfirmasi candle 1 menit.")
+                return
+        history = await candles(client, pair, context)
         book = await venue.read_market(client, credentials, pair=name, kind=pair.kind)
         now = now_ms()
         prediction = {} if combined_enabled() else None
         if burst:
-            qty = live_aggressive.confirm(fitted, row, pair, book, history, cap, now, prediction)
+            qty = live_aggressive.confirm(fitted, row, pair, book, history, cap, now, prediction,
+                                          minute_trigger=minute_trigger)
         else:
             qty = confirm(self.directory, self.settings, report, row, pair, book, history, cap, now,
                           cooldowns=cooldowns, prediction=prediction)
         if not qty or prediction == {}:
-            self.activity("waiting", f"BUY {name} tidak lolos pemeriksaan ulang harga, biaya atau volume.")
+            label = f"{minute_trigger} · " if turbo else ""
+            self.activity("waiting", f"{label}BUY {name} tidak lolos verifikasi AI, harga, biaya atau volume.")
             return
         if self.risk_tiers:
             verified = dict(row, spread_bps=float((book.ask / book.bid - 1) * 10_000),
@@ -423,9 +441,12 @@ class MultiWorker(LiveWorker):
             if burst:
                 verified.update(volatility_bps=prediction["volatility_bps"],
                                 wins=prediction["wins"] * 25 // 15)
+            if turbo:
+                verified.update(trigger=minute_trigger, horizon_minutes=prediction["horizon_minutes"])
             rating = multi_risk.score(self.store, verified, cap, now, control.revision)
             if burst and rating["level"] == "medium" and cap > 6:
-                qty = live_aggressive.confirm(fitted, row, pair, book, history, Decimal(6), now, prediction)
+                qty = live_aggressive.confirm(fitted, row, pair, book, history, Decimal(6), now, prediction,
+                                              minute_trigger=minute_trigger)
             if not qty:
                 return
             if qty * book.ask * (1 + FEE_RESERVE) > Decimal(rating["cap_usdt"]):
@@ -461,6 +482,10 @@ class MultiWorker(LiveWorker):
             reason = f"BUY Gabungan · {trigger} · {source} {row['horizon_minutes']} menit terverifikasi."
         if burst:
             now = now_ms()
+            if turbo:
+                trigger = minute_trigger
+                reason = f"BUY {trigger} · 1m terverifikasi, konfirmasi AI 5m, keluar maksimal 5 menit."
+                until = min(until, report["ends_ms"] - prediction["horizon_minutes"] * 60_000)
             if now >= until or now - prediction["observed_ms"] > 25_000:
                 return
         order = self.ledger.reserve(

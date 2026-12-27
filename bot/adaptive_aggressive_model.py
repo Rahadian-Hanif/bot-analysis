@@ -53,7 +53,7 @@ def _burst(x):
             and x["momentum_15_pct"] >= 0)
 
 
-def setup(history, signal_ms):
+def setup(history, signal_ms, *, minute_context=False):
     """Only finalized 5m bars, including the last fully closed 15m SMA pair."""
     if (not history or len(history) != 100 or type(signal_ms) is not int
             or (signal_ms + 1) % BAR_MS):
@@ -70,10 +70,10 @@ def setup(history, signal_ms):
     try:
         # Avoid the relatively expensive volatility calculation for quiet pairs.
         dynamics = signal_dynamics(history)
-        if not dynamics or dynamics["accel_5_pp"] < .20 or dynamics["volume_growth_ratio"] <= 1:
+        if not dynamics or (not minute_context and (dynamics["accel_5_pp"] < .20 or dynamics["volume_growth_ratio"] <= 1)):
             return None
         x = dict(_describe(history[-21:]), **dynamics)
-        if not _burst(x) or not all(map(isfinite, x.values())):
+        if (not minute_context and not _burst(x)) or x["momentum_15_pct"] < 0 or not all(map(isfinite, x.values())):
             return None
         prices = [bar.close for bar in history]
         gap = _trend_gap(prices, signal_ms + 1)
@@ -152,7 +152,7 @@ class AdaptiveModel:
     def trained(self):
         return len(self.samples)
 
-    def predict(self, features, book, config):
+    def predict(self, features, book, config, *, minute_context=False):
         """The paper engine also checks the quote against its clock at execution."""
         try:
             if (not features or type(features["signal_ms"]) is not int or features["signal_ms"] != self.cutoff
@@ -169,7 +169,7 @@ class AdaptiveModel:
                 return _skip("Impas setelah pembulatan tick melampaui batas biaya.")
             spread = float(100 * (book.ask - book.bid) / book.ask)
             x = dict(features, spread_pct=spread, trigger="Adaptive Aggressive")
-            if not _complete(x) or not _burst(x):
+            if not _complete(x) or (not minute_context and not _burst(x)) or x["momentum_15_pct"] < 0:
                 return _skip("Momentum atau volume belum cukup.")
             query = _vector(self.scales, x)
 

@@ -555,6 +555,13 @@ def _public_live_status(store: LiveStore, settings: Settings) -> dict:
                                           max_daily_loss_usdt=format(loss_cap, "f"), max_daily_buy_orders=quota)
         multi = Ledger(store.path).report(now)
         multi.update(display(research_directory(), now, cooldowns=multi["cooldowns"]))
+        from . import live_turbo
+        if live_turbo.enabled():
+            from contextlib import closing
+            with closing(store._connect(read_only=True)) as db:
+                db.execute("BEGIN")
+                multi["turbo"] = live_turbo.dashboard(db, research_directory(), now, multi["cooldowns"])
+            multi["strategies"].extend(dict(id=k, label=v, role=r) for k, v, r in live_turbo.RULES)
         result.update(multi=multi, daily_buy_orders=multi["daily_buys"], daily_halted=multi["halted"],
                       pending=result["pending"] or multi["pending"])
     return result

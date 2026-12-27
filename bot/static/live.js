@@ -276,7 +276,9 @@
       text("selection-last", last ? `${last.market} · ${opinion(last.result, last.latency)} · ${date(last.requested)} WIB`
         : "Belum ada pendapat kedua hari ini.");
       const usage = near.limit ? `${n(near.calls)}/${n(near.limit)} pendapat kedua` : "Pendapat kedua nonaktif";
-      text("selection-budget", `Panggilan hari ini · ${usage} · ${n(dahono.calls)}/${n(dahono.limit)} total`);
+      const offered = Number.isFinite(data.offered) ? `${n(data.offered)} kandidat sebelum kuota dan jadwal · ` : "";
+      const pacing = near.limit ? ` · Maks. 1 per slot ${(1440 / near.limit).toLocaleString("id-ID", {maximumFractionDigits: 1})} menit` : "";
+      text("selection-budget", `${offered}${usage} · ${n(dahono.calls)}/${n(dahono.limit)} panggilan hari ini${pacing}`);
     }
     const reasons = data.reasons || [], recent = data.recent || [];
     const key = JSON.stringify([reasons, recent]);

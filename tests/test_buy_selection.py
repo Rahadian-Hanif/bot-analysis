@@ -1,6 +1,8 @@
+import json
 import os
 import tempfile
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from decimal import Decimal as D
 from pathlib import Path
@@ -97,6 +99,58 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.summary()["recent"][0]["opinion"], "approved")
         self.assertEqual(self.summary()["recent"][0]["status"], "rejected")
         self.assertEqual(dahono.report(self.store, self.now)["local"], 0)
+
+    async def test_weak_comparisons_can_be_sampled_but_never_buy_or_bypass_pacing(self):
+        for wins, estimate in ((0, -.094), (1, -.018), (2, -.02), (4, -.06)):
+            verdict = dict(admitted=False, reason=base.aa.model.EDGE_REJECTION, neighbors=15,
+                           wins=wins, estimate=estimate, minutes=60)
+            with patch.object(base.aa.model.AdaptiveModel, "predict", return_value=verdict):
+                await self.worker.tick(None)
+            await self.worker.advisory
+            with closing(self.store._connect(read_only=True)) as db:
+                row = db.execute("SELECT forecasts FROM multi_buy_checks ORDER BY rank DESC LIMIT 1").fetchone()
+            evidence = json.loads(row[0])["advisory"]
+            self.assertEqual((evidence["wins"], evidence["estimate"]), (wins, estimate))
+        self.ask.assert_awaited_once()
+        self.assertTrue(self.ask.await_args.kwargs["advisory"])
+        data = self.ask.await_args.args[1]
+        self.assertFalse(set(data) & {"estimate", "wins", "neighbors", "free_quote", "advisory"})
+        self.assertEqual(self.summary()["offered"], 4)
+        self.assertEqual(self.summary()["rejected"], 4)
+        self.assertEqual(dahono.report(self.store, self.now)["calls"], 1)
+        self.assertEqual(self.summary()["orders"], 0)
+        self.submit.assert_not_awaited()
+
+    async def test_advisory_still_requires_complete_valid_edge_rejection_and_low_cost(self):
+        base_verdict = dict(admitted=False, reason=base.aa.model.EDGE_REJECTION,
+                            neighbors=15, wins=1, estimate=-.09, minutes=30)
+        for changes in (dict(neighbors=14), dict(estimate=float("nan")), dict(wins=-1),
+                        dict(reason="Veto SELL"), {}):
+            if not changes:
+                self.read.return_value = replace(self.book, bid=D(".95"))
+            with patch.object(base.aa.model.AdaptiveModel, "predict", return_value=dict(base_verdict, **changes)):
+                await self.worker.tick(None)
+        self.assertEqual(self.summary()["checked"], 5)
+        self.assertEqual(self.summary()["offered"], 0)
+        self.assertIsNone(self.worker.advisory)
+        self.ask.assert_not_awaited()
+        self.submit.assert_not_awaited()
+
+    async def test_second_pass_failure_after_final_timeout_excluded_from_advisory(self):
+        self.ask.side_effect = TimeoutError
+        original = base.aa.model.AdaptiveModel.predict
+        def decide(estimator, *args, **kwargs):
+            if self.ask.await_count:
+                return dict(admitted=False, reason=base.aa.model.EDGE_REJECTION,
+                            neighbors=15, wins=0, estimate=-.1, minutes=30)
+            return original(estimator, *args, **kwargs)
+        with patch.object(base.aa.model.AdaptiveModel, "predict", new=decide):
+            await self.worker.tick(None)
+        self.ask.assert_awaited_once()
+        self.assertIsNone(self.worker.advisory)
+        self.assertEqual(self.summary()["offered"], 0)
+        self.assertEqual(self.summary()["rejected"], 1)
+        self.submit.assert_not_awaited()
 
     async def test_approved_candidate_removed_during_review_is_never_replaced_on_same_call(self):
         async def change(*args):

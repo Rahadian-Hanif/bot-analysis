@@ -46,7 +46,7 @@ class Check:
     reason: str = "Pemeriksaan belum selesai."
     status: str = "checking"
     forecasts: dict | None = None
-    near: bool = False
+    near: dict | None = None
 
     def begin(self, store, now, skipped):
         with store._write() as db:
@@ -60,7 +60,7 @@ class Check:
                         self.status, self.stage, self.reason))
             return True
 
-    def reject(self, stage, reason, *, near=False, stop=False):
+    def reject(self, stage, reason, *, near=None, stop=False):
         self.status = "blocked" if stop else "rejected"
         self.stage, self.reason, self.near = stage, reason, near
         return Decimal(0)
@@ -68,11 +68,12 @@ class Check:
     def finish(self, store):
         if self.status == "checking":
             self.reject(self.stage, "Pemeriksaan terputus. Menunggu sinyal baru.", stop=True)
+        forecasts = dict(self.forecasts or {}, advisory=self.near) if self.near else self.forecasts
         with store._write() as db:
             db.execute("""UPDATE multi_buy_checks SET trigger=?,status=?,stage=?,reason=?,forecasts=?
                           WHERE signal=? AND market=? AND status='checking'""",
                        (self.trigger, self.status, self.stage, self.reason[:200],
-                        json.dumps(self.forecasts, allow_nan=False), self.signal, self.market))
+                        json.dumps(forecasts, allow_nan=False), self.signal, self.market))
 
 
 def report(store, now):
@@ -85,7 +86,9 @@ def report(store, now):
         stats = db.execute("""SELECT count(*), count(DISTINCT c.signal), count(*) FILTER(WHERE c.rank>1),
                               count(*) FILTER(WHERE c.status='passed' OR o.submitted_ms IS NOT NULL),
                               count(*) FILTER(WHERE c.status IN ('rejected','blocked')),
-                              count(o.submitted_ms) FROM multi_buy_checks c LEFT JOIN multi_orders o
+                              count(o.submitted_ms),
+                              count(*) FILTER(WHERE json_extract(c.forecasts,'$.advisory.offered')=1)
+                              FROM multi_buy_checks c LEFT JOIN multi_orders o
                               ON o.signal_ms=c.signal AND o.market=c.market AND o.side='BUY'
                               WHERE c.signal>=?""", (start-1,)).fetchone()
         reasons = db.execute("""SELECT reason,count(*) AS count FROM multi_buy_checks
@@ -104,5 +107,5 @@ def report(store, now):
             check.update(status="submitted", stage="Order", reason="Status order " + check["order_status"])
         recent.append(dict(**check, m3=scores.get("m3"), m5=scores.get("m5"),
                            opinion=opinion.get("result"), latency=opinion.get("latency")))
-    keys = ("checked", "minutes", "extra", "passed", "rejected", "orders")
+    keys = ("checked", "minutes", "extra", "passed", "rejected", "orders", "offered")
     return dict(zip(keys, stats), limit=LIMIT, day=_day(now), reasons=[dict(r) for r in reasons], recent=recent)

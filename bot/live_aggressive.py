@@ -68,7 +68,7 @@ def fit(settings, signal, now):
 
 
 def confirm(fitted, row, pair, book, history, cap, now, prediction, *, minute_trigger=None, check=None):
-    def reject(stage, reason, *, near=False):
+    def reject(stage, reason, *, near=None):
         if check:
             check.reject(stage, reason, near=near)
         return Decimal(0)
@@ -98,9 +98,14 @@ def confirm(fitted, row, pair, book, history, cap, now, prediction, *, minute_tr
         return reject("Sinyal", "Veto SELL pada candle terkonfirmasi.")
     verdict = estimator.predict(features, book, cfg, minute_context=minute)
     if not verdict["admitted"]:
-        near = (verdict["neighbors"] == 15 and verdict["wins"] >= 2
-                and verdict["estimate"] is not None and isfinite(verdict["estimate"])
-                and verdict["estimate"] > -.02 and verdict["reason"] == model.EDGE_REJECTION)
+        # Independent advisory sample only. The local model's rejection is final.
+        # Keep this evidence local, never pass it to the external reviewer.
+        near = None
+        if (verdict.get("reason") == model.EDGE_REJECTION
+                and type(verdict.get("neighbors")) is int and verdict["neighbors"] == 15
+                and type(verdict.get("wins")) is int and 0 <= verdict["wins"] <= 15
+                and type(verdict.get("estimate")) in (int, float) and isfinite(verdict["estimate"])):
+            near = {k: verdict.get(k) for k in ("wins", "neighbors", "estimate", "minutes")}
         return reject("AI lokal", verdict["reason"], near=near)
     if ((not minute and verdict["minutes"] != row["horizon_minutes"])
             or verdict["neighbors"] != 15 or not 3 <= verdict["wins"] <= 15

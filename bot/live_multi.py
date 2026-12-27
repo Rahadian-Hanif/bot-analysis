@@ -420,7 +420,8 @@ class MultiWorker(LiveWorker):
 
     async def _opinion(self, row, trigger, history, book, features, cost):
         try:
-            await dahono.second_opinion(self.store, row, trigger, history, book, features, cost, now_ms())
+            result = await dahono.second_opinion(self.store, row, trigger, history, book, features, cost, now_ms())
+            logging.getLogger(__name__).info("Second Opinion %s %s %s", row["market"], row["signal_ms"], result)
         except (ValueError, TypeError, ArithmeticError, sqlite3.Error, OSError, httpx.HTTPError):
             logging.getLogger(__name__).warning("Pendapat kedua tidak tersedia.")
 
@@ -549,12 +550,23 @@ class MultiWorker(LiveWorker):
             qty = confirm(self.directory, self.settings, report, row, pair, book, history, cap, now,
                           cooldowns=cooldowns, prediction=prediction, check=check)
         if not qty or prediction == {}:
-            if (check and check.near and reviewed is None and dahono.enabled() and dahono.near_limit()
-                    and (self.advisory is None or self.advisory.done()) and _valid_quote(book)):
-                cost = profit_live.entry_cost(book, self.settings.live_fee_rate, self.settings.slippage)
-                if cost["feasible"] and cost["cost"] <= min(120., float(self.settings.live_max_entry_rise_bps)):
-                    self.advisory = asyncio.create_task(self._opinion(
-                        row, check.trigger, history, book, minute_features, cost["cost"]))
+            if check and check.near:
+                if reviewed is not None:
+                    check.near["skip"] = "final_review"
+                elif not dahono.enabled() or not dahono.near_limit():
+                    check.near["skip"] = "disabled"
+                elif self.advisory and not self.advisory.done():
+                    check.near["skip"] = "busy"
+                elif not _valid_quote(book) or not 0 < now_ms() - stamp <= SIGNAL_MAX_MS:
+                    check.near["skip"] = "stale"
+                else:
+                    cost = profit_live.entry_cost(book, self.settings.live_fee_rate, self.settings.slippage)
+                    if cost["feasible"] and cost["cost"] <= min(120., float(self.settings.live_max_entry_rise_bps)):
+                        check.near["offered"] = True
+                        self.advisory = asyncio.create_task(self._opinion(
+                            row, check.trigger, history, book, minute_features, cost["cost"]))
+                    else:
+                        check.near["skip"] = "cost"
             if check and check.status == "rejected":
                 self.activity("waiting", f"{check.trigger} · BUY {name} dilewati. {check.reason}")
                 return

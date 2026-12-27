@@ -1,4 +1,4 @@
-"""Paper-only momentum entries using prior verified bid exits on the USDT scanner."""
+"""Momentum entries using prior verified bid exits on the USDT scanner."""
 
 import json
 from dataclasses import dataclass
@@ -138,7 +138,7 @@ def _forecast(ordered, index, spread, book, config):
     if config.order_limit < budget or not safe_size(book, Decimal(budget), config.stop_loss):
         return _skip("Lot atau volume tidak cukup untuk BUY dan stop-loss.", minutes, _K, wins, estimate)
     return dict(admitted=True, reason="Momentum dan rasio laba terhadap risiko lolos.",
-                score=edge * budget, budget=str(budget), minutes=minutes, estimate=estimate,
+                score=edge * budget, budget=str(budget), minutes=minutes, estimate=estimate, median=net[_K // 2] * budget,
                 wins=wins, neighbors=_K, risk="low" if low else "medium")
 
 

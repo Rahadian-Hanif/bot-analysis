@@ -14,7 +14,7 @@ from decimal import Decimal, InvalidOperation
 from math import isfinite
 from pathlib import Path
 
-from . import multi_risk, native_stops
+from . import multi_risk, native_stops, settled_risk
 from .horizon_rules import enabled as opportunities_enabled
 from .live_exchange import MarketSnapshot, OrderReport
 from .live_store import (
@@ -234,7 +234,7 @@ def _cooldowns(db, now: int) -> dict[str, int]:
     return until
 
 
-def _record_prediction(db, signal_ms, now, pilot_end_ms, prediction):
+def _record_prediction(db, signal_ms, now, pilot_end_ms, prediction, *, burst=False):
     from .adaptive_model import _NEIGHBORS
     from .combined_strategy import MIN_WINS
 
@@ -245,9 +245,11 @@ def _record_prediction(db, signal_ms, now, pilot_end_ms, prediction):
     observed = prediction.get("observed_ms")
     if (type(horizon) is not int or horizon not in COMBINED_STAGES
             or now + horizon * MINUTE > pilot_end_ms
-            or type(wins) is not int or not MIN_WINS <= wins <= _NEIGHBORS
+            or type(wins) is not int or not (3 <= wins <= 15 if burst else MIN_WINS <= wins <= _NEIGHBORS)
+            or burst and (prediction.get("neighbors") != 15 or horizon not in (15, 30, 60, 120))
             or type(observed) is not int or observed <= signal_ms or not 0 <= now - observed <= 25_000
-            or any(type(n) not in (float, int) or not isfinite(n) or n <= 0 for n in (median, expected))):
+            or any(type(n) not in (float, int) or not isfinite(n) for n in (median, expected))
+            or expected <= 0 or (not burst and median <= 0)):
         raise ValueError("Prediksi BUY kedaluwarsa atau belum memenuhi syarat.")
     db.execute("""INSERT INTO multi_entry_predictions
                 (signal_ms,horizon_minutes,wins,median_net_usdt,estimated_net_usdt,observed_ms)
@@ -463,6 +465,12 @@ class Ledger:
             if stop_price is not None:
                 db.execute("""INSERT INTO multi_native_stops(client_id,stop_price,mode,updated_ms)
                            VALUES(?,?,'submitting',?)""", (client_id, str(stop_price), now))
+            from . import live_aggressive
+            burst = trigger == live_aggressive.TRIGGER
+            if burst and (side != "BUY" or not live_aggressive.enabled() or not adaptive_enabled()
+                          or not opportunities_enabled() or not combined_enabled() or not native_stops.enabled()
+                          or settled_risk.mode() != "tiered" or prediction is None):
+                raise ValueError("Adaptive Aggressive memerlukan seluruh proteksi live.")
             if side == "BUY" and adaptive_enabled():
                 if type(pilot_end_ms) is not int or now + 15 * MINUTE > pilot_end_ms:
                     raise ValueError("Sisa periode pilot tidak cukup untuk posisi baru.")
@@ -473,7 +481,7 @@ class Ledger:
                     db.execute("INSERT INTO multi_recovery_entries(signal_ms) VALUES(?)", (signal_ms,))
                 if combined_enabled():
                     from .combined_strategy import BREAKOUT, FAST_TRIGGERS, TRIGGERS, radar_enabled
-                    if trigger not in TRIGGERS or (trigger == BREAKOUT and not radar_enabled()):
+                    if (not burst and trigger not in TRIGGERS) or (trigger == BREAKOUT and not radar_enabled()):
                         raise ValueError("Sumber sinyal gabungan tidak valid.")
                     policy = "fast" if trigger in FAST_TRIGGERS else "adaptive"
                     db.execute("INSERT INTO multi_combined_entries(signal_ms,trigger,exit_policy) VALUES(?,?,?)",
@@ -481,7 +489,7 @@ class Ledger:
             if prediction is not None:
                 if side != "BUY" or not combined_enabled():
                     raise ValueError("Prediksi hanya berlaku untuk BUY gabungan.")
-                _record_prediction(db, signal_ms, now, pilot_end_ms, prediction)
+                _record_prediction(db, signal_ms, now, pilot_end_ms, prediction, burst=burst)
             return _order(_find(db, client_id))
 
     def authorize(self, client_id: str, now: int) -> str:
@@ -701,6 +709,11 @@ class Ledger:
                 for row in db.execute("""SELECT * FROM multi_entry_predictions WHERE signal_ms IN
                                        (SELECT signal_ms FROM multi_orders ORDER BY rowid DESC LIMIT 40)"""):
                     item = dict(row)
+                    if _has_table(db, "multi_combined_entries") and db.execute(
+                        "SELECT 1 FROM multi_combined_entries WHERE signal_ms=? AND trigger='Adaptive Aggressive'",
+                        (item["signal_ms"],)
+                    ).fetchone():
+                        item["neighbors"] = 15
                     predictions[item.pop("signal_ms")] = item
             orders = [dict(row) for row in rows]
             for item in orders:

@@ -1,4 +1,4 @@
-"""Private paired-paper ledger. Neither the scanner nor the live worker reads this file."""
+"""Paired-paper ledger. The optional live worker reads only its latest candidate report."""
 
 import json
 import os

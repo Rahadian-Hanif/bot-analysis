@@ -117,14 +117,20 @@ def opportunity_report(directory: Path, now: int, *, history=False) -> dict | No
 
 
 def display(directory: Path, now: int, *, cooldowns=None) -> dict:
+    from . import live_aggressive
     try:
         report = opportunity_report(directory, now, history=True) if enabled() else read_full_report(directory, now_ms=now)
         candidate = pick(report, now, cooldowns=cooldowns)
     except (OSError, sqlite3.Error, ArithmeticError, ValueError, KeyError, TypeError):
         report = candidate = None
     combined = enabled() and combined_strategy.enabled()
+    strategies = list(STRATEGIES)
+    if live_aggressive.enabled():
+        strategies.append(("aggressive", live_aggressive.TRIGGER,
+                           "BUY tambahan saat strategi utama tidak memilih pair. Volume ≥3×, minimal 3/15 untung, "
+                           "total laba >1,2× rugi, impas ≤1,20%. Perlu sinyal pemantau aktif dan verifikasi worker."))
     return dict(candidate=candidate, opportunities_enabled=enabled(), coverage=(report or {}).get("coverage", {}),
-                strategies=[dict(id=k, label=v, role=r) for k, v, r in STRATEGIES
+                strategies=[dict(id=k, label=v, role=r) for k, v, r in strategies
                             if k != "breakout" or combined_strategy.radar_enabled()] if combined else [],
                 last_decisions=(report or {}).get("last_decisions", []) if combined else [],
                 scanner_ends_ms=(report or {}).get("ends_ms"), scanner_status=(report or {}).get("status"),

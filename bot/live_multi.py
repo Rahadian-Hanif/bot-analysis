@@ -8,7 +8,7 @@ from decimal import Decimal
 import httpx
 
 from . import live_exchange as venue
-from . import multi_risk, native_stops, settled_risk
+from . import live_aggressive, multi_risk, native_stops, settled_risk
 from .combined_exit import MOMENTUM_EXIT, defer_momentum
 from .config import Settings
 from .full_feed import _LIST
@@ -369,7 +369,13 @@ class MultiWorker(LiveWorker):
             return
         report = opportunity_report(self.directory, now) if horizon_entries() else read_full_report(self.directory, now_ms=now)
         cooldowns = self.ledger.cooldowns(now) if combined_enabled() else {}
-        row = pick(report, now, cooldowns=cooldowns)
+        def select(snapshot, stamp):
+            primary = pick(snapshot, stamp, cooldowns=cooldowns)
+            if primary or not (self.risk_tiers and self.adaptive and horizon_entries() and native_stops.enabled()):
+                return primary
+            return live_aggressive.candidate(snapshot, stamp, cooldowns)
+
+        row = select(report, now)
         if not row:
             if not report or report["status"] not in {"running", "partial"}:
                 self.activity("waiting", "Menunggu Full Market Scanner aktif dan mutakhir.")
@@ -382,7 +388,13 @@ class MultiWorker(LiveWorker):
             self.activity("waiting", "Menunggu sinyal baru setelah pemeriksaan terakhir.")
             return
         self.checked = stamp
-        if self.risk_tiers:
+        burst = row.get("trigger") == live_aggressive.TRIGGER
+        if burst:
+            fitted = await asyncio.to_thread(live_aggressive.fit, self.settings, stamp, now)
+            if not fitted:
+                self.activity("waiting", f"Adaptive Aggressive {name} menunggu data AI terverifikasi.")
+                return
+        elif self.risk_tiers:
             rating = multi_risk.score(self.store, row, cap, now, control.revision)
             cap = Decimal(rating["cap_usdt"])
             if cap <= 0:
@@ -397,22 +409,32 @@ class MultiWorker(LiveWorker):
         book = await venue.read_market(client, credentials, pair=name, kind=pair.kind)
         now = now_ms()
         prediction = {} if combined_enabled() else None
-        qty = confirm(self.directory, self.settings, report, row, pair, book, history, cap, now,
-                      cooldowns=cooldowns, prediction=prediction)
+        if burst:
+            qty = live_aggressive.confirm(fitted, row, pair, book, history, cap, now, prediction)
+        else:
+            qty = confirm(self.directory, self.settings, report, row, pair, book, history, cap, now,
+                          cooldowns=cooldowns, prediction=prediction)
         if not qty or prediction == {}:
             self.activity("waiting", f"BUY {name} tidak lolos pemeriksaan ulang harga, biaya atau volume.")
             return
         if self.risk_tiers:
             verified = dict(row, spread_bps=float((book.ask / book.bid - 1) * 10_000),
                             wins=(prediction or {}).get("wins"))
+            if burst:
+                verified.update(volatility_bps=prediction["volatility_bps"],
+                                wins=prediction["wins"] * 25 // 15)
             rating = multi_risk.score(self.store, verified, cap, now, control.revision)
+            if burst and rating["level"] == "medium" and cap > 6:
+                qty = live_aggressive.confirm(fitted, row, pair, book, history, Decimal(6), now, prediction)
+            if not qty:
+                return
             if qty * book.ask * (1 + FEE_RESERVE) > Decimal(rating["cap_usdt"]):
                 self.activity("waiting", f"BUY {name} dilewati. Batas risiko turun saat verifikasi.")
                 return
         if name in state.holdings and book.free_base < state.holdings[name].quantity:
             raise venue.VenueError("Saldo aset lebih kecil dari sisa posisi pilot.")
         if (not all(_valid_quote(b) for b in books.values()) or not _valid_quote(book)
-                or horizon_entries() and pick(report, now_ms(), cooldowns=cooldowns) != row):
+                or horizon_entries() and select(report, now_ms()) != row):
             self.activity("waiting", "Harga berubah sebelum BUY. Menunggu sinyal berikutnya.")
             return
         until = min(book.quote_expires_ms, stamp + SIGNAL_MAX_MS)
@@ -420,7 +442,7 @@ class MultiWorker(LiveWorker):
             # A newer scan may have vetoed this entry while the worker was
             # rechecking the exchange. Never submit against a superseded row.
             latest = opportunity_report(self.directory, now_ms())
-            if pick(latest, now_ms(), cooldowns=cooldowns) != row:
+            if select(latest, now_ms()) != row:
                 self.activity("waiting", "Kandidat berubah saat verifikasi. Menunggu sinyal baru.")
                 return
             until = min(until, report["last_observed_ms"] + 25_000,
@@ -437,6 +459,10 @@ class MultiWorker(LiveWorker):
             if row.get("adaptive_cost") is True:
                 source = "AI Lonjakan · biaya adaptif"
             reason = f"BUY Gabungan · {trigger} · {source} {row['horizon_minutes']} menit terverifikasi."
+        if burst:
+            now = now_ms()
+            if now >= until or now - prediction["observed_ms"] > 25_000:
+                return
         order = self.ledger.reserve(
             now, name, pair.kind, "BUY", qty, book.ask, reason,
             control.revision, signal_ms=stamp, bid=book.bid,

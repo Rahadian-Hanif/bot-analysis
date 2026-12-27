@@ -174,6 +174,8 @@ Sesudah pengurutan Momentum & Volume, hanya kandidat yang sudah disetujui scanne
 
 ### Adaptive Aggressive di Evaluasi Paper
 
+Opsi live `LIVE_ADAPTIVE_AGGRESSIVE=on` hanya berlaku bersama pilot gabungan, Adaptive Hold, risiko bertingkat dan stop-limit. Worker membaca kandidat terbaru dari volume simulasi secara read-only jika strategi utama tidak memilih pair. Worker menghitung ulang model, candle, harga, batas impas 1,20% dan risiko akun sebelum reservasi bersama. Median dapat negatif pada jalur ini. Sinyal terlambat, veto SELL, akhir periode penerimaan sinyal simulasi atau data hilang menutup jalur tambahan. Posisi tetap dikelola worker live. Lihat aturan di panel strategi live dan hasil transaksi pada riwayat order.
+
 Layanan `adaptive-aggressive` (profil `research`) membandingkan dua portofolio simulasi selama 10 hari sejak dijalankan pertama kali. Panel ada di **Evaluasi Paper → Adaptive Aggressive**. Sumber harga adalah bid dan ask publik, dengan pemeriksaan lot dan volume. Layanan tidak menerima kunci akun atau volume live. Volume riset dan diagnostik hanya dibaca. Hasil, posisi dan waktu mulai tersimpan di volume `adaptive-paper-data` dan dilanjutkan setelah restart. API hanya membaca hasil.
 
 Pembanding memakai kandidat yang disetujui scanner gabungan. Varian baru memprioritaskan jalur tambahan di seluruh pair spot USDT. Syarat awalnya kenaikan 5 menit minimal 0,30%, percepatan 0,20 poin persentase, volume yang meningkat hingga minimal 3 kali median 20 candle, momentum 15 menit tidak negatif dan tanpa sinyal SELL SMA. Selisih SMA 9/21 pada tren 15 menit boleh sampai −0,10% jika tidak makin melebar. Batas impas jalur tambahan 1,20%.

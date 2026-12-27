@@ -48,6 +48,8 @@ services:
     environment:
       <<: *paper-environment
       LIVE_DB_PATH: /app/live/live.db
+      LIVE_ADAPTIVE_AGGRESSIVE: "${LIVE_ADAPTIVE_AGGRESSIVE:-off}"
+      ADAPTIVE_PAPER_DIR: /app/adaptive
       LIVE_INTRABAR_STOP_MODE: "${LIVE_INTRABAR_STOP_MODE:-shadow}"
       LIVE_SCALPING_PILOT: "${LIVE_SCALPING_PILOT:-off}"
       LIVE_MULTI_PILOT: "${LIVE_MULTI_PILOT:-off}"
@@ -70,12 +72,14 @@ services:
       - live-data:/app/live
       - research-data:/app/research:ro
       - diagnostic-data:/app/diagnostics:ro
+      - adaptive-paper-data:/app/adaptive:ro
     command: ["python", "-m", "bot.live_worker"]
 
   api:
     <<: *python-service
     environment:
       <<: *paper-environment
+      LIVE_ADAPTIVE_AGGRESSIVE: "${LIVE_ADAPTIVE_AGGRESSIVE:-off}"
       ADAPTIVE_PAPER_DIR: /app/adaptive
       LIVE_DB_PATH: /app/live/live.db
       LIVE_SCALPING_PILOT: "${LIVE_SCALPING_PILOT:-off}"

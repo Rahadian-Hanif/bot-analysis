@@ -91,7 +91,7 @@
     const wins = score?.wins;
     const median = score?.median_net_usdt;
     if (!Number.isInteger(wins) || wins < 0 || wins > 25 || !Number.isFinite(median)) return null;
-    return { wins: `${wins}/25 pembanding untung`, median: `Median ${netFormat.format(median)} USDT` };
+    return { wins: `${wins}/${score.neighbors === 15 ? 15 : 25} pembanding untung`, median: `Median ${netFormat.format(median)} USDT` };
   }
 
   function detail(cell, value) {

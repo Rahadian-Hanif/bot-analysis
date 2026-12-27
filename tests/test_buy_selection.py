@@ -60,6 +60,14 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
     def summary(self):
         return buy_selection.report(self.store, self.now)
 
+    def test_interrupted_check_is_not_shown_as_pending_or_offered_forever(self):
+        check = buy_selection.Check(self.signal, self.names[0], "Turbo Momentum")
+        self.assertTrue(check.begin(self.store, self.now, set()))
+        self.assertEqual(self.summary()["recent"][0]["status"], "checking")
+        later = buy_selection.report(self.store, self.now + 60_000)
+        self.assertEqual(later["recent"][0]["status"], "blocked")
+        self.assertEqual((later["rejected"], later["offered"], later["orders"]), (1, 0, 0))
+
     async def test_first_fails_second_rechecked_after_api_and_only_one_order(self):
         self.read.side_effect = [replace(self.book, free_quote=D(1)), self.book, self.book]
         await self.worker.tick(None)

@@ -76,6 +76,17 @@ class SecondOpinionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.ask.await_count, 3)
             self.assertEqual(dahono.report(self.store, NOW + 86_400_000)["calls"], 1)
 
+    async def test_only_background_advice_can_wait_longer_than_five_seconds(self):
+        deadlines = []
+        async def wait_for(call, *, timeout):
+            deadlines.append(timeout)
+            return await call
+        with patch.object(dahono.asyncio, "wait_for", new=wait_for):
+            self.assertEqual(await self.near(), "approved")
+            self.assertEqual(await self.final("BBB/USDT"), "approved")
+        self.assertEqual(deadlines, [20, 5])
+        self.assertEqual(self.ask.await_count, 2)
+
     async def test_atomic_reservations_and_wib_pacing(self):
         results = await asyncio.gather(self.near(), self.near(name="BBB/USDT"))
         self.assertCountEqual(results, ["approved", "paced"])

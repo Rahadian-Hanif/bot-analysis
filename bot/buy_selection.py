@@ -85,12 +85,13 @@ def report(store, now):
             return None
         stats = db.execute("""SELECT count(*), count(DISTINCT c.signal), count(*) FILTER(WHERE c.rank>1),
                               count(*) FILTER(WHERE c.status='passed' OR o.submitted_ms IS NOT NULL),
-                              count(*) FILTER(WHERE c.status IN ('rejected','blocked')),
+                              count(*) FILTER(WHERE c.status IN ('rejected','blocked') OR
+                                (c.status='checking' AND c.signal<? AND o.submitted_ms IS NULL)),
                               count(o.submitted_ms),
                               count(*) FILTER(WHERE json_extract(c.forecasts,'$.advisory.offered')=1)
                               FROM multi_buy_checks c LEFT JOIN multi_orders o
                               ON o.signal_ms=c.signal AND o.market=c.market AND o.side='BUY'
-                              WHERE c.signal>=?""", (start-1,)).fetchone()
+                              WHERE c.signal>=?""", (now-MINUTE,start-1)).fetchone()
         reasons = db.execute("""SELECT reason,count(*) AS count FROM multi_buy_checks
                              WHERE signal>=? AND status IN ('rejected','blocked')
                              GROUP BY reason ORDER BY count DESC,reason LIMIT 5""", (start-1,)).fetchall()
@@ -105,6 +106,8 @@ def report(store, now):
         opinion = opinions.get((check["signal"], check["market"])) or {}
         if check.pop("submitted_ms") is not None:
             check.update(status="submitted", stage="Order", reason="Status order " + check["order_status"])
+        elif check["status"] == "checking" and now > check["signal"] + MINUTE:
+            check.update(status="blocked", reason="Jendela pemeriksaan berakhir tanpa konfirmasi.")
         recent.append(dict(**check, m3=scores.get("m3"), m5=scores.get("m5"),
                            opinion=opinion.get("result"), latency=opinion.get("latency")))
     keys = ("checked", "minutes", "extra", "passed", "rejected", "orders", "offered")

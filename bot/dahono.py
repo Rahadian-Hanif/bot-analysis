@@ -14,6 +14,8 @@ MODEL = "dahono/deepseek-v4-flash"
 URL = "https://gateway.dahono.com/v1/chat/completions"
 _DAY_MS = 86_400_000
 _WIB_OFFSET_MS = 7 * 3_600_000
+# An advisory has no execution authority and runs outside the trading loop.
+_ADVISORY_TIMEOUT = 20
 SCHEMA = """CREATE TABLE IF NOT EXISTS multi_dahono (
     signal INTEGER NOT NULL, market TEXT NOT NULL, revision INTEGER NOT NULL,
     trigger TEXT NOT NULL, day TEXT NOT NULL, requested INTEGER NOT NULL,
@@ -93,7 +95,8 @@ async def ask(key, data, *, advisory=False):
                 thinking={"type": "disabled"},
                 messages=[dict(role="system", content=NEAR_PROMPT if advisory else PROMPT),
                           dict(role="user", content=json.dumps(data, allow_nan=False, separators=(",", ":")))])
-    async with httpx.AsyncClient(timeout=4, follow_redirects=False, trust_env=False) as client:
+    timeout = httpx.Timeout(4, read=_ADVISORY_TIMEOUT) if advisory else 4
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False) as client:
         async with client.stream("POST", URL, headers={"Authorization": "Bearer " + key}, json=body) as response:
             if response.status_code != 200:
                 return "http_" + str(response.status_code)
@@ -113,7 +116,7 @@ async def _request(key, data, *, advisory=False):
     start = time.monotonic()
     try:
         call = ask(key, data, advisory=True) if advisory else ask(key, data)
-        result = await asyncio.wait_for(call, timeout=5)
+        result = await asyncio.wait_for(call, timeout=_ADVISORY_TIMEOUT if advisory else 5)
     except (asyncio.TimeoutError, httpx.TimeoutException):
         result = "timeout"
     except (httpx.HTTPError, OSError, ValueError, TypeError, AttributeError, KeyError, IndexError):

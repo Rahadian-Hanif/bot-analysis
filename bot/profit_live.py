@@ -8,6 +8,7 @@ from pathlib import Path
 from .live_outcomes import settled
 from .profit_model import MINUTE, bucket, entry_cost, estimate, performance
 from .scanner_activity import _ratio
+from . import turbo_forecast
 
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS multi_profit_review(
@@ -56,12 +57,18 @@ def order(rows, frame, width, signal, now):
             continue
         eligible.append((index, row, mark))
     # Do not compare modeled returns with costs on unrelated scales.
-    use_model = all(m["score"] and (width == "1m" or r.get("horizon_minutes") == 15)
-                    for _, r, m in eligible)
+    def forecast(row, mark):
+        if width == "5m":
+            return mark["score"] if row.get("horizon_minutes") == 15 else None
+        net = turbo_forecast.rank(mark)
+        if net is not None:
+            return dict(net=net, veto=any(s and s.get("veto") for s in (mark.get("m3"), mark["score"])))
+
+    use_model = all(forecast(r, m) for _, r, m in eligible)
     def rank(item):
         _, row, mark = item
         cap = row["allowed_bps"] if row.get("adaptive_cost") is True else 120
-        return priority(mark, mark["score"] if use_model else None, cap)
+        return priority(mark, forecast(row, mark) if use_model else None, cap)
     result = list(rows)
     for (index, _, _), (_, row, _) in zip(eligible, sorted(eligible, key=rank)):
         result[index] = row
@@ -84,6 +91,7 @@ def inspect(store, frame, row, pair, book, history, one, settings, now, qty, *, 
     if row.get("adaptive_cost") is True:
         cap = min(float(row["allowed_bps"]), 135.)
     score = None
+    short = None
     if (frame and 0 <= now - frame["observed"] <= 15_000 and
             (minute or row.get("horizon_minutes") == 15)):
         model = frame["models"]["1m" if minute else "5m"]
@@ -91,6 +99,8 @@ def inspect(store, frame, row, pair, book, history, one, settings, now, qty, *, 
             try:
                 if minute:
                     change, volume = one
+                    scores = turbo_forecast.score(frame, row["signal_ms"], now, change, volume, quote["spread"])
+                    short = (scores or {}).get("m3")
                 else:
                     change = float(100 * (history[-1].close / history[-2].close - 1))
                     volume = _ratio([b.quote_volume for b in history[-21:]])
@@ -100,10 +110,10 @@ def inspect(store, frame, row, pair, book, history, one, settings, now, qty, *, 
     gate = "pass"
     if not quote["feasible"] or quote["cost"] > cap:
         gate = "cost"
-    elif score and score["veto"]:
+    elif (score and score["veto"]) or (short and short["veto"]):
         gate = "model"
     if not repeated:
-        payload = dict(**quote, gate=gate, score=score, cap=cap, ask=str(book.ask),
+        payload = dict(**quote, gate=gate, score=score, short=short, cap=cap, ask=str(book.ask),
                        bid=str(book.bid), ask_volume_usdt=str(book.ask_quantity * book.ask),
                        quantity=str(qty), fee=str(settings.live_fee_rate), slip=str(settings.slippage))
         with store._write() as db:

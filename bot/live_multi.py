@@ -1,6 +1,8 @@
 """One opt-in real portfolio. The paper service cannot submit or settle orders."""
 
 import asyncio
+import logging
+import sqlite3
 import time
 from dataclasses import replace
 from decimal import Decimal
@@ -8,6 +10,7 @@ from decimal import Decimal
 import httpx
 
 from . import live_exchange as venue
+from . import buy_selection, turbo_forecast
 from . import dahono, live_aggressive, live_turbo, multi_risk, native_stops, profit_live, settled_risk
 from .combined_exit import MOMENTUM_EXIT, defer_momentum
 from .config import Settings
@@ -74,6 +77,7 @@ class MultiWorker(LiveWorker):
         self.start = now_ms()
         self.checked = None
         self.turbo_checked = None
+        self.advisory = None
         self.stream = MarketStream()
         self.stream_task = None
         self.rules = {}
@@ -96,6 +100,9 @@ class MultiWorker(LiveWorker):
         return max(seconds, self.wait_until - time.monotonic())
 
     async def close(self):
+        if self.advisory:
+            self.advisory.cancel()
+            await asyncio.gather(self.advisory, return_exceptions=True)
         if self.stream_task:
             self.stream_task.cancel()
             await asyncio.gather(self.stream_task, return_exceptions=True)
@@ -411,7 +418,13 @@ class MultiWorker(LiveWorker):
         order = self.ledger.reserve(now_ms(), name, lot.kind, "SELL", quantity, trade.bid, reason, control.revision)
         await self._send(client, credentials, order, trade.quote_expires_ms)
 
-    async def _entry(self, client, credentials, state, control, books, *, reviewed=None):
+    async def _opinion(self, row, trigger, history, book, features, cost):
+        try:
+            await dahono.second_opinion(self.store, row, trigger, history, book, features, cost, now_ms())
+        except (ValueError, TypeError, ArithmeticError, sqlite3.Error, OSError, httpx.HTTPError):
+            logging.getLogger(__name__).warning("Pendapat kedua tidak tersedia.")
+
+    async def _entry(self, client, credentials, state, control, books, *, reviewed=None, check=None):
         now = now_ms()
         cap, loss, daily = limits(control, self.settings)
         if control.buy_paused or state.halted or (daily is not None and state.daily_buys >= daily):
@@ -426,6 +439,15 @@ class MultiWorker(LiveWorker):
             return
         report = opportunity_report(self.directory, now) if horizon_entries() else read_full_report(self.directory, now_ms=now)
         cooldowns = self.ledger.cooldowns(now) if combined_enabled() else {}
+        multiple = buy_selection.enabled() and combined_enabled()
+        signal = now // 60_000 * 60_000 - 1
+        if multiple:
+            skipped = buy_selection.exclusions(self.store, signal, check.market if check else None)
+            if skipped is None:
+                self.activity("waiting", "Pemeriksaan menit ini selesai. Menunggu candle berikutnya.")
+                return
+            # The same exclusions apply to the initial pick and every later recheck.
+            cooldowns.update({name: signal + 60_001 for name in skipped})
         frame = profit_live.load(now) if combined_enabled() else None
         report = profit_live.ranked(report, frame, now)
 
@@ -438,6 +460,8 @@ class MultiWorker(LiveWorker):
 
         row = select(report, now)
         if reviewed and row != reviewed[0]:
+            if check:
+                check.reject("Verifikasi ulang", "Kandidat berubah setelah penilaian DeepSeek.")
             self.activity("waiting", "Kandidat berubah sesudah penilaian Dahono.")
             return
         if not row:
@@ -448,7 +472,7 @@ class MultiWorker(LiveWorker):
             return
         name, stamp = row["market"], row["signal_ms"]
         turbo = row.get("trigger") in live_turbo.TRIGGERS
-        checked = self.turbo_checked if turbo else self.checked
+        checked = None if multiple else (self.turbo_checked if turbo else self.checked)
         if stamp <= max(self.start, control.enabled_since_ms, control.buy_resumed_since_ms,
                         state.last_signal_ms or 0, 0 if reviewed else (checked or 0)):
             self.activity("waiting", "Menunggu sinyal baru setelah pemeriksaan terakhir.")
@@ -457,45 +481,84 @@ class MultiWorker(LiveWorker):
             self.turbo_checked = stamp
         else:
             self.checked = stamp
+        first = multiple and reviewed is None
+        if first:
+            check = buy_selection.Check(stamp, name, row.get("trigger") or "Utama")
+            if stamp != signal or not check.begin(self.store, now, skipped):
+                return
+        try:
+            await self._verify_entry(client, credentials, state, control, books, reviewed, check,
+                                     now, cap, loss, report, cooldowns, frame, select, row)
+        finally:
+            if first:
+                check.finish(self.store)
+
+    async def _verify_entry(self, client, credentials, state, control, books, reviewed, check,
+                            now, cap, loss, report, cooldowns, frame, select, row):
+        name, stamp = row["market"], row["signal_ms"]
+        turbo = row.get("trigger") in live_turbo.TRIGGERS
+
+        def skip(stage, reason, *, stop=False):
+            if check:
+                check.reject(stage, reason, stop=stop)
+            self.activity("waiting", f"BUY {name} dilewati. {reason}")
+
         burst = row.get("trigger") == live_aggressive.TRIGGER or turbo
         context = row["context_ms"] if turbo else stamp
         if burst:
             fitted = await asyncio.to_thread(live_aggressive.fit, self.settings, context, now)
             if not fitted:
-                self.activity("waiting", f"{row['trigger']} {name} menunggu data AI terverifikasi.")
-                return
+                return skip("Model", "Model AI lokal belum siap atau data latih terlambat.")
         elif self.risk_tiers:
             rating = multi_risk.score(self.store, row, cap, now, control.revision)
             cap = Decimal(rating["cap_usdt"])
             if cap <= 0:
-                self.activity("waiting", f"BUY {name} dilewati. {rating['reason']}")
-                return
+                return skip("Risiko", rating["reason"])
+        if check:
+            check.stage = "Daftar pasar"
         listing = await directory(client)
         pair = listing.get(name)
         if not pair or not pair.rules:
-            raise venue.VenueError("Pasangan tidak tersedia untuk spot di Tokocrypto.")
+            return skip("Pasar", "Pair tidak tersedia untuk spot di Tokocrypto.")
         # The paper process cannot dictate the order size, price or even the final BUY signal.
         minute_trigger = None
         minute_features = [] if turbo else None
         if turbo:
-            minute_trigger = await live_turbo.verify_minutes(client, pair, row, features=minute_features)
+            if check:
+                check.stage = "Candle 1 menit"
+            minute_trigger = await live_turbo.verify_minutes(client, pair, row, features=minute_features, check=check)
             if not minute_trigger:
-                self.activity("waiting", f"Turbo {name} gagal konfirmasi candle 1 menit.")
-                return
+                return skip("Candle 1 menit", check.reason if check else "Konfirmasi 1 menit gagal.")
+            if check:
+                check.trigger = minute_trigger
+        if check:
+            check.stage = "Candle 5 menit"
         history = await candles(client, pair, context)
+        if check:
+            check.stage = "Harga dan saldo"
         book = await venue.read_market(client, credentials, pair=name, kind=pair.kind)
         now = now_ms()
         prediction = {} if combined_enabled() else None
+        if check and turbo and len(minute_features) == 2 and book.bid > 0:
+            spread = float(10000 * (book.ask / book.bid - 1))
+            check.forecasts = turbo_forecast.score(frame, stamp, now, *minute_features, spread)
         if burst:
             qty = live_aggressive.confirm(fitted, row, pair, book, history, cap, now, prediction,
-                                          minute_trigger=minute_trigger)
+                                          minute_trigger=minute_trigger, check=check)
         else:
             qty = confirm(self.directory, self.settings, report, row, pair, book, history, cap, now,
-                          cooldowns=cooldowns, prediction=prediction)
+                          cooldowns=cooldowns, prediction=prediction, check=check)
         if not qty or prediction == {}:
-            label = f"{minute_trigger} · " if turbo else ""
-            self.activity("waiting", f"{label}BUY {name} tidak lolos verifikasi AI, harga, biaya atau volume.")
-            return
+            if (check and check.near and reviewed is None and dahono.enabled() and dahono.near_limit()
+                    and (self.advisory is None or self.advisory.done()) and _valid_quote(book)):
+                cost = profit_live.entry_cost(book, self.settings.live_fee_rate, self.settings.slippage)
+                if cost["feasible"] and cost["cost"] <= min(120., float(self.settings.live_max_entry_rise_bps)):
+                    self.advisory = asyncio.create_task(self._opinion(
+                        row, check.trigger, history, book, minute_features, cost["cost"]))
+            if check and check.status == "rejected":
+                self.activity("waiting", f"{check.trigger} · BUY {name} dilewati. {check.reason}")
+                return
+            return skip("AI lokal", "Verifikasi BUY lokal gagal.")
         if self.risk_tiers:
             verified = dict(row, spread_bps=float((book.ask / book.bid - 1) * 10_000),
                             wins=(prediction or {}).get("wins"))
@@ -507,18 +570,16 @@ class MultiWorker(LiveWorker):
             rating = multi_risk.score(self.store, verified, cap, now, control.revision)
             if burst and rating["level"] == "medium" and cap > 6:
                 qty = live_aggressive.confirm(fitted, row, pair, book, history, Decimal(6), now, prediction,
-                                              minute_trigger=minute_trigger)
+                                              minute_trigger=minute_trigger, check=check)
             if not qty:
-                return
+                return skip("Risiko", check.reason if check else "Verifikasi ulang 6 USDT gagal.")
             if qty * book.ask * (1 + FEE_RESERVE) > Decimal(rating["cap_usdt"]):
-                self.activity("waiting", f"BUY {name} dilewati. Batas risiko turun saat verifikasi.")
-                return
+                return skip("Risiko", rating["reason"])
         if name in state.holdings and book.free_base < state.holdings[name].quantity:
             raise venue.VenueError("Saldo aset lebih kecil dari sisa posisi pilot.")
         if (not all(_valid_quote(b) for b in books.values()) or not _valid_quote(book)
                 or horizon_entries() and select(report, now_ms()) != row):
-            self.activity("waiting", "Harga berubah sebelum BUY. Menunggu sinyal berikutnya.")
-            return
+            return skip("Verifikasi ulang", "Harga kedaluwarsa atau kandidat berubah.")
         until = min(book.quote_expires_ms, stamp + SIGNAL_MAX_MS)
         if combined_enabled():
             # A newer scan may have vetoed this entry while the worker was
@@ -526,12 +587,11 @@ class MultiWorker(LiveWorker):
             latest = opportunity_report(self.directory, now_ms())
             latest = profit_live.ranked(latest, frame, now_ms())
             if select(latest, now_ms()) != row:
-                self.activity("waiting", "Kandidat berubah saat verifikasi. Menunggu sinyal baru.")
-                return
+                return skip("Verifikasi ulang", "Pilihan scanner berubah saat verifikasi.")
             until = min(until, report["last_observed_ms"] + 25_000,
                         report["ends_ms"] - row["horizon_minutes"] * 60_000)
             if now_ms() >= until:
-                return
+                return skip("Waktu", "Masa berlaku sinyal, harga atau scanner habis.")
         self.ledger.mark(now, {n: b.bid for n, b in books.items()}, loss)
         self.rules[name] = pair
         reason = (f"BUY Multi-Horizon {row['horizon_minutes']} menit terverifikasi." if horizon_entries()
@@ -549,27 +609,25 @@ class MultiWorker(LiveWorker):
                 reason = f"BUY {trigger} · 1m terverifikasi, konfirmasi AI 5m, keluar maksimal 5 menit."
                 until = min(until, report["ends_ms"] - prediction["horizon_minutes"] * 60_000)
             if now >= until or now - prediction["observed_ms"] > 25_000:
-                return
+                return skip("Waktu", "Sinyal atau prediksi kedaluwarsa.")
         if profit_live.enabled() and combined_enabled():
             now = now_ms()
             if now >= until:
-                return
+                return skip("Waktu", "Harga atau sinyal kedaluwarsa sebelum penilaian biaya.")
             gate = profit_live.inspect(self.store, frame, row, pair, book, history, minute_features,
                                        self.settings, now, qty, repeated=reviewed is not None)
             if gate != "pass":
                 why = "biaya impas melewati batas" if gate == "cost" else "pola hasil bersih negatif terkonfirmasi"
-                self.activity("waiting", f"BUY {name} dilewati · {why}.")
-                return
+                return skip("Biaya" if gate == "cost" else "Prediksi", why + ".")
         if dahono.enabled():
             if not trigger or not prediction or not combined_enabled():
-                self.activity("waiting", "Dahono memerlukan prediksi AI lokal yang terverifikasi.")
-                return
+                return skip("DeepSeek", "Prediksi lokal tidak tersedia.", stop=True)
             if reviewed is None:
                 data = dahono.indicators(row, trigger, history, book, prediction)
                 result = await dahono.review(self.store, row, control.revision, trigger, data, now_ms())
                 if result in ("veto", "pending"):
-                    self.activity("waiting", f"BUY {name} ditahan Dahono · {result}.")
-                    return
+                    return skip("DeepSeek", "Veto DeepSeek." if result == "veto" else "Penilaian masih berlangsung.",
+                                stop=result == "pending")
                 if result not in ("no_key", "quota"):
                     # Recompute everything, including the book and local cap, after network latency.
                     fresh_control = self.store.snapshot(multi=True)
@@ -577,21 +635,25 @@ class MultiWorker(LiveWorker):
                     if (not fresh_control.enabled or fresh_control.revision != control.revision
                             or fresh_state.market or fresh_state.pending or self.ledger.deferred()
                             or now_ms() > stamp + SIGNAL_MAX_MS):
-                        return
+                        return skip("Verifikasi ulang", "Status akun atau waktu sinyal berubah.", stop=True)
                     fresh_books = await self._prices(client, fresh_state)
                     return await self._entry(client, credentials, fresh_state, fresh_control, fresh_books,
-                                             reviewed=(row, trigger, result, qty, prediction["horizon_minutes"]))
+                                             reviewed=(row, trigger, result, qty, prediction["horizon_minutes"]),
+                                             check=check)
             else:
                 _, source_trigger, result, prior_qty, prior_horizon = reviewed
                 if trigger != source_trigger or prediction["horizon_minutes"] != prior_horizon or qty > prior_qty:
-                    self.activity("waiting", "Parameter BUY berubah sesudah penilaian Dahono.")
-                    return
+                    return skip("Verifikasi ulang", "Parameter BUY berubah setelah DeepSeek.")
             reason += " DeepSeek setuju." if result == "approved" else " Cadangan AI lokal."
+        if check:
+            check.stage = "Reservasi"
         order = self.ledger.reserve(
             now, name, pair.kind, "BUY", qty, book.ask, reason,
             control.revision, signal_ms=stamp, bid=book.bid,
             pilot_end_ms=report["ends_ms"] if self.adaptive else None, trigger=trigger, prediction=prediction,
         )
+        if check:
+            check.status, check.reason = "passed", "Lolos verifikasi dan reservasi BUY."
         await self._send(client, credentials, order, until)
         await self.stops.arm(client, credentials)
 

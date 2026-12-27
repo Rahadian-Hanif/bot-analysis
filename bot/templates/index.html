@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/static/dashboard.css?v=25">
   <link rel="stylesheet" href="/static/live_diagnostics.css?v=3">
   <link rel="stylesheet" href="/static/live_risk.css?v=1">
-  <link rel="stylesheet" href="/static/live_profit.css?v=1">
+  <link rel="stylesheet" href="/static/live_profit.css?v=2">
   <link rel="stylesheet" href="/static/live_surge.css?v=1">
   <link rel="stylesheet" href="/static/live_radar.css?v=1">
   <link rel="stylesheet" href="/static/live_continuation.css?v=1">
@@ -42,7 +42,7 @@
   <script src="/static/signal_quality.js?v=1" defer></script>
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
-  <script src="/static/live.js?v=22" defer></script>
+  <script src="/static/live.js?v=23" defer></script>
   <script src="/static/live_risk.js?v=1" defer></script>
   <script src="/static/live_surge.js?v=1" defer></script>
   <script src="/static/live_radar.js?v=1" defer></script>
@@ -1474,6 +1474,7 @@
       </header>
       <nav id="trading-multi-nav" class="section-links" aria-label="Bagian trading multi-koin" hidden>
         <button type="button" data-dashboard-jump="trading-controls">Posisi &amp; pengaturan</button>
+        <button type="button" data-dashboard-jump="trading-selection" id="trading-selection-link" hidden>Seleksi BUY</button>
         <button type="button" data-dashboard-jump="trading-profit" id="trading-profit-link" hidden>Prediksi &amp; biaya</button>
         <button type="button" data-dashboard-jump="live-risk" id="live-risk-link" hidden>Risiko AI &amp; stop-limit</button>
         <button type="button" data-dashboard-jump="live-surge" id="live-surge-link" hidden>Lonjakan momentum</button>
@@ -1569,6 +1570,39 @@
             <button id="trading-pause" class="button" type="button" hidden>Jeda semua</button>
           </div>
         </form>
+      </section>
+
+      <section id="trading-selection" class="panel history-panel live-report" aria-labelledby="trading-selection-title" hidden>
+        <div class="panel-heading">
+          <h2 id="trading-selection-title">Seleksi BUY</h2>
+          <span id="trading-selection-day" class="subtle"></span>
+        </div>
+        <p id="trading-selection-policy"></p>
+        <dl class="order-preview-values" aria-label="Pemeriksaan BUY hari ini">
+          <div><dt>Kandidat diperiksa</dt><dd id="trading-selection-checked"></dd><dd class="subtle" id="trading-selection-minutes"></dd></div>
+          <div><dt>Kandidat lanjutan</dt><dd id="trading-selection-extra"></dd><dd class="subtle">Setelah pilihan pertama</dd></div>
+          <div><dt>Ditolak atau tertahan</dt><dd id="trading-selection-rejected"></dd></div>
+          <div><dt>Lolos verifikasi</dt><dd id="trading-selection-passed"></dd></div>
+          <div><dt>Order dikirim</dt><dd id="trading-selection-orders"></dd><dd class="subtle">Belum tentu terisi</dd></div>
+        </dl>
+        <div class="selection-summary">
+          <div>
+            <h3>Alasan BUY tidak dilanjutkan</h3>
+            <p class="subtle" id="trading-selection-none">Belum ada kandidat yang ditolak atau tertahan.</p>
+            <ol id="trading-selection-reasons"></ol>
+          </div>
+          <div id="trading-selection-near" hidden>
+            <h3>Pendapat kedua DeepSeek</h3>
+            <p id="trading-selection-counts"></p>
+            <p id="trading-selection-last" class="subtle"></p>
+            <p id="trading-selection-budget" class="subtle"></p>
+            <p class="subtle">Untuk kandidat yang hampir lolos. Pendapat ini hanya sebagai pembanding dan tidak dapat membuka BUY.</p>
+          </div>
+        </div>
+        <h3>Pemeriksaan terbaru</h3>
+        <p class="subtle" id="trading-selection-empty">Menunggu kandidat pertama.</p>
+        <p class="subtle" id="trading-selection-legend">Nomor menunjukkan urutan pemeriksaan dalam satu menit. Prediksi menampilkan estimasi imbal hasil bersih dan peluang untung setelah biaya. Tanda — berarti prediksi belum tersedia.</p>
+        <ol id="trading-selection-recent" tabindex="0" aria-label="Keputusan BUY per kandidat" aria-describedby="trading-selection-legend"></ol>
       </section>
 
       <section id="live-risk" class="panel history-panel live-report" aria-labelledby="live-risk-title" hidden>
@@ -1697,6 +1731,7 @@
             <summary>Dasar perhitungan dan batas evaluasi</summary>
             <p>Hasil live memakai SELL terkonfirmasi setelah biaya. Drawdown dihitung dari akumulasi posisi selesai dalam USDT. Profit factor membagi total laba dengan total rugi absolut.</p>
             <p>Model mengelompokkan momentum, volume relatif, dan spread. Skor Brier yang lebih kecil berarti kesalahan probabilitas lebih rendah. Acuan memakai frekuensi untung saat prediksi dibuat. Veto model perlu minimal 200 hasil baru, 10 untung, skor lebih baik dari acuan, dan bukti rugi pada pola sejenis.</p>
+            <p>Jika data kedua durasi cukup, simulasi untuk mengurutkan kandidat Turbo memakai hasil menit ke-3 jika belum untung dan hasil menit ke-5 jika sudah untung. Pergerakan trailing stop di antara kedua waktu itu tidak tercakup.</p>
             <p>Pemeringkatan membandingkan pilihan awal dengan pilihan baru dalam kelompok kandidat yang sama selama 24 jam. Simulasi 8 USDT per sinyal memakai ask, bid, lot, volume, biaya dan slippage. Sinyal dapat bertumpuk. Data yang tidak terukur dikeluarkan.</p>
             <p>Perbandingan DeepSeek memakai ukuran BUY yang diusulkan sebelum panggilan API. Bid diukur setelah 5 menit untuk Turbo dan 15 menit untuk jalur lain. Hasil veto adalah simulasi. Total setelah filter menganggap kandidat diveto tetap tunai. Biaya layanan API tidak termasuk.</p>
           </details>
@@ -1716,14 +1751,14 @@
           <p id="trading-dahono-approved"></p>
           <p id="trading-dahono-local"></p>
           <p id="trading-dahono-last" class="subtle"></p>
-          <p class="subtle">Kandidat final hari ini (WIB). Setelah persetujuan, harga dan risiko diperiksa lagi. Hasil neto hanya mencakup posisi selesai. Veto tidak punya hasil riil.</p>
+          <p class="subtle">Hasil kandidat final hari ini (WIB). Kuota API juga mencakup pendapat kedua di Seleksi BUY. Setelah persetujuan, harga dan risiko diperiksa lagi. Hasil neto hanya mencakup posisi selesai.</p>
         </div>
         <div id="trading-turbo" hidden>
           <h3>Turbo Momentum · 1 menit</h3>
           <p id="trading-turbo-radar"></p>
           <p id="trading-turbo-result"></p>
           <p id="trading-turbo-history" class="subtle"></p>
-          <p class="subtle">AI memakai 15 pembanding dari data 5 menit. Estimasi 15–120 menit hanya untuk konfirmasi arah. Hasil 3–5 menit diukur dari SELL riil setelah biaya.</p>
+          <p class="subtle">Prediksi 3 dan 5 menit membantu mengurutkan kandidat. Model hanya dapat memveto setelah tervalidasi. Semua syarat BUY tetap berlaku. Laba riil dihitung dari SELL terkonfirmasi setelah biaya.</p>
         </div>
         <dl id="trading-rules" aria-label="Aturan strategi untuk order riil"></dl>
       </section>

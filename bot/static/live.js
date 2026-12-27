@@ -61,6 +61,7 @@
   let holdingsKey;
   let strategyKey;
   let decisionKey;
+  let selectionKey;
 
   function text(name, value) {
     const node = field(name);
@@ -252,6 +253,83 @@
       : btcBuyNote);
   }
 
+  function renderSelection(data, dahono) {
+    field("selection").hidden = field("selection-link").hidden = !data;
+    if (!data) return;
+    const n = value => Number.isFinite(value) ? countFormat.format(value) : "—";
+    const opinion = (result, latency) => {
+      const label = {approved: "Setuju", veto: "Tolak", pending: "Menunggu", timeout: "Waktu habis", unconfirmed: "Belum terkonfirmasi",
+        quota: "Kuota habis", no_key: "Kunci belum dimuat"}[result] || "Gagal";
+      return label + (Number.isFinite(latency) ? ` · ${n(latency)} ms` : "");
+    };
+    text("selection-day", `${data.day} · WIB`);
+    text("selection-policy", `Turbo memeriksa hingga ${n(data.limit)} kandidat per menit. Semua syarat BUY tetap berlaku dan hanya satu posisi boleh terbuka.`);
+    for (const key of ["checked", "extra", "rejected", "passed", "orders"]) {
+      text("selection-" + key, n(data[key]));
+    }
+    text("selection-minutes", `${n(data.minutes)} menit dengan pemeriksaan`);
+    const near = dahono?.near;
+    field("selection-near").hidden = !near;
+    if (near) {
+      text("selection-counts", `${n(near.approved)} setuju · ${n(near.veto)} tolak · ${n(near.pending)} menunggu · ${n(near.failed)} gagal`);
+      const last = near.latest;
+      text("selection-last", last ? `${last.market} · ${opinion(last.result, last.latency)} · ${date(last.requested)} WIB`
+        : "Belum ada pendapat kedua hari ini.");
+      const usage = near.limit ? `${n(near.calls)}/${n(near.limit)} pendapat kedua` : "Pendapat kedua nonaktif";
+      text("selection-budget", `Panggilan hari ini · ${usage} · ${n(dahono.calls)}/${n(dahono.limit)} total`);
+    }
+    const reasons = data.reasons || [], recent = data.recent || [];
+    const key = JSON.stringify([reasons, recent]);
+    if (key === selectionKey) return;
+    const node = (tag, value) => {
+      const el = document.createElement(tag);
+      el.textContent = value;
+      return el;
+    };
+    field("selection-none").hidden = reasons.length > 0;
+    field("selection-reasons").replaceChildren(...reasons.slice(0, 3).map(item => {
+      const li = document.createElement("li");
+      li.append(node("strong", n(item.count)), node("span", item.reason));
+      return li;
+    }));
+    field("selection-empty").hidden = recent.length > 0;
+    field("selection-recent").hidden = field("selection-legend").hidden = !recent.length;
+    const states = {checking: "Diperiksa", rejected: "Ditolak", passed: "Lolos verifikasi",
+      submitted: "Order dikirim", blocked: "Tertahan"};
+    const prediction = (minutes, score) => {
+      const cell = document.createElement("div");
+      const hasScore = Number.isFinite(score?.p) && Number.isFinite(score?.net);
+      cell.append(node("small", `${minutes} menit`));
+      if (!hasScore) {
+        cell.append(node("span", "—"));
+        return cell;
+      }
+      const value = node("b", (score.net > 0 ? "+" : "") + percent.format(score.net));
+      value.dataset.pnl = score.net > 0 ? "gain" : score.net < 0 ? "loss" : "flat";
+      cell.append(value, node("small", `Peluang ${percent.format(score.p)}`));
+      if (score.veto) cell.append(node("small", "Veto model"));
+      return cell;
+    };
+    field("selection-recent").replaceChildren(...recent.map(item => {
+      const li = document.createElement("li");
+      const market = document.createElement("div");
+      market.append(node("strong", `#${n(item.rank)} · ${item.market}`),
+        node("small", item.trigger || "Sinyal BUY"), node("small", date(item.observed) + " WIB"));
+      const decision = document.createElement("div");
+      const status = node("b", states[item.status] || "Belum selesai");
+      status.dataset.status = item.status;
+      decision.append(status);
+      if (item.stage) decision.append(node("span", " · " + item.stage));
+      const reason = item.status === "submitted" && orderLabels[item.order_status]
+        ? orderLabels[item.order_status] : item.reason;
+      if (reason) decision.append(node("small", reason));
+      if (item.opinion) decision.append(node("small", "Pendapat kedua · " + opinion(item.opinion, item.latency)));
+      li.append(market, decision, prediction(3, item.m3), prediction(5, item.m5));
+      return li;
+    }));
+    selectionKey = key;
+  }
+
   function renderProfit(data) {
     field("profit").hidden = field("profit-link").hidden = !data;
     if (!data) return;
@@ -270,7 +348,9 @@
     text("profit-gates", `${g.pass || 0} lolos · ${g.cost || 0} veto biaya · ${g.model || 0} veto model`);
     const r = data.review;
     text("profit-review", r ? `${r.market} · impas ${bp(r.cost)} · ${date(r.observed)} WIB` : "Menunggu kandidat final.");
-    field("profit-models").replaceChildren(...["1m", "5m"].map(key => {
+    const models = {"3m": "Turbo 1 menit · hasil 3 menit", "1m": "Turbo 1 menit · hasil 5 menit",
+      "5m": "Prediksi 5 menit · hasil 15 menit"};
+    field("profit-models").replaceChildren(...Object.keys(models).filter(key => data[key]).map(key => {
       const card = document.createElement("article");
       const line = (tag, value, muted = false) => {
         const node = document.createElement(tag);
@@ -279,9 +359,10 @@
         card.append(node);
       };
       const m = data[key], v = m.validation, p = m.paired, x = m.example;
-      line("h3", key === "1m" ? "Turbo 1 menit · hasil 5 menit" : "Prediksi 5 menit · hasil 15 menit");
+      line("h3", models[key]);
       line("strong", !m.ready ? "Mengumpulkan data" : v.validated ? "Veto bersyarat" : "Prioritas tanpa veto model");
       line("p", `${num(m.training)} contoh latih · ${num(m.positives)} untung · ${v.count} hasil uji baru`);
+      if (Number.isInteger(m.exit_training)) line("p", `${num(m.exit_training)} contoh untuk simulasi keluar pada menit ke-3 atau ke-5.`, true);
       line("p", v.count ? `Brier ${num(v.error, 6)} · acuan ${num(v.base, 6)}` : "Belum ada skor yang bisa dibandingkan.", true);
       if (x) line("p", `Contoh simulasi · ${x.market} · peluang untung ${percent.format(x.p)} · estimasi ${num(8*x.expected)} USDT · ${date(x.observed)} WIB`);
       line("p", `24 jam · ${m.over}/${m.total} di atas 120 bp, termasuk ${m.rounded} akibat pembulatan · ${m.missing} hasil tidak terukur`, true);
@@ -309,6 +390,7 @@
   }
 
   function renderStrategies(multi) {
+    renderSelection(multi?.selection, multi?.dahono);
     renderProfit(multi?.profit);
     const combined = multi?.combined === true;
     const rules = Array.isArray(multi?.strategies) ? multi.strategies : [];
@@ -329,7 +411,7 @@
     if (d) {
       const mode = !d.configured ? "Kunci belum dimuat · AI lokal" : d.calls >= d.limit
         ? "Kuota habis · AI lokal" : "Veto BUY aktif · AI lokal saat API gagal";
-      text("dahono-status", `${mode} · ${d.calls}/${d.limit} panggilan`);
+      text("dahono-status", `${mode} · ${d.calls}/${d.limit} panggilan total hari ini`);
       text("dahono-counts", `AI lokal meloloskan ${d.local} · DeepSeek setuju ${d.approved.total} · veto ${d.veto} · cadangan ${d.fallback.total} · menunggu ${d.pending}`);
       const summary = s => s.closed ? `${s.wins}/${s.closed} posisi untung · neto ${netFormat.format(s.net)} USDT` : "Belum ada posisi selesai";
       text("dahono-approved", "Disetujui keduanya · " + summary(d.approved));

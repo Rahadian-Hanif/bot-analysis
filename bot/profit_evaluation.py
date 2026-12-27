@@ -9,6 +9,7 @@ from math import isfinite
 from pathlib import Path
 from statistics import fmean
 
+from . import turbo_forecast
 from .buy_diagnostics import _outcome, _ro, database
 from .live_store import live_database_path
 from .live_worker import FEE_RESERVE, _size
@@ -74,32 +75,42 @@ def history(cutoff, settings):
                     continue
 
 
+def _train(source, width, target, now, settings):
+    cutoff = now // (width*MINUTE) * width*MINUTE - 1
+    with closing(connect()) as db:
+        rows = db.execute("""SELECT signal,market,measured,cell,net,p,prior FROM samples
+            WHERE source=? AND state='measured' AND signal>=? AND measured<?
+              AND observed BETWEEN signal+1 AND signal+60000
+              AND due=observed+? AND measured BETWEEN due AND due+30000
+            ORDER BY signal""", (source, cutoff-WINDOW, cutoff, target*MINUTE)).fetchall()
+    examples = (history(cutoff, settings) if source == "5m" else
+                ((s, n, t, k, net/8) for s, n, t, k, net, _, _ in rows))
+    model = fit(examples, cutoff, target)
+    if width == 1:
+        turbo_forecast.annotate(model, rows, target)
+    last, paired = {}, []
+    by_cell = defaultdict(list)
+    for signal, market, _, key, net, p, prior in rows:
+        if p is None or prior is None or signal - last.get(market, -WINDOW) < target*MINUTE:
+            continue
+        last[market] = signal
+        paired.append((p, prior, net))
+        by_cell[key].append((signal, market, net))
+    for key, cell in model["cells"].items():
+        checks = by_cell[key]
+        cell["confirmed"] = (len(checks) >= 30 and len({r[0] for r in checks}) >= 10
+                             and len({r[1] for r in checks}) >= 5 and sum(r[2] for r in checks) < 0)
+    model["test"] = validate(paired)
+    model["validated"] = model["test"]["validated"] and model["ready"]
+    return model
+
+
 def train(now, settings):
-    models = {}
-    for source, width, target in (("1m", 1, 5), ("5m", 5, 15)):
-        cutoff = now // (width*MINUTE) * width*MINUTE - 1
-        with closing(connect()) as db:
-            rows = db.execute("""SELECT signal,market,measured,cell,net,p,prior FROM samples
-                WHERE source=? AND state='measured' AND signal>=? AND measured<? ORDER BY signal""",
-                              (source, cutoff-WINDOW, cutoff)).fetchall()
-        examples = (history(cutoff, settings) if source == "5m" else
-                    ((s, n, t, k, net/8) for s, n, t, k, net, _, _ in rows))
-        model = fit(examples, cutoff, target)
-        last, paired = {}, []
-        by_cell = defaultdict(list)
-        for signal, market, _, key, net, p, prior in rows:
-            if p is None or signal - last.get(market, -WINDOW) < target*MINUTE:
-                continue
-            last[market] = signal
-            paired.append((p, prior, net))
-            by_cell[key].append((signal, market, net))
-        for key, cell in model["cells"].items():
-            checks = by_cell[key]
-            cell["confirmed"] = (len(checks) >= 30 and len({r[0] for r in checks}) >= 10
-                                 and len({r[1] for r in checks}) >= 5 and sum(r[2] for r in checks) < 0)
-        model["test"] = validate(paired)
-        model["validated"] = model["test"]["validated"]
-        models[source] = model
+    # Each fit releases its sample buffer before the next, including the paired profile.
+    models = {name: _train(name, width, target, now, settings)
+              for name, width, target in (("1m", 1, 5), ("3m", 1, 3), ("5m", 5, 15))}
+    with closing(connect()) as db:
+        turbo_forecast.attach_exit_profile(db, models["3m"])
     return models
 
 
@@ -111,17 +122,26 @@ def capture(db, source, signal, now, entries):
                            (source, signal)).fetchone()
     # Compare orders of arrival on the same pool. Later hints are scored but cannot rewrite the picks.
     ranked = [e for e in entries if e["feasible"] and e["cost"] <= e["cap"]]
-    modeled = all(e["score"] for e in ranked)
-    chosen = min(ranked, key=lambda e: priority(e, e["score"] if modeled else None, e["cap"]), default=None)
-    due = now + (5 if source == "1m" else 15) * MINUTE
+    def ranking(e):
+        if source != "1m":
+            return e["score"]
+        net = turbo_forecast.rank(e)
+        if net is not None:
+            return dict(net=net, veto=any(s and s.get("veto") for s in (e["score"], e.get("m3"))))
+    modeled = all(ranking(e) for e in ranked)
+    chosen = min(ranked, key=lambda e: priority(e, ranking(e) if modeled else None, e["cap"]), default=None)
+    horizons = (("1m", 5, "score"), ("3m", 3, "m3")) if source == "1m" else (("5m", 15, "score"),)
     for e in entries:
-        score = e["score"] or {}
-        db.execute("""INSERT OR IGNORE INTO samples
-            (source,signal,market,kind,observed,due,entry,cell,cost,tick,p,prior,expected,original,chosen)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                   (source, signal, e["market"], e["kind"], now, due, json.dumps(e["entry"]), e["key"],
-                    e["cost"], e["tick"], score.get("p"), score.get("prior"), score.get("net"),
-                    int(first and e is entries[0] and chosen is not None), int(first and e is chosen)))
+        for name, target, field in horizons:
+            score = e.get(field) or {}
+            added = db.execute("""INSERT OR IGNORE INTO samples
+                (source,signal,market,kind,observed,due,entry,cell,cost,tick,p,prior,expected,original,chosen)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       (name, signal, e["market"], e["kind"], now, now+target*MINUTE, json.dumps(e["entry"]),
+                        e["key"], e["cost"], e["tick"], score.get("p"), score.get("prior"), score.get("net"),
+                        int(first and e is entries[0] and chosen is not None), int(first and e is chosen)))
+            if not added.rowcount:
+                break  # A pre-upgrade 5m label must never acquire a retroactive 3m forecast.
 
 
 def reviews(start, since):
@@ -212,7 +232,7 @@ def comparisons(rows, reviews):
 def summary(start, now, models):
     result = dict(start=start, observed=now)
     with closing(connect()) as db:
-        for source in ("1m", "5m"):
+        for source in ("1m", "3m", "5m"):
             model = models[source]
             example = db.execute("""SELECT market,observed,p,expected,cost FROM samples
                 WHERE source=? AND p IS NOT NULL ORDER BY signal DESC, expected DESC LIMIT 1""",
@@ -225,6 +245,8 @@ def summary(start, now, models):
                                   over=sum(r["cost"]>120 for r in rows),
                                   rounded=sum(r["cost"]>120 and r["cost"]-r["tick"]<=120 for r in rows),
                                   missing=sum(r["state"]=="missing" for r in rows))
+            if source == "3m":
+                result[source]["exit_training"] = model.get("exit_training", 0)
         rows = db.execute("SELECT * FROM samples WHERE source='review'").fetchall()
         result["comparison"] = comparisons(rows, reviews(start, start))
     return result

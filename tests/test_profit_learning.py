@@ -90,7 +90,7 @@ class MeasurementTests(unittest.TestCase):
             observe(self.start,self.models,groups,{key:(base.NOW,base.BOOK)},self.settings,now)
         due = base.NOW+300000
         with closing(evaluation.connect()) as db, db:
-            self.assertEqual(db.execute("select count(*) from samples").fetchone()[0],1)
+            self.assertEqual(db.execute("select count(*) from samples where source='1m'").fetchone()[0],1)
             book = replace(base.BOOK,bid=D("1.025"),ask=D("1.026"),quote_expires_ms=due+9000)
             evaluation.settle(db,{key:(due-1,book)},due,self.settings)
             evaluation.settle(db,{key:(due,replace(book,bid_quantity=D(0)))},due+1,self.settings)

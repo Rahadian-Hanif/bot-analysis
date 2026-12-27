@@ -10,7 +10,7 @@ from decimal import Decimal
 
 import httpx
 
-from . import combined_scan, live_turbo, market_radar
+from . import combined_scan, live_turbo, market_radar, turbo_forecast
 from . import profit_evaluation as evaluation
 from .aggressive_paper_market import _MAX_BOOK_AGE_MS
 from .config import Settings
@@ -61,6 +61,7 @@ def candidates(now):
 
 def observe(start, models, groups, books, settings, now):
     quotes = {"1m": {}, "5m": {}}
+    frame = dict(version=1, observed=now, fitted=models["5m"]["cutoff"], models=models, quotes=quotes)
     live = evaluation.reviews(start, now-20*MINUTE)
     with closing(evaluation.connect()) as db, db:
         evaluation.import_reviews(db, live)
@@ -81,18 +82,23 @@ def observe(start, models, groups, books, settings, now):
                 try:
                     friction = entry_cost(book, settings.live_fee_rate, settings.slippage)
                     key = bucket(change, volume, friction["spread"])
-                    score = estimate(models[source], key)
+                    short = None
+                    if source == "1m":
+                        forecasts = turbo_forecast.score(frame, signal, now, change, volume, friction["spread"]) or {}
+                        score, short = forecasts.get("m5"), forecasts.get("m3")
+                    else:
+                        score = estimate(models[source], key)
                     if not safe_size(book, Decimal(8), settings.stop_loss):
                         continue
                 except ERRORS:
                     continue
-                quotes[source][name] = dict(**friction, score=score, signal=signal, stamp=stamp,
+                quotes[source][name] = dict(**friction, score=score, m3=short, signal=signal, stamp=stamp,
                                             expires=book.quote_expires_ms)
                 entry = dict(ask=str(book.ask), ask_volume_usdt=str(book.ask * book.ask_quantity), order_limit_usdt="8")
-                entries.append(dict(**friction, key=key, market=name, kind=kind, cap=cap, score=score, entry=entry))
+                entries.append(dict(**friction, key=key, market=name, kind=kind, cap=cap,
+                                    score=score, m3=short, entry=entry))
             evaluation.capture(db, source, signal, now, entries)
-    publish("scores.json", dict(version=1, observed=now, fitted=models["5m"]["cutoff"],
-                                models=models, quotes=quotes))
+    publish("scores.json", frame)
 
 
 def wanted(now):

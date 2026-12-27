@@ -103,11 +103,21 @@ def candidate(directory, report, now, cooldowns, ledger, *, frame=None):
     return None
 
 
-async def verify_minutes(client, pair, row, *, features=None):
+async def verify_minutes(client, pair, row, *, features=None, check=None):
     end = row["signal_ms"] + 1
     bars = await _alternate_minutes(Public(client, spacing=0), pair, end)
     change, ratio, rising = market_radar._movement(bars, end, MINUTE, 5)
     if not rising or change is None or change < .20 or ratio is None or ratio < 2:
+        if check:
+            if change is None or ratio is None:
+                reason = "Data harga atau volume 1 menit belum lengkap."
+            elif change < .20:
+                reason = "Kenaikan 1 menit di bawah 0,20%."
+            elif ratio < 2:
+                reason = "Volume 1 menit di bawah 2× median."
+            else:
+                reason = "Candle 1 menit tidak mengonfirmasi kenaikan."
+            check.reject("Candle 1 menit", reason)
         return None
     if features is not None:
         features.extend((change, ratio))

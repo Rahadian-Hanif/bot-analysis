@@ -149,27 +149,38 @@ async def candles(client: httpx.AsyncClient, pair: Pair, signal_ms: int) -> list
 
 def confirm(
     directory: Path, settings: Settings, report: dict, row: dict, pair: Pair,
-    book: MarketSnapshot, history: list[Candle], budget: Decimal, now: int, *, cooldowns=None, prediction=None,
+    book: MarketSnapshot, history: list[Candle], budget: Decimal, now: int, *, cooldowns=None, prediction=None, check=None,
 ) -> Decimal:
     """Re-evaluate the same frozen model using independent candles and the actual executable ask."""
+    def reject(reason):
+        if check:
+            check.reject("Verifikasi scanner", reason)
+        return Decimal(0)
+
     combined = combined_strategy.enabled()
     if combined and (not enabled() or report.get("mode") != "combined" or row.get("kind") != pair.kind
                      or type(row.get("kind")) is not int or not pair.rules):
-        return Decimal(0)
-    if (row != pick(report, now, cooldowns=cooldowns) or row["market"] != pair.market or not eligible(pair, budget)
-            or not _fresh(book, now) or not book.account_can_trade or not 0 < budget <= 8
-            or not history or history[-1].close_time != row["signal_ms"]):
-        return Decimal(0)
+        return reject("Jenis pasar atau mode scanner berbeda.")
+    if row != pick(report, now, cooldowns=cooldowns) or row["market"] != pair.market:
+        return reject("Kandidat tidak lagi terpilih.")
+    if not eligible(pair, budget) or not 0 < budget <= 8:
+        return reject("Pair atau nominal di luar batas spot.")
+    if not _fresh(book, now):
+        return reject("Bid atau ask tidak mutakhir.")
+    if not book.account_can_trade:
+        return reject("Perdagangan spot tidak tersedia.")
+    if not history or history[-1].close_time != row["signal_ms"]:
+        return reject("Waktu candle terakhir berbeda dari waktu sinyal.")
     cutoff = report["coverage"].get("cutoff_ms")
     if type(cutoff) is not int or not 0 < cutoff <= report["started_ms"]:
-        return Decimal(0)
+        return reject("Batas waktu pelatihan tidak valid.")
     try:
         model = _read(directory / "full-models.db", pair)
         if not model or model.get("status") != "ready":
-            return Decimal(0)
+            return reject("Model pair belum siap.")
         meta, estimator = _decode(model, cutoff)
     except (KeyError, TypeError, ValueError, sqlite3.Error, zlib.error):
-        return Decimal(0)
+        return reject("Model pair tidak dapat dibaca.")
     cfg = replace(
         trial_config(cutoff), started_ms=report["started_ms"], ends_ms=report["ends_ms"],
         order_limit=budget, fee_rate=settings.live_fee_rate, slippage=settings.slippage,
@@ -179,11 +190,11 @@ def confirm(
         minutes = row.get("horizon_minutes")
         allowed = (15, 30, 60, 120, 180, 240) if combined else (15, 30, 60, 120)
         if type(minutes) is not int or minutes not in allowed:
-            return Decimal(0)
+            return reject("Horizon di luar strategi.")
         try:
             scanned = Decimal(row["order_limit_usdt"])
             if not scanned.is_finite() or not 0 < scanned <= 8:
-                return Decimal(0)
+                return reject("Nominal scanner tidak valid.")
             cfg = replace(cfg, order_limit=min(scanned, budget))
             models = load_horizons(directory / "full-models.db", pair, cutoff) if combined or minutes > 15 else {}
             if combined:
@@ -196,7 +207,7 @@ def confirm(
                 if row.get("continuation") is True:
                     learner = continuation.Learner().current(cfg, now)
                     if learner is None:
-                        return Decimal(0)
+                        return reject("Model momentum lanjutan belum tersedia.")
                 decision = combined_strategy.evaluate(meta, estimator, {**(models or {}), **longer.get(key, {})},
                                                       history, cfg, book, market=pair.market, now=now,
                                                       exit_models=paths.get(key, {}), continuation_model=learner)
@@ -205,20 +216,24 @@ def confirm(
                         or decision.get("adaptive_cost") is not row.get("adaptive_cost")
                         or decision["trigger"] != row["trigger"] or decision["dynamic_trend"] != row["dynamic_trend"]
                         or decision["signal"] != "BUY" or decision["trend_up"] != row["trend_up"]):
-                    return Decimal(0)
+                    return reject(decision.get("reason") if not decision.get("admitted") and decision.get("reason")
+                                  else "Pemicu, tren, atau konfirmasi SELL berubah.")
             else:
                 decision = opportunity(meta, estimator, models, history, cfg, book)
             limit = Decimal(decision["order_limit_usdt"])
         except (KeyError, TypeError, ArithmeticError, ValueError, sqlite3.Error, zlib.error):
-            return Decimal(0)
-        if (not decision["admitted"] or decision["horizon_minutes"] != minutes or book.free_quote < limit
-                or decision["signal_ms"] != row["signal_ms"] or limit > budget):
-            return Decimal(0)
+            return reject("Evaluasi model atau data pasar tidak lengkap.")
+        if not decision["admitted"]:
+            return reject(decision.get("reason") or "Model lokal menolak BUY.")
+        if decision["horizon_minutes"] != minutes or decision["signal_ms"] != row["signal_ms"]:
+            return reject("Horizon atau waktu sinyal berubah.")
+        if book.free_quote < limit or limit > budget:
+            return reject("Saldo bebas atau batas risiko tidak mencukupi.")
         quantity = safe_size(book, limit, settings.stop_loss)
         if combined and prediction is not None and quantity:
             prediction.update({k: decision[k] for k in ("wins", "median_net_usdt", "estimated_net_usdt",
                                                          "horizon_minutes")}, observed_ms=now)
-        return quantity
+        return quantity or reject("Lot atau volume tidak cukup untuk BUY dan stop-loss.")
     if book.free_quote < budget or _depth_block(book, cfg):
         return Decimal(0)
     decision = assess(meta, history, cfg, book, scanner_estimator=estimator)

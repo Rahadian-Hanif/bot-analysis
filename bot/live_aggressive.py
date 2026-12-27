@@ -67,9 +67,14 @@ def fit(settings, signal, now):
         return None
 
 
-def confirm(fitted, row, pair, book, history, cap, now, prediction, *, minute_trigger=None):
-    if not enabled() or not fitted or not 0 < cap <= 8 or not eligible(pair, cap):
+def confirm(fitted, row, pair, book, history, cap, now, prediction, *, minute_trigger=None, check=None):
+    def reject(stage, reason, *, near=False):
+        if check:
+            check.reject(stage, reason, near=near)
         return Decimal(0)
+
+    if not enabled() or not fitted or not 0 < cap <= 8 or not eligible(pair, cap):
+        return reject("Pasar", "Pair atau nominal tidak memenuhi aturan spot.")
     cfg, estimator = fitted
     signal = row["signal_ms"]
     minute = minute_trigger is not None
@@ -79,21 +84,31 @@ def confirm(fitted, row, pair, book, history, cap, now, prediction, *, minute_tr
         if (not live_turbo.enabled() or minute_trigger not in live_turbo.TRIGGERS
                 or row.get("context_ms") != context or signal != now // 60_000 * 60_000 - 1
                 or estimator.trained < 15):
-            return Decimal(0)
-    if (row["market"] != pair.market or not 0 < now - signal <= 60_000 or not _fresh(book, now)
-            or not book.account_can_trade or estimator.cutoff != context):
+            return reject("Turbo", "Konteks menit berubah atau model belum siap.")
+    if row["market"] != pair.market or not 0 < now - signal <= 60_000 or estimator.cutoff != context:
+        return reject("Sinyal", "Pair atau waktu sinyal tidak sesuai dengan model.")
+    if not _fresh(book, now):
+        return reject("Harga", "Bid dan ask belum valid atau kedaluwarsa.")
+    if not book.account_can_trade:
+        return reject("Akun", "Perdagangan spot tidak tersedia.")
+    features = model.setup(history, context, minute_context=minute, check=check)
+    if not features:
         return Decimal(0)
-    features = model.setup(history, context, minute_context=minute)
-    if not features or combined_strategy._trigger(history, [b.close for b in history], pair.market)[1] == "SELL":
-        return Decimal(0)
+    if combined_strategy._trigger(history, [b.close for b in history], pair.market)[1] == "SELL":
+        return reject("Sinyal", "Veto SELL pada candle terkonfirmasi.")
     verdict = estimator.predict(features, book, cfg, minute_context=minute)
-    if (not verdict["admitted"] or (not minute and verdict["minutes"] != row["horizon_minutes"])
+    if not verdict["admitted"]:
+        near = (verdict["neighbors"] == 15 and verdict["wins"] >= 2
+                and verdict["estimate"] is not None and isfinite(verdict["estimate"])
+                and verdict["estimate"] > -.02 and verdict["reason"] == model.EDGE_REJECTION)
+        return reject("AI lokal", verdict["reason"], near=near)
+    if ((not minute and verdict["minutes"] != row["horizon_minutes"])
             or verdict["neighbors"] != 15 or not 3 <= verdict["wins"] <= 15
             or not isfinite(verdict["estimate"]) or verdict["estimate"] <= 0):
-        return Decimal(0)
+        return reject("AI lokal", "Horizon, pembanding atau estimasi neto tidak terkonfirmasi.")
     limit = min(cap, Decimal(verdict["budget"]))
     if limit < 6 or book.free_quote < limit:
-        return Decimal(0)
+        return reject("Dana", "Nominal atau USDT bebas tidak mencukupi.")
     qty = safe_size(book, limit, cfg.stop_loss)
     if qty:
         scale = float(limit / Decimal(verdict["budget"]))
@@ -101,4 +116,4 @@ def confirm(fitted, row, pair, book, history, cap, now, prediction, *, minute_tr
                           observed_ms=now, volatility_bps=features["volatility_pct"] * 100,
                           estimated_net_usdt=verdict["estimate"] * scale,
                           median_net_usdt=verdict["median"] * scale)
-    return qty
+    return qty or reject("Ukuran", "Lot atau volume tidak cukup untuk BUY dan stop-loss.")

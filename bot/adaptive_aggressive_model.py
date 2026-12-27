@@ -19,6 +19,7 @@ from .training_strategy import BAR_MS
 
 
 _K = 15
+EDGE_REJECTION = "Potensi laba belum sebanding dengan risiko."
 _FLAT_FLOOR_BPS = -10
 _HORIZONS = (15, 30, 60, 120)
 _KEYS = """
@@ -53,11 +54,16 @@ def _burst(x):
             and x["momentum_15_pct"] >= 0)
 
 
-def setup(history, signal_ms, *, minute_context=False):
+def setup(history, signal_ms, *, minute_context=False, check=None):
     """Only finalized 5m bars, including the last fully closed 15m SMA pair."""
+    def skip(reason):
+        if check:
+            check.reject("Konteks 5 menit", reason)
+        return None
+
     if (not history or len(history) != 100 or type(signal_ms) is not int
             or (signal_ms + 1) % BAR_MS):
-        return None
+        return skip("Belum ada 100 candle 5 menit yang sesuai.")
     for index, bar in enumerate(history):
         if (not isinstance(bar, ActivityCandle) or type(bar.open_time) is not int
                 or type(bar.close_time) is not int or bar.open_time < 0
@@ -66,25 +72,30 @@ def setup(history, signal_ms, *, minute_context=False):
                 or not all(isinstance(v, Decimal) and v.is_finite()
                            for v in (bar.close, bar.high, bar.low, bar.quote_volume))
                 or not 0 < bar.low <= bar.close <= bar.high or bar.quote_volume < 0):
-            return None
+            return skip("Waktu atau isi candle 5 menit tidak valid.")
     try:
         # Avoid the relatively expensive volatility calculation for quiet pairs.
         dynamics = signal_dynamics(history)
-        if not dynamics or (not minute_context and (dynamics["accel_5_pp"] < .20 or dynamics["volume_growth_ratio"] <= 1)):
-            return None
+        if not dynamics:
+            return skip("Data percepatan volume tidak lengkap.")
+        if not minute_context and (dynamics["accel_5_pp"] < .20 or dynamics["volume_growth_ratio"] <= 1):
+            return skip("Percepatan harga atau pertumbuhan volume terlalu rendah.")
         x = dict(_describe(history[-21:]), **dynamics)
-        if (not minute_context and not _burst(x)) or x["momentum_15_pct"] < 0 or not all(map(isfinite, x.values())):
-            return None
+        if x["momentum_15_pct"] < 0:
+            return skip("Momentum 15 menit negatif.")
+        if (not minute_context and not _burst(x)) or not all(map(isfinite, x.values())):
+            return skip("Lonjakan 5 menit tidak terkonfirmasi.")
         prices = [bar.close for bar in history]
         gap = _trend_gap(prices, signal_ms + 1)
         # A narrow negative gap is flat only if it is no longer widening.
         previous = _trend_gap(prices[:-3], signal_ms + 1 - 3 * BAR_MS)
-        if (gap < _FLAT_FLOOR_BPS or (gap < 0 and gap < previous)
-                or analyze(prices, 9, 21).signal == "SELL"):
-            return None
+        if gap < _FLAT_FLOOR_BPS or (gap < 0 and gap < previous):
+            return skip("Selisih SMA 15 menit terlalu negatif atau memburuk.")
+        if analyze(prices, 9, 21).signal == "SELL":
+            return skip("Veto SELL SMA 9/21.")
         return dict(x, signal_ms=signal_ms, trend_bps=float(gap))
     except (ArithmeticError, KeyError, ValueError):
-        return None
+        return skip("Indikator 5 menit tidak dapat dihitung.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,7 +145,7 @@ def _forecast(ordered, index, spread, book, config):
     budget = 8 if low else 6
     estimate = fmean(net) * budget
     if wins < 3 or edge <= 0 or downside > .03:
-        return _skip("Potensi laba belum sebanding dengan risiko.", minutes, _K, wins, estimate)
+        return _skip(EDGE_REJECTION, minutes, _K, wins, estimate)
     if config.order_limit < budget or not safe_size(book, Decimal(budget), config.stop_loss):
         return _skip("Lot atau volume tidak cukup untuk BUY dan stop-loss.", minutes, _K, wins, estimate)
     return dict(admitted=True, reason="Momentum dan rasio laba terhadap risiko lolos.",

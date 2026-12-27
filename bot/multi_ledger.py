@@ -286,6 +286,7 @@ class Ledger:
         self.store = LiveStore(path)
 
     def initialize(self) -> None:
+        from . import buy_selection
         with self.store._write() as db:
             _read_state(db)
             for statement in _SCHEMA:
@@ -298,6 +299,8 @@ class Ledger:
                 dahono.initialize(db)
             if profit_live.enabled():
                 db.execute(profit_live.SCHEMA)
+            if buy_selection.enabled():
+                db.execute(buy_selection.SCHEMA)
             db.execute("INSERT OR IGNORE INTO multi_state(id) VALUES(1)")
 
     def snapshot(self, now: int | None = None) -> State:

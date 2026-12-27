@@ -105,7 +105,7 @@ def advance(previous, config, *, now, signal, total, ready, books, candles, patt
         state["note"] = None
     elif now >= config.ends_ms - _CLOSE_ONLY:
         state["note"] = "Hanya memantau SELL menjelang akhir uji."
-    elif not model or model.cutoff != signal or model.trained < 15:
+    elif not model or model.trained < 15 or (now - signal <= 60_000 and model.cutoff != signal):
         state["note"] = "Menunggu riwayat AI yang sudah terukur. Kedua strategi menunda BUY."
     elif config.started_ms <= signal + 1 and 0 < now - signal <= 60_000 and not feed_issue:
         stamp = (report or {}).get("last_observed_ms", 0)

@@ -23,13 +23,12 @@ def _learn(config, signal):
     with closing(sqlite3.connect(database().resolve().as_uri() + "?mode=ro", uri=True, timeout=.3)) as db:
         db.execute("PRAGMA temp_store=MEMORY")
         db.execute("PRAGMA query_only=ON")
-        db.execute("BEGIN")
         row = db.execute("SELECT period,ends,observed,fee,slip FROM monitor WHERE id=1").fetchone()
         now = _now_ms()
-        if (not row or not row[0] <= signal < now < row[1] or not 0 <= now - row[2] <= 45_000
+        if (not row or not row[0] <= now < signal < row[1] or not 0 <= now - row[2] <= 45_000
                 or Decimal(row[3]) != config.fee_rate or Decimal(row[4]) != config.slippage):
             return None
-        return model.train(db, row[0], signal)
+        return model.train(db, row[0], signal, as_of=now)
 
 
 def _control(directory, now):
@@ -58,10 +57,29 @@ class PaperFeed:
         self.ready = set()
         self.patterns = {}
         self.model = None
+        self.training = None
+
+    def prepare(self, now, end):
+        # Only prepare the *next* model in the quiet interval. Leave the
+        # candle-close traffic and the portfolio's exit loop undisturbed.
+        if self.training and self.training.done():
+            try:
+                fitted = self.training.result()
+                if fitted:
+                    self.model = fitted
+            except _ERRORS as error:
+                logger.warning("Paper model delayed (%s)", type(error).__name__)
+            finally:
+                self.training = None
+        target = end + BAR_MS - 1
+        if (self.training is None and 90_000 <= now - end < BAR_MS - 20_000
+                and now >= self.retry_ms and (self.model is None or self.model.cutoff != target)):
+            self.retry_ms = now + 30_000
+            self.training = asyncio.create_task(asyncio.to_thread(_learn, self.feed.config, target))
 
     async def _candles(self, now, end):
         if end != self.end:
-            self.end, self.model = end, None
+            self.end = end
             self.ready.clear()
             self.patterns.clear()
             self.restore_ms = self.retry_ms = 0
@@ -93,12 +111,7 @@ class PaperFeed:
         await self._candles(now, end)
         feed = self.feed
         signal = end - 1
-        if self.model is None and now >= self.retry_ms:
-            self.retry_ms = now + 15_000
-            try:
-                self.model = await asyncio.to_thread(_learn, feed.config, signal)
-            except _ERRORS as error:
-                logger.warning("Paper model delayed (%s)", type(error).__name__)
+        self.prepare(now, end)
         if feed.config.started_ms <= end and now - signal <= 60_000:
             # Evaluate each closed window once, including late-arriving assets.
             for name in self.ready - self.patterns.keys():

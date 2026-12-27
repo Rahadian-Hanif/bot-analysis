@@ -83,6 +83,17 @@ class AdaptiveAggressiveModelTests(unittest.TestCase):
                      replace(_BOOK, quote_expires_ms=_SIGNAL), replace(_BOOK, bid=D(".99"), price_tick=D(".01"))):
             self.assertFalse(model.predict(self.features, book, _CONFIG)["admitted"])
 
+    def test_batches_do_not_hold_a_read_transaction_and_cut_off_at_preparation(self):
+        for i in range(129):
+            self.add(i)
+        self.add(130, stamp=_SIGNAL - 65 * 60_000)
+        self.db.commit()
+        self.db.execute("PRAGMA query_only=ON")
+        early = train(self.db, _PERIOD, _SIGNAL, as_of=_SIGNAL - BAR_MS)
+        self.assertEqual(early.trained, 129)
+        self.assertFalse(self.db.in_transaction)
+        self.assertEqual(self.model().trained, 130)
+
     def test_asymmetric_payoff_sizes_medium_at_six(self):
         for i in range(15):
             self.add(i, net=.40 if i < 5 else -.07, minutes=30)

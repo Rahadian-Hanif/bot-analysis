@@ -21,21 +21,21 @@ from .training_strategy import BAR_MS
 _K = 15
 _FLAT_FLOOR_BPS = -10
 _HORIZONS = (15, 30, 60, 120)
+_KEYS = """
+    SELECT id FROM observations
+    WHERE period=:period AND decision='rejected' AND signal>=:period
+          AND signal<:cutoff-900000
+    ORDER BY signal DESC,id LIMIT 12000
+"""
 _QUERY = """
-    WITH recent AS (
-        SELECT id FROM observations
-        WHERE period=:period AND decision='rejected' AND signal>=:period
-              AND signal<:cutoff-900000
-        ORDER BY signal DESC,id LIMIT 12000
-    )
     SELECT a.market,a.signal,m.features,json_extract(a.candidate,'$.order_limit_usdt'),
            MAX(CASE WHEN o.minutes=15 THEN o.net END),
            MAX(CASE WHEN o.minutes=30 THEN o.net END),
            MAX(CASE WHEN o.minutes=60 THEN o.net END),
            MAX(CASE WHEN o.minutes=120 THEN o.net END)
-    FROM recent r JOIN observations a ON a.id=r.id
-    JOIN momentum_cases m ON m.observation=a.id
-    JOIN outcomes o ON o.observation=a.id AND o.minutes IN (15,30,60,120)
+    FROM json_each(:ids) r CROSS JOIN momentum_cases m ON m.observation=r.value
+    CROSS JOIN observations a ON a.id=m.observation
+    CROSS JOIN outcomes o ON o.observation=a.id AND o.minutes IN (15,30,60,120)
     WHERE a.observed BETWEEN a.signal+1 AND a.signal+60000
       AND m.created>=a.observed AND m.created<:cutoff
       AND CASE WHEN json_valid(m.features) THEN json_extract(m.features,'$.volume_ratio') END>=3
@@ -186,12 +186,22 @@ class AdaptiveModel:
             return _skip("Data sinyal atau harga tidak valid.")
 
 
-def train(db, period, before_ms):
+def _batches(db, period, cutoff):
+    # Observations are finalized rejections. Release SQLite's shared read
+    # lock before decoding each batch so diagnostics can keep writing bids.
+    keys = [row[0] for row in db.execute(_KEYS, dict(period=period, cutoff=cutoff)).fetchall()]
+    for index in range(0, len(keys), 64):
+        ids = json.dumps(keys[index:index + 64])
+        yield from db.execute(_QUERY, dict(ids=ids, cutoff=cutoff)).fetchall()
+
+
+def train(db, period, before_ms, *, as_of=None):
     """Fit once per close from pre-existing diagnostics. Never update the scanner."""
     if type(period) is not int or type(before_ms) is not int or not 0 <= period < before_ms < 2**63:
         return AdaptiveModel(0)
     rows = []
-    for market, signal, raw, limit, *labels in db.execute(_QUERY, dict(period=period, cutoff=before_ms)):
+    cutoff = before_ms if as_of is None else min(before_ms, as_of)
+    for market, signal, raw, limit, *labels in _batches(db, period, cutoff):
         if (not isinstance(market, str) or not market.endswith("/USDT") or not market[:-5].isalnum()
                 or type(signal) is not int or (signal + 1) % BAR_MS):
             continue

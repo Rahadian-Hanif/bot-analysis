@@ -14,7 +14,7 @@ from decimal import Decimal, InvalidOperation
 from math import isfinite
 from pathlib import Path
 
-from . import dahono, multi_risk, native_stops, settled_risk
+from . import dahono, multi_risk, native_stops, profit_live, settled_risk
 from .horizon_rules import enabled as opportunities_enabled
 from .live_exchange import MarketSnapshot, OrderReport
 from .live_store import (
@@ -296,6 +296,8 @@ class Ledger:
             db.execute(LONG_HOLD_SCHEMA)
             if dahono.enabled():
                 dahono.initialize(db)
+            if profit_live.enabled():
+                db.execute(profit_live.SCHEMA)
             db.execute("INSERT OR IGNORE INTO multi_state(id) VALUES(1)")
 
     def snapshot(self, now: int | None = None) -> State:

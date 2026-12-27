@@ -555,7 +555,12 @@ def _public_live_status(store: LiveStore, settings: Settings) -> dict:
                                           max_daily_loss_usdt=format(loss_cap, "f"), max_daily_buy_orders=quota)
         multi = Ledger(store.path).report(now)
         multi.update(display(research_directory(), now, cooldowns=multi["cooldowns"]))
-        from . import dahono
+        from . import dahono, profit_live
+        if profit_live.enabled():
+            try:
+                multi["profit"] = profit_live.report(store, now)
+            except (sqlite3.Error, OSError, ValueError, KeyError, TypeError):
+                multi["profit"] = {"status": "waiting"}
         if dahono.enabled():
             multi["dahono"] = dahono.report(store, now)
         from . import live_turbo

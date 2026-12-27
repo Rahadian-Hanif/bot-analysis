@@ -1,0 +1,26 @@
+#trading-profit { container-type: inline-size; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+#trading-profit .profit-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 14px 0;
+}
+#trading-profit article {
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  padding: 16px;
+  border-radius: 10px;
+}
+#trading-profit h3 { margin: 0; font-size: .92rem; }
+#trading-profit article strong { display: block; margin-top: 9px; font-size: 1.08rem; }
+#trading-profit p { margin: 7px 0 0; font-size: .84rem; line-height: 1.55; }
+#trading-profit .table-scroll { margin-top: 10px; }
+#trading-profit table { width: 100%; min-width: 520px; }
+#trading-profit :is(td,th):not(:first-child) { text-align: right; }
+#trading-profit details { margin-top: 14px; color: var(--muted); }
+#trading-profit summary { cursor: pointer; color: var(--hold); font-size: .86rem; }
+#trading-profit [data-pnl="gain"] { color: var(--buy); }
+#trading-profit [data-pnl="loss"] { color: var(--sell); }
+@container (max-width: 680px) {
+  #trading-profit .profit-grid { grid-template-columns: 1fr; }
+}

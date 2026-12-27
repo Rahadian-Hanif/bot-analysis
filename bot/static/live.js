@@ -252,7 +252,64 @@
       : btcBuyNote);
   }
 
+  function renderProfit(data) {
+    field("profit").hidden = field("profit-link").hidden = !data;
+    if (!data) return;
+    const waiting = data.status === "waiting";
+    field("profit-body").hidden = waiting;
+    text("profit-time", waiting ? "Menunggu pengukuran pertama" :
+      (data.status === "running" ? "Diperbarui " : "Data terlambat · ") + date(data.observed) + " WIB");
+    if (waiting) return;
+    const num = (v, n = 4) => Number.isFinite(v) ? v.toLocaleString("id-ID", {maximumFractionDigits: n}) : "—";
+    const bp = v => num(v, 2) + " bp";
+    const live = data.live;
+    pnl("profit-net", live.count ? live.net : null);
+    text("profit-start", "Sejak " + date(data.start) + " WIB · hanya order riil");
+    text("profit-stats", live.count ? `${live.wins}/${live.count} untung · Profit factor ${num(live.factor, 2)} · Drawdown maks. ${num(live.drawdown)} USDT` : "Belum ada posisi baru yang selesai.");
+    const g = data.gates || {};
+    text("profit-gates", `${g.pass || 0} lolos · ${g.cost || 0} veto biaya · ${g.model || 0} veto model`);
+    const r = data.review;
+    text("profit-review", r ? `${r.market} · impas ${bp(r.cost)} · ${date(r.observed)} WIB` : "Menunggu kandidat final.");
+    field("profit-models").replaceChildren(...["1m", "5m"].map(key => {
+      const card = document.createElement("article");
+      const line = (tag, value, muted = false) => {
+        const node = document.createElement(tag);
+        node.textContent = value;
+        if (muted) node.className = "subtle";
+        card.append(node);
+      };
+      const m = data[key], v = m.validation, p = m.paired, x = m.example;
+      line("h3", key === "1m" ? "Turbo 1 menit · hasil 5 menit" : "Prediksi 5 menit · hasil 15 menit");
+      line("strong", !m.ready ? "Mengumpulkan data" : v.validated ? "Veto bersyarat" : "Prioritas tanpa veto model");
+      line("p", `${num(m.training)} contoh latih · ${num(m.positives)} untung · ${v.count} hasil uji baru`);
+      line("p", v.count ? `Brier ${num(v.error, 6)} · acuan ${num(v.base, 6)}` : "Belum ada skor yang bisa dibandingkan.", true);
+      if (x) line("p", `Contoh simulasi · ${x.market} · peluang untung ${percent.format(x.p)} · estimasi ${num(8*x.expected)} USDT · ${date(x.observed)} WIB`);
+      line("p", `24 jam · ${m.over}/${m.total} di atas 120 bp, termasuk ${m.rounded} akibat pembulatan · ${m.missing} hasil tidak terukur`, true);
+      line("p", p.count ? `Pilihan awal → baru · ${p.count} kelompok terukur, ${p.different} berubah` : "Menunggu hasil pemeringkatan berpasangan.");
+      if (p.count) {
+        line("p", `Rata-rata impas ${bp(p.original.cost)} → ${bp(p.chosen.cost)} · neto ${num(p.original.net)} → ${num(p.chosen.net)} USDT per sinyal`);
+      }
+      return card;
+    }));
+    const c = data.comparison;
+    text("profit-ai", c.local.count ? `Dampak veto pada ${c.local.count} kandidat terukur · ${netFormat.format(-c.veto.net)} USDT`
+      : "Belum ada hasil terukur. Kandidat yang tidak masuk pasar hanya dinilai melalui simulasi.");
+    const labels = {local:"Semua kandidat lokal", approved:"Disetujui DeepSeek", veto:"Diveto DeepSeek",
+      fallback:"Cadangan lokal", filtered:"Sesudah veto", cost:"Veto biaya sebelum API", model:"Veto model sebelum API"};
+    field("profit-decisions").replaceChildren(...Object.entries(labels).map(([key, label]) => {
+      const tr = document.createElement("tr"), item = c[key];
+      tr.insertCell().textContent = label;
+      tr.insertCell().textContent = `${item.count} / ${item.total}`;
+      tr.insertCell().textContent = item.count ? item.wins : "—";
+      const cell = tr.insertCell();
+      cell.textContent = item.count || (key === "filtered" && c.local.count) ? num(item.net, 6) : "—";
+      cell.dataset.pnl = item.net > 0 ? "gain" : item.net < 0 ? "loss" : "flat";
+      return tr;
+    }));
+  }
+
   function renderStrategies(multi) {
+    renderProfit(multi?.profit);
     const combined = multi?.combined === true;
     const rules = Array.isArray(multi?.strategies) ? multi.strategies : [];
     const assessments = Array.isArray(multi?.last_decisions) ? multi.last_decisions : [];

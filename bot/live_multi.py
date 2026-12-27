@@ -8,7 +8,7 @@ from decimal import Decimal
 import httpx
 
 from . import live_exchange as venue
-from . import dahono, live_aggressive, live_turbo, multi_risk, native_stops, settled_risk
+from . import dahono, live_aggressive, live_turbo, multi_risk, native_stops, profit_live, settled_risk
 from .combined_exit import MOMENTUM_EXIT, defer_momentum
 from .config import Settings
 from .full_feed import _LIST
@@ -372,12 +372,15 @@ class MultiWorker(LiveWorker):
             return
         report = opportunity_report(self.directory, now) if horizon_entries() else read_full_report(self.directory, now_ms=now)
         cooldowns = self.ledger.cooldowns(now) if combined_enabled() else {}
+        frame = profit_live.load(now) if combined_enabled() else None
+        report = profit_live.ranked(report, frame, now)
+
         def select(snapshot, stamp):
             primary = pick(snapshot, stamp, cooldowns=cooldowns)
             if primary or not (self.risk_tiers and self.adaptive and horizon_entries() and native_stops.enabled()):
                 return primary
             return (live_aggressive.candidate(snapshot, stamp, cooldowns)
-                    or live_turbo.candidate(self.directory, snapshot, stamp, cooldowns, self.ledger))
+                    or live_turbo.candidate(self.directory, snapshot, stamp, cooldowns, self.ledger, frame=frame))
 
         row = select(report, now)
         if reviewed and row != reviewed[0]:
@@ -419,8 +422,9 @@ class MultiWorker(LiveWorker):
             raise venue.VenueError("Pasangan tidak tersedia untuk spot di Tokocrypto.")
         # The paper process cannot dictate the order size, price or even the final BUY signal.
         minute_trigger = None
+        minute_features = [] if turbo else None
         if turbo:
-            minute_trigger = await live_turbo.verify_minutes(client, pair, row)
+            minute_trigger = await live_turbo.verify_minutes(client, pair, row, features=minute_features)
             if not minute_trigger:
                 self.activity("waiting", f"Turbo {name} gagal konfirmasi candle 1 menit.")
                 return
@@ -466,6 +470,7 @@ class MultiWorker(LiveWorker):
             # A newer scan may have vetoed this entry while the worker was
             # rechecking the exchange. Never submit against a superseded row.
             latest = opportunity_report(self.directory, now_ms())
+            latest = profit_live.ranked(latest, frame, now_ms())
             if select(latest, now_ms()) != row:
                 self.activity("waiting", "Kandidat berubah saat verifikasi. Menunggu sinyal baru.")
                 return
@@ -490,6 +495,16 @@ class MultiWorker(LiveWorker):
                 reason = f"BUY {trigger} · 1m terverifikasi, konfirmasi AI 5m, keluar maksimal 5 menit."
                 until = min(until, report["ends_ms"] - prediction["horizon_minutes"] * 60_000)
             if now >= until or now - prediction["observed_ms"] > 25_000:
+                return
+        if profit_live.enabled() and combined_enabled():
+            now = now_ms()
+            if now >= until:
+                return
+            gate = profit_live.inspect(self.store, frame, row, pair, book, history, minute_features,
+                                       self.settings, now, qty, repeated=reviewed is not None)
+            if gate != "pass":
+                why = "biaya impas melewati batas" if gate == "cost" else "pola hasil bersih negatif terkonfirmasi"
+                self.activity("waiting", f"BUY {name} dilewati · {why}.")
                 return
         if dahono.enabled():
             if not trigger or not prediction or not combined_enabled():

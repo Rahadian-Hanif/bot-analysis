@@ -172,6 +172,16 @@ Model mencocokkan perubahan harga, percepatan, volume, spread dan pemicu dengan 
 
 Sesudah pengurutan Momentum & Volume, hanya kandidat yang sudah disetujui scanner dapat bertukar urutan. Bila data pelatihan belum siap atau terlambat, urutan semula berlaku. Worker memverifikasi kembali kondisi pasar, kuota risiko dan harga sebelum mengirim order. Tidak ada akses kunci trading di detektor.
 
+### Prediksi & biaya di Trading Live
+
+Aktifkan layanan `profit-learning` pada profil `research` bersama `full-scanner` dan `buy-diagnostics`. Layanan ini membaca snapshot, diagnostik dan hasil live secara read-only, tanpa kredensial bursa atau Dahono. Hanya volume `profit-data` yang dapat ditulis. `LIVE_PROFIT_LEARNING=on` pada worker dan API mengaktifkan pemeringkatan tambahan dan panel. Kandidat tetap harus lolos semua pemeriksaan lama, termasuk pemeriksaan ulang sesudah panggilan Dahono. Saat data terlambat, prioritas lama berlaku dan worker tetap memeriksa biaya setelah pembulatan tick. Mematikan fitur tidak menghapus data atau mengubah pengelolaan posisi.
+
+Model 5 menit belajar dari maksimal 12.000 penolakan terkini dengan hasil bid terukur setelah 15 menit. Turbo belajar dari sinyal 1 menit dan hasil setelah 5 menit. Keduanya memakai hingga tujuh hari data, mengabaikan contoh bertumpuk per pair serta hanya memakai hasil yang diketahui sebelum batas pelatihan. Peluang dan estimasi neto per USDT dihitung per kelompok momentum, volume relatif dan spread dengan 30 contoh ekuivalen dari rata-rata pasar. Kontribusi laba dibatasi 10% saat pelatihan. Minimal 300 contoh, 10 untung dan 15 pembanding pada kelompok bersangkutan diperlukan untuk prediksi. Bila skor tidak lengkap, pembanding biaya memakai kenaikan bid minimum sampai impas. Urutan hanya berubah dalam jalur yang sama.
+
+Veto statistik hanya untuk Turbo dan kandidat horizon 15 menit. Minimal 200 hasil baru, 10 untung, serta skor Brier di bawah acuan frekuensi untung diperlukan. Pola lemah harus memiliki ≥60 contoh latih, ≥10 pair, ≥30 waktu berbeda, <10% hasil positif dan rerata ditambah dua galat baku di bawah −0,1%. Pola itu juga harus rugi pada ≥30 evaluasi baru yang mencakup ≥5 pair dan ≥10 waktu. Ambang ini merupakan aturan operasional dan tidak menjamin laba.
+
+Evaluasi 24 jam membekukan pilihan pertama dan pilihan hasil pemeringkatan dari kelompok kandidat simulasi yang sama, dengan 8 USDT per sinyal. Hasil hanya dibandingkan jika keduanya terukur. Evaluasi Dahono membandingkan kandidat final lokal dengan hasil setelah veto, memakai ukuran terverifikasi saat keputusan awal. Harga bid dan volume harus tersedia dalam 30 detik sesudah tenggat. Perhitungan memasukkan biaya, slippage, lot, dan hanya bagian yang dapat dijual. Sinyal simulasi dapat bertumpuk dan tidak mengikuti SELL dini. Profit factor dan drawdown live hanya dari posisi riil selesai sejak periode baru. Tidak ada panggilan tambahan ke Dahono.
+
 ### Adaptive Aggressive di Evaluasi Paper
 
 **DeepSeek V4 Flash melalui Dahono.** Untuk pilot multi-koin gabungan, isi `DAHONO_API_KEY` di `.env` VPS dan gunakan `LIVE_DAHONO_MODE=veto` dengan `DAHONO_DAILY_LIMIT=100`. Hanya worker live menerima kunci. Setelah mengubah environment, muat ulang worker ketika tidak ada posisi dan order tertunda. Periksa panel Trading Live → Strategi. Mode lokal bawaan adalah `off`.

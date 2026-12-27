@@ -50,6 +50,7 @@ services:
       LIVE_DB_PATH: /app/live/live.db
       LIVE_ADAPTIVE_AGGRESSIVE: "${LIVE_ADAPTIVE_AGGRESSIVE:-off}"
       LIVE_TURBO: "${LIVE_TURBO:-off}"
+      LIVE_PROFIT_LEARNING: "${LIVE_PROFIT_LEARNING:-off}"
       LIVE_DAHONO_MODE: "${LIVE_DAHONO_MODE:-off}"
       DAHONO_API_KEY: "${DAHONO_API_KEY:-}"
       DAHONO_DAILY_LIMIT: "${DAHONO_DAILY_LIMIT:-100}"
@@ -77,6 +78,7 @@ services:
       - research-data:/app/research:ro
       - diagnostic-data:/app/diagnostics:ro
       - adaptive-paper-data:/app/adaptive:ro
+      - profit-data:/app/profit:ro
     command: ["python", "-m", "bot.live_worker"]
 
   api:
@@ -85,6 +87,7 @@ services:
       <<: *paper-environment
       LIVE_ADAPTIVE_AGGRESSIVE: "${LIVE_ADAPTIVE_AGGRESSIVE:-off}"
       LIVE_TURBO: "${LIVE_TURBO:-off}"
+      LIVE_PROFIT_LEARNING: "${LIVE_PROFIT_LEARNING:-off}"
       LIVE_DAHONO_MODE: "${LIVE_DAHONO_MODE:-off}"
       DAHONO_DAILY_LIMIT: "${DAHONO_DAILY_LIMIT:-100}"
       ADAPTIVE_PAPER_DIR: /app/adaptive
@@ -122,6 +125,7 @@ services:
       - research-data:/app/research
       - diagnostic-data:/app/diagnostics:ro
       - adaptive-paper-data:/app/adaptive:ro
+      - profit-data:/app/profit:ro
     extra_hosts:
       - "host.docker.internal=host-gateway"
     command: ["uvicorn", "bot.api:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]
@@ -245,6 +249,29 @@ services:
     volumes:
       - research-data:/app/research
     command: ["python", "-m", "bot.scalping_paper"]
+
+  profit-learning:
+    <<: *python-service
+    profiles: [research]
+    cpus: 0.45
+    mem_limit: 160m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      PROFIT_DIR: /app/data
+      RESEARCH_DIR: /app/research
+      DIAGNOSTICS_DIR: /app/diagnostics
+      LIVE_DB_PATH: /app/live/live.db
+      LIVE_FEE_BPS: "${LIVE_FEE_BPS:-40.44}"
+      SLIPPAGE_BPS: "${SLIPPAGE_BPS:-10}"
+      STOP_LOSS_PCT: "${STOP_LOSS_PCT:-3}"
+    volumes:
+      - research-data:/app/research:ro
+      - diagnostic-data:/app/diagnostics:ro
+      - live-data:/app/live:ro
+      - profit-data:/app/data
+    command: ["python", "-m", "bot.profit_observer"]
 
   adaptive-aggressive:
     <<: *python-service
@@ -480,6 +507,7 @@ services:
 
 volumes:
   bot-data:
+  profit-data:
   adaptive-paper-data:
   live-data:
   research-data:

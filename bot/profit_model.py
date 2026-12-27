@@ -1,0 +1,103 @@
+"""Time-ordered probability and net return estimates for USDT spot candidates."""
+
+from bisect import bisect_right
+from collections import defaultdict
+from decimal import Decimal, ROUND_CEILING
+from math import isfinite, sqrt
+
+from .live_entry_cost import estimate_entry_cost
+
+
+MINUTE = 60_000
+WINDOW = 7 * 86400_000
+MIN_TRAIN = 300
+MIN_TEST = 200
+
+
+def entry_cost(book, fee, slip):
+    """Compare actual price ticks, not the theoretical continuous break-even price."""
+    cost = estimate_entry_cost(bid=book.bid, ask=book.ask, fee_rate=fee, slippage=slip,
+                               max_rise_bps=Decimal(120))
+    if not book.price_tick.is_finite() or book.price_tick <= 0:
+        raise ValueError("Invalid price tick")
+    steps = ((cost.break_even_bid - book.price_min) / book.price_tick).to_integral_value(rounding=ROUND_CEILING)
+    price = book.price_min + steps * book.price_tick
+    rounded = (price / book.bid - 1) * 10000
+    return dict(spread=float(cost.spread_bps), cost=float(rounded),
+                tick=float(rounded - cost.required_rise_bps), feasible=not book.price_max or price <= book.price_max)
+
+
+def bucket(change, volume, spread):
+    if (not all(type(v) in (int, float) and isfinite(v) for v in (change, volume, spread))
+            or volume < 0 or spread < 0 or change <= -100):
+        raise ValueError("Incomplete features")
+    return f"{bisect_right((.2, .6, 1.5), change)}.{bisect_right((2, 5), volume)}.{bisect_right((5, 15), spread)}"
+
+
+def fit(examples, cutoff, width):
+    """Use observations whose entry features and bid outcome were already available.
+
+    Collapse overlapping returns on a market. Pool sparse cells toward the population.
+    The quote spread is in bps, momentum is a percentage and returns are per USDT.
+    """
+    groups = defaultdict(list)
+    last = {}
+    samples = []
+    for signal, market, available, key, outcome in sorted(examples, key=lambda r: r[0]):
+        if (not cutoff - WINDOW <= signal < available < cutoff
+                or signal - last.get(market, -WINDOW) < width * MINUTE
+                or not isfinite(outcome) or outcome < -1 or not key):
+            continue
+        last[market] = signal
+        # Do not let one exceptional price jump determine a cell's expected profit.
+        item = (signal, market, min(.10, outcome))
+        samples.append(item)
+        groups[key].append(item)
+    count = len(samples)
+    wins = sum(x[2] > 0 for x in samples)
+    prior = (wins + 1) / (count + 2)
+    mean = sum(x[2] for x in samples) / max(1, count)
+    cells = {}
+    for key, rows in groups.items():
+        n = len(rows)
+        avg = sum(x[2] for x in rows) / n
+        variance = sum((x[2] - avg) ** 2 for x in rows) / max(n - 1, 1)
+        positive = sum(x[2] > 0 for x in rows)
+        cells[key] = dict(n=n, p=(positive + 30 * prior) / (n + 30),
+                          net=(n * avg + 30 * mean) / (n + 30),
+                          weak=n >= 60 and len({x[1] for x in rows}) >= 10
+                          and len({x[0] for x in rows}) >= 30
+                          and avg + 2 * sqrt(variance / n) < -.001 and positive / n < .10)
+    return dict(count=count, wins=wins, prior=prior, cells=cells, cutoff=cutoff,
+                ready=count >= MIN_TRAIN and wins >= 10, validated=False)
+
+
+def estimate(model, key):
+    cell = model["cells"].get(key)
+    if not model["ready"] or not cell or cell["n"] < 15:
+        return None
+    return dict(n=cell["n"], p=cell["p"], net=cell["net"], prior=model["prior"],
+                veto=bool(model["validated"] and cell["weak"] and cell.get("confirmed")))
+
+
+def validate(pairs):
+    """Brier error on unseen, timestamped probability forecasts and their frozen base rate."""
+    count = len(pairs)
+    wins = sum(y > 0 for _, _, y in pairs)
+    error = sum((p - (y > 0)) ** 2 for p, _, y in pairs) / count if count else None
+    base = sum((prior - (y > 0)) ** 2 for _, prior, y in pairs) / count if count else None
+    return dict(count=count, wins=wins, error=error, base=base,
+                validated=count >= MIN_TEST and wins >= 10 and error < base)
+
+
+def performance(values):
+    """Each value is one completed position, in chronological close order."""
+    peak = equity = drawdown = gains = losses = 0.
+    for value in values:
+        equity += value
+        peak = max(peak, equity)
+        drawdown = max(drawdown, peak - equity)
+        gains += max(value, 0)
+        losses += max(-value, 0)
+    return dict(count=len(values), wins=sum(x > 0 for x in values), net=equity,
+                drawdown=drawdown, factor=gains / losses if losses else None)

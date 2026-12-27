@@ -117,9 +117,10 @@ def opportunity_report(directory: Path, now: int, *, history=False) -> dict | No
 
 
 def display(directory: Path, now: int, *, cooldowns=None) -> dict:
-    from . import live_aggressive
+    from . import live_aggressive, profit_live
     try:
         report = opportunity_report(directory, now, history=True) if enabled() else read_full_report(directory, now_ms=now)
+        report = profit_live.ranked(report, profit_live.load(now), now)
         candidate = pick(report, now, cooldowns=cooldowns)
     except (OSError, sqlite3.Error, ArithmeticError, ValueError, KeyError, TypeError):
         report = candidate = None

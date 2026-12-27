@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/static/dashboard.css?v=25">
   <link rel="stylesheet" href="/static/live_diagnostics.css?v=3">
   <link rel="stylesheet" href="/static/live_risk.css?v=1">
+  <link rel="stylesheet" href="/static/live_profit.css?v=1">
   <link rel="stylesheet" href="/static/live_surge.css?v=1">
   <link rel="stylesheet" href="/static/live_radar.css?v=1">
   <link rel="stylesheet" href="/static/live_continuation.css?v=1">
@@ -41,7 +42,7 @@
   <script src="/static/signal_quality.js?v=1" defer></script>
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
-  <script src="/static/live.js?v=21" defer></script>
+  <script src="/static/live.js?v=22" defer></script>
   <script src="/static/live_risk.js?v=1" defer></script>
   <script src="/static/live_surge.js?v=1" defer></script>
   <script src="/static/live_radar.js?v=1" defer></script>
@@ -1473,6 +1474,7 @@
       </header>
       <nav id="trading-multi-nav" class="section-links" aria-label="Bagian trading multi-koin" hidden>
         <button type="button" data-dashboard-jump="trading-controls">Posisi &amp; pengaturan</button>
+        <button type="button" data-dashboard-jump="trading-profit" id="trading-profit-link" hidden>Prediksi &amp; biaya</button>
         <button type="button" data-dashboard-jump="live-risk" id="live-risk-link" hidden>Risiko AI &amp; stop-limit</button>
         <button type="button" data-dashboard-jump="live-surge" id="live-surge-link" hidden>Lonjakan momentum</button>
         <button type="button" data-dashboard-jump="trading-strategy" id="trading-strategy-link" hidden>Strategi</button>
@@ -1658,6 +1660,45 @@
           <details id="live-surge-history" hidden>
             <summary>Riwayat deteksi terbaru</summary>
             <ol id="live-surge-recent" class="surge-list"></ol>
+          </details>
+        </div>
+      </section>
+
+      <section id="trading-profit" class="panel history-panel live-report" aria-labelledby="trading-profit-title" hidden>
+        <div class="panel-heading">
+          <h2 id="trading-profit-title">Prediksi &amp; biaya</h2>
+          <span class="subtle" id="trading-profit-time"></span>
+        </div>
+        <div id="trading-profit-body" hidden>
+          <div class="profit-grid">
+            <article>
+              <h3>Hasil live · posisi selesai</h3>
+              <strong id="trading-profit-net"></strong>
+              <p id="trading-profit-stats"></p>
+              <p class="subtle" id="trading-profit-start"></p>
+            </article>
+            <article>
+              <h3>Verifikasi BUY di worker</h3>
+              <strong id="trading-profit-gates"></strong>
+              <p id="trading-profit-review"></p>
+              <p class="subtle">Hanya kandidat yang lolos aturan lama. SELL tetap independen.</p>
+            </article>
+          </div>
+          <div class="profit-grid" id="trading-profit-models"></div>
+          <h3>Evaluasi DeepSeek · simulasi kandidat final</h3>
+          <p id="trading-profit-ai"></p>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="Hasil simulasi keputusan DeepSeek">
+            <table>
+              <thead><tr><th>Keputusan</th><th>Terukur / total</th><th>Untung</th><th>Neto USDT</th></tr></thead>
+              <tbody id="trading-profit-decisions"></tbody>
+            </table>
+          </div>
+          <details>
+            <summary>Dasar perhitungan dan batas evaluasi</summary>
+            <p>Hasil live memakai SELL terkonfirmasi setelah biaya. Drawdown dihitung dari akumulasi posisi selesai dalam USDT. Profit factor membagi total laba dengan total rugi absolut.</p>
+            <p>Model mengelompokkan momentum, volume relatif, dan spread. Skor Brier yang lebih kecil berarti kesalahan probabilitas lebih rendah. Acuan memakai frekuensi untung saat prediksi dibuat. Veto model perlu minimal 200 hasil baru, 10 untung, skor lebih baik dari acuan, dan bukti rugi pada pola sejenis.</p>
+            <p>Pemeringkatan membandingkan pilihan awal dengan pilihan baru dalam kelompok kandidat yang sama selama 24 jam. Simulasi 8 USDT per sinyal memakai ask, bid, lot, volume, biaya dan slippage. Sinyal dapat bertumpuk. Data yang tidak terukur dikeluarkan.</p>
+            <p>Perbandingan DeepSeek memakai ukuran BUY yang diusulkan sebelum panggilan API. Bid diukur setelah 5 menit untuk Turbo dan 15 menit untuk jalur lain. Hasil veto adalah simulasi. Total setelah filter menganggap kandidat diveto tetap tunai. Biaya layanan API tidak termasuk.</p>
           </details>
         </div>
       </section>

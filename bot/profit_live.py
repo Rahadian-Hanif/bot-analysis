@@ -1,0 +1,137 @@
+"""Additional ranking only within an existing strategy. No access to exchange APIs."""
+
+import json
+import os
+from contextlib import closing
+from pathlib import Path
+
+from .live_outcomes import settled
+from .profit_model import MINUTE, bucket, entry_cost, estimate, performance
+from .scanner_activity import _ratio
+
+
+SCHEMA = """CREATE TABLE IF NOT EXISTS multi_profit_review(
+ signal INTEGER NOT NULL, market TEXT NOT NULL, kind INTEGER NOT NULL,
+ observed INTEGER NOT NULL, horizon INTEGER NOT NULL, payload TEXT NOT NULL,
+ PRIMARY KEY(signal,market))"""
+
+
+def enabled():
+    return os.getenv("LIVE_PROFIT_LEARNING") == "on"
+
+
+def directory():
+    return Path(os.getenv("PROFIT_DIR", "/app/profit"))
+
+
+def load(now):
+    if not enabled():
+        return None
+    try:
+        data = json.loads((directory() / "scores.json").read_bytes())
+        if (data["version"] == 1 and 0 <= now - data["observed"] <= 15_000
+                and 0 < now - data["fitted"] < 12 * MINUTE):
+            return data
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def priority(cost, score, cap):
+    # Net estimates already include spread. Charge only the extra tick friction.
+    edge = score["net"] * 10000 - cost["tick"] if score else -cost["cost"]
+    return (not cost["feasible"] or cost["cost"] > cap, bool(score and score["veto"]), -edge, cost["cost"])
+
+
+def order(rows, frame, width, signal, now):
+    if not frame or not 0 <= now - frame["observed"] <= 15_000:
+        return rows
+    marks = frame["quotes"][width]
+    eligible = []
+    for index, row in enumerate(rows):
+        if width == "5m" and (row.get("admitted") is not True or row.get("signal_ms") != signal):
+            continue
+        mark = marks.get(row["market"])
+        if (not mark or mark["signal"] != signal or not signal < mark["stamp"] <= now < mark["expires"]):
+            continue
+        eligible.append((index, row, mark))
+    # Do not compare modeled returns with costs on unrelated scales.
+    use_model = all(m["score"] and (width == "1m" or r.get("horizon_minutes") == 15)
+                    for _, r, m in eligible)
+    def rank(item):
+        _, row, mark = item
+        cap = row["allowed_bps"] if row.get("adaptive_cost") is True else 120
+        return priority(mark, mark["score"] if use_model else None, cap)
+    result = list(rows)
+    for (index, _, _), (_, row, _) in zip(eligible, sorted(eligible, key=rank)):
+        result[index] = row
+    return result
+
+
+def ranked(report, frame, now):
+    if not frame or not report or report.get("mode") != "combined":
+        return report
+    signal = now // 300_000 * 300_000 - 1
+    return dict(report, markets=order(report["markets"], frame, "5m", signal, now))
+
+
+def inspect(store, frame, row, pair, book, history, one, settings, now, qty, *, repeated=False):
+    """Rebuild the score on verified candles. A model can only remove a BUY."""
+    minute = one is not None
+    horizon = 5 if minute else 15
+    quote = entry_cost(book, settings.live_fee_rate, settings.slippage)
+    cap = min(120., float(settings.live_max_entry_rise_bps))
+    if row.get("adaptive_cost") is True:
+        cap = min(float(row["allowed_bps"]), 135.)
+    score = None
+    if (frame and 0 <= now - frame["observed"] <= 15_000 and
+            (minute or row.get("horizon_minutes") == 15)):
+        model = frame["models"]["1m" if minute else "5m"]
+        if model["cutoff"] <= row["signal_ms"] and now - model["cutoff"] < 12 * MINUTE:
+            try:
+                if minute:
+                    change, volume = one
+                else:
+                    change = float(100 * (history[-1].close / history[-2].close - 1))
+                    volume = _ratio([b.quote_volume for b in history[-21:]])
+                score = estimate(model, bucket(change, volume, quote["spread"]))
+            except (ValueError, ArithmeticError, AttributeError, IndexError):
+                score = None
+    gate = "pass"
+    if not quote["feasible"] or quote["cost"] > cap:
+        gate = "cost"
+    elif score and score["veto"]:
+        gate = "model"
+    if not repeated:
+        payload = dict(**quote, gate=gate, score=score, cap=cap, ask=str(book.ask),
+                       bid=str(book.bid), ask_volume_usdt=str(book.ask_quantity * book.ask),
+                       quantity=str(qty), fee=str(settings.live_fee_rate), slip=str(settings.slippage))
+        with store._write() as db:
+            db.execute("INSERT OR IGNORE INTO multi_profit_review VALUES(?,?,?,?,?,?)",
+                       (row["signal_ms"], pair.market, pair.kind, now, horizon, json.dumps(payload, allow_nan=False)))
+    return gate
+
+
+def report(store, now):
+    if not enabled():
+        return None
+    try:
+        snapshot = json.loads((directory() / "report.json").read_bytes())
+    except (OSError, ValueError):
+        return dict(status="waiting")
+    start = snapshot["start"]
+    snapshot["status"] = "running" if 0 <= now - snapshot["observed"] <= 45_000 else "stale"
+    with closing(store._connect(read_only=True)) as db:
+        db.execute("BEGIN")
+        rows = [r for r in settled(db, now) if r["signal_ms"] >= start]
+        snapshot["live"] = performance([r["net_usdt"] for r in rows])
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='multi_profit_review'").fetchone():
+            snapshot["gates"] = dict(db.execute("""SELECT json_extract(payload,'$.gate'),count(*)
+                FROM multi_profit_review WHERE observed>=? GROUP BY 1""", (start,)))
+            last = db.execute("""SELECT market,observed,payload FROM multi_profit_review
+                                 WHERE observed>=? ORDER BY observed DESC LIMIT 1""", (start,)).fetchone()
+            if last:
+                x = json.loads(last[2])
+                snapshot["review"] = dict(market=last[0], observed=last[1], cost=x["cost"],
+                                          gate=x["gate"], score=x["score"])
+    return snapshot

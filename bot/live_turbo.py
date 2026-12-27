@@ -25,8 +25,10 @@ RULES = (
 
 
 def dashboard(db, directory, now, cooldowns):
+    from . import profit_live
     radar = market_radar.read_report(directory, now)
     hints = shortlist(radar, now, cooldowns)
+    hints = profit_live.order(hints, profit_live.load(now), "1m", now // MINUTE * MINUTE - 1, now)
     history = settled(db, now)
     turbo = [s for s in history if s["trigger"] in TRIGGERS]
 
@@ -75,7 +77,7 @@ def entry_type(db, name, signal, now):
     return REENTRY
 
 
-def candidate(directory, report, now, cooldowns, ledger):
+def candidate(directory, report, now, cooldowns, ledger, *, frame=None):
     if not enabled() or not report or report.get("mode") != "combined":
         return None
     radar = market_radar.read_report(directory, now)
@@ -90,7 +92,8 @@ def candidate(directory, report, now, cooldowns, ledger):
             or radar.get("started_ms") != report["started_ms"] or radar.get("ends_ms") != report["ends_ms"]):
         return None
     veto = {r["market"] for r in report["markets"] if r.get("signal") == "SELL"}
-    for hint in shortlist(radar, now, cooldowns):
+    from .profit_live import order
+    for hint in order(shortlist(radar, now, cooldowns), frame, "1m", signal, now):
         name = hint["market"]
         if name in veto:
             continue
@@ -100,12 +103,14 @@ def candidate(directory, report, now, cooldowns, ledger):
     return None
 
 
-async def verify_minutes(client, pair, row):
+async def verify_minutes(client, pair, row, *, features=None):
     end = row["signal_ms"] + 1
     bars = await _alternate_minutes(Public(client, spacing=0), pair, end)
     change, ratio, rising = market_radar._movement(bars, end, MINUTE, 5)
     if not rising or change is None or change < .20 or ratio is None or ratio < 2:
         return None
+    if features is not None:
+        features.extend((change, ratio))
     if row["trigger"] == REENTRY:
         return REENTRY
     if bars[-1].close > max(b.high for b in bars[:-1]):

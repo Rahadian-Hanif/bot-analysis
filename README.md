@@ -172,6 +172,16 @@ Model mencocokkan perubahan harga, percepatan, volume, spread dan pemicu dengan 
 
 Sesudah pengurutan Momentum & Volume, hanya kandidat yang sudah disetujui scanner dapat bertukar urutan. Bila data pelatihan belum siap atau terlambat, urutan semula berlaku. Worker memverifikasi kembali kondisi pasar, kuota risiko dan harga sebelum mengirim order. Tidak ada akses kunci trading di detektor.
 
+### Adaptive Aggressive di Evaluasi Paper
+
+Layanan `adaptive-aggressive` (profil `research`) membandingkan dua portofolio simulasi selama 10 hari sejak dijalankan pertama kali. Panel ada di **Evaluasi Paper → Adaptive Aggressive**. Sumber harga adalah bid dan ask publik, dengan pemeriksaan lot dan volume. Layanan tidak menerima kunci akun atau volume live. Volume riset dan diagnostik hanya dibaca. Hasil, posisi dan waktu mulai tersimpan di volume `adaptive-paper-data` dan dilanjutkan setelah restart. API hanya membaca hasil.
+
+Pembanding memakai kandidat yang disetujui scanner gabungan. Varian baru memprioritaskan jalur tambahan di seluruh pair spot USDT. Syarat awalnya kenaikan 5 menit minimal 0,30%, percepatan 0,20 poin persentase, volume yang meningkat hingga minimal 3 kali median 20 candle, momentum 15 menit tidak negatif dan tanpa sinyal SELL SMA. Selisih SMA 9/21 pada tren 15 menit boleh sampai −0,10% jika tidak makin melebar. Batas impas jalur tambahan 1,20%.
+
+Untuk setiap durasi 15, 30, 60 dan 120 menit, model memakai 15 contoh mirip dengan hasil terukur sebelum penutupan candle. Sinyal bertumpuk pada pair yang sama disaring. Setelah membatasi pengaruh laba terbesar, total laba harus melampaui 1,2 kali total rugi dengan minimal tiga contoh untung. Rata-rata kerugian tiga contoh terburuk dibatasi 3%. Durasi terpilih membatasi perpanjangan SELL, sementara proteksi dapat menjual lebih awal.
+
+Kedua sisi hanya menerima sinyal saat data pembanding dan model tersedia pada candle yang sama. Setiap sisi memakai riwayat simulasi sendiri untuk menilai risiko, satu posisi, batas 8 USDT (6 untuk risiko sedang), lewati risiko tinggi, ambang rugi harian 1 USDT WIB dan stop-loss 3%. Biaya 0,4044% dan slippage 0,10% per sisi. Empat jam terakhir khusus untuk keluar. Jika bid belum layak, SELL menunggu harga dan volume terverifikasi. Hasil simulasi tidak menjamin hasil eksekusi bursa.
+
 ### AI Momentum Lanjutan
 
 **AI Momentum Lanjutan** di tab **Trading Live** memakai `LIVE_CONTINUATION=on` bersama `LIVE_MARKET_RADAR=on` dan strategi gabungan. Opsi ini membuka jalur BUY uang riil. Nilai bawaan `off`. Terapkan konfigurasi yang sama pada `full-scanner`, `api` dan `live`. Worker dan scanner hanya membaca volume diagnostik. Panel menampilkan estimasi simulasi setelah biaya untuk 30, 60 dan 120 menit, jumlah pembanding yang untung dan riwayat satu jam terakhir.

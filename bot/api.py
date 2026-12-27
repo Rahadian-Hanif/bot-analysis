@@ -598,6 +598,14 @@ def live_continuation(response: Response) -> dict:
     return read_report(research_directory(), time.time_ns() // 1_000_000)
 
 
+@app.get("/api/paper/adaptive-aggressive", dependencies=[Depends(require_login)])
+def adaptive_aggressive_report(response: Response) -> dict:
+    from .adaptive_aggressive_store import read_report
+
+    response.headers["Cache-Control"] = "private, no-store"
+    return read_report(time.time_ns() // 1_000_000)
+
+
 @app.get("/api/trading/live/early-momentum", dependencies=[Depends(require_login)])
 def live_early_momentum(response: Response) -> dict:
     from . import early_momentum, early_report

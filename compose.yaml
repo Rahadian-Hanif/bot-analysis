@@ -76,6 +76,7 @@ services:
     <<: *python-service
     environment:
       <<: *paper-environment
+      ADAPTIVE_PAPER_DIR: /app/adaptive
       LIVE_DB_PATH: /app/live/live.db
       LIVE_SCALPING_PILOT: "${LIVE_SCALPING_PILOT:-off}"
       LIVE_MULTI_PILOT: "${LIVE_MULTI_PILOT:-off}"
@@ -109,6 +110,7 @@ services:
       - live-data:/app/live
       - research-data:/app/research
       - diagnostic-data:/app/diagnostics:ro
+      - adaptive-paper-data:/app/adaptive:ro
     extra_hosts:
       - "host.docker.internal=host-gateway"
     command: ["uvicorn", "bot.api:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]
@@ -232,6 +234,32 @@ services:
     volumes:
       - research-data:/app/research
     command: ["python", "-m", "bot.scalping_paper"]
+
+  adaptive-aggressive:
+    <<: *python-service
+    profiles: [research]
+    cpus: 0.50
+    mem_limit: 210m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      ADAPTIVE_PAPER_DIR: /app/data
+      RESEARCH_DIR: /app/research
+      DIAGNOSTICS_DIR: /app/diagnostics
+      # Only the read-only signal picker uses these scanner feature flags.
+      LIVE_MULTI_COMBINED: "${LIVE_MULTI_COMBINED:-off}"
+      LIVE_MULTI_OPPORTUNITIES: "${LIVE_MULTI_OPPORTUNITIES:-off}"
+      LIVE_MARKET_RADAR: "${LIVE_MARKET_RADAR:-off}"
+      LIVE_CONTINUATION: "${LIVE_CONTINUATION:-off}"
+      LIVE_EARLY_MOMENTUM: "${LIVE_EARLY_MOMENTUM:-off}"
+      LIVE_SURGE_MAX_RISE_BPS: "${LIVE_SURGE_MAX_RISE_BPS:-120}"
+      LIVE_MULTI_AI_RISK: tiered
+    volumes:
+      - research-data:/app/research:ro
+      - diagnostic-data:/app/diagnostics:ro
+      - adaptive-paper-data:/app/data
+    command: ["python", "-m", "bot.adaptive_aggressive"]
 
   buy-diagnostics:
     <<: *python-service
@@ -441,6 +469,7 @@ services:
 
 volumes:
   bot-data:
+  adaptive-paper-data:
   live-data:
   research-data:
   diagnostic-data:

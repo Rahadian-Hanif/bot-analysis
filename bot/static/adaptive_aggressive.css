@@ -1,0 +1,65 @@
+#adaptive-aggressive {
+  container-type: inline-size;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+#adaptive-aggressive .panel-heading { align-items: baseline; }
+#adaptive-aggressive .aa-badge {
+  display: inline-block;
+  padding: 3px 7px;
+  border: 1px solid #435082;
+  border-radius: 5px;
+  background: #202d4b;
+  color: #c2caff;
+  letter-spacing: .06em;
+  font-size: .68rem;
+  vertical-align: middle;
+  text-transform: uppercase;
+}
+#adaptive-aggressive p { margin: 6px 0 0; font-size: .83rem; line-height: 1.55; }
+#adaptive-aggressive p:empty { display: none; }
+#aa-period { color: var(--muted); }
+#aa-note { color: var(--fast); }
+#adaptive-aggressive .aa-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.aa-stats dd:not(.subtle) { font-weight: 680; font-size: 1.07rem; }
+.aa-stats dd.subtle { font-size: .76rem; }
+#adaptive-aggressive .adaptive-comparison { margin-top: 14px; }
+#adaptive-aggressive .adaptive-comparison :is(td, th) { padding-inline: 10px; }
+#adaptive-aggressive .adaptive-comparison tbody tr:first-child { background: #10282e; }
+.aa-delta {
+  border-block: 1px solid var(--border-strong);
+  padding: 12px 10px;
+  color: var(--hold);
+}
+#aa-delta { font-size: .98rem; }
+#aa-activity:not(:empty) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+  gap: 14px;
+  margin-top: 14px;
+}
+#adaptive-aggressive h3 { margin: 0; font-size: .9rem; }
+#aa-activity p { color: var(--hold); }
+#adaptive-aggressive .aa-latest {
+  margin-top: 14px;
+  padding: 12px 14px;
+  background: var(--surface-inset);
+  border-left: 3px solid var(--slow);
+  border-radius: 0 8px 8px 0;
+}
+#adaptive-aggressive details { margin-top: 14px; color: var(--muted); }
+#adaptive-aggressive summary { cursor: pointer; color: var(--hold); font-size: .83rem; font-weight: 620; }
+
+@container (max-width: 700px) {
+  #adaptive-aggressive .aa-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #adaptive-aggressive .adaptive-comparison :is(td, th) { padding-inline: 5px; }
+  #adaptive-aggressive .adaptive-comparison th:first-child { width: 34%; }
+  .aa-delta { padding-inline: 5px; }
+}
+@container (max-width: 340px) {
+  #adaptive-aggressive .aa-stats div { padding: 8px; }
+  #adaptive-aggressive .adaptive-comparison :is(th, td, .pnl-value) {
+    padding-inline: 3px;
+    font-size: .75rem;
+  }
+}

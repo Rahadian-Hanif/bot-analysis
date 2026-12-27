@@ -13,8 +13,10 @@
   <link rel="stylesheet" href="/static/live_radar.css?v=1">
   <link rel="stylesheet" href="/static/live_continuation.css?v=1">
   <link rel="stylesheet" href="/static/live_momentum.css?v=1">
+  <link rel="stylesheet" href="/static/adaptive_aggressive.css?v=1">
   <script src="/static/dashboard.js?v=5" defer></script>
   <script src="/static/evaluation.js?v=5" defer></script>
+  <script src="/static/adaptive_aggressive.js?v=1" defer></script>
   <script src="/static/scanner_readiness.js?v=1" defer></script>
   <script src="/static/full_scanner.js?v=3" defer></script>
   <script src="/static/market_scanner.js?v=3" defer></script>
@@ -222,6 +224,7 @@
         </div>
       </header>
       <nav class="section-links" aria-label="Bagian evaluasi strategi">
+        <button type="button" data-dashboard-jump="adaptive-aggressive">Adaptive Aggressive</button>
         <button type="button" data-dashboard-jump="full-scanner">Full Market Scanner</button>
         <button type="button" data-dashboard-jump="market-scanner">AI Market Scanner</button>
         <button type="button" data-dashboard-jump="loss-exit">Exit BTC 30 dan 45 menit</button>
@@ -235,6 +238,52 @@
         <button type="button" data-dashboard-jump="meme-paper">DOGE dan PEPE</button>
         <button type="button" data-dashboard-jump="evaluation-data">Kesiapan data</button>
       </nav>
+      <section id="adaptive-aggressive" class="panel history-panel historical-backtest featured-panel" aria-labelledby="aa-title">
+        <div class="panel-heading">
+          <div>
+            <h2 id="aa-title">Adaptive Aggressive <span class="aa-badge">Paper</span></h2>
+            <p class="subtle">Semua pair USDT · Kedua strategi memakai saldo simulasi terpisah.</p>
+          </div>
+          <span id="aa-status" class="health" role="status">Memuat laporan…</span>
+        </div>
+        <p id="aa-period" class="subtle"></p>
+        <p id="aa-note"></p>
+        <div id="aa-data" hidden>
+          <dl class="order-preview-values aa-stats">
+            <div><dt>Pair siap / total</dt><dd id="aa-ready"></dd><dd class="subtle">100 candle 5 menit</dd></div>
+            <div><dt>Data latih AI</dt><dd id="aa-trained"></dd><dd class="subtle">Contoh historis</dd></div>
+            <div><dt>Pola lonjakan</dt><dd id="aa-patterns"></dd><dd class="subtle">Dengan harga terverifikasi</dd></div>
+            <div><dt>Lolos seleksi</dt><dd id="aa-qualified"></dd><dd class="subtle">Sebelum simulasi BUY</dd></div>
+          </dl>
+          <p class="subtle" id="aa-paired"></p>
+          <table class="adaptive-comparison" aria-label="Hasil paper setelah biaya dalam USDT">
+            <thead><tr>
+              <th scope="col">Hasil paper · USDT</th>
+              <th scope="col" class="number">Strategi saat ini</th>
+              <th scope="col" class="number">Adaptive Aggressive</th>
+            </tr></thead>
+            <tbody id="aa-rows"></tbody>
+          </table>
+          <div class="adaptive-delta aa-delta">
+            <span>Selisih neto Adaptive Aggressive terhadap strategi saat ini</span>
+            <strong class="pnl-value" id="aa-delta"></strong>
+          </div>
+          <p class="subtle" id="aa-context"></p>
+          <div id="aa-activity"></div>
+          <div class="aa-latest">
+            <h3 id="aa-market">Pola lonjakan terakhir</h3>
+            <p id="aa-forecast" class="subtle"></p>
+            <p id="aa-reason"></p>
+          </div>
+        </div>
+        <details>
+          <summary>Aturan dan batas simulasi</summary>
+          <p>Strategi saat ini mengikuti sinyal BUY yang lolos scanner gabungan. Adaptive Aggressive juga mencari momentum yang menguat dengan volume minimal 3 kali median. AI menimbang potensi laba dan risiko untuk memilih durasi 15–120 menit.</p>
+          <p>Keduanya memakai bid dan ask pasar selama 10 hari. BUY dibatasi 8 USDT atau 6 USDT untuk risiko sedang. Tiap strategi memiliki satu posisi, ambang rugi 1 USDT per hari WIB dan stop-loss 3%. Empat jam terakhir khusus untuk menutup posisi.</p>
+          <p>Biaya 0,4044% dan slippage 0,10% per sisi masuk dalam perhitungan neto. Nilai posisi terbuka ditampilkan terpisah. Drawdown menunjukkan penurunan terbesar dari puncak ekuitas simulasi.</p>
+        </details>
+      </section>
+
       <section id="full-scanner" class="panel history-panel historical-backtest featured-panel" aria-labelledby="full-scanner-title" aria-busy="false">
         <div class="panel-heading">
           <div>

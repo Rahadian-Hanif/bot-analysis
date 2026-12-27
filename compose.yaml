@@ -50,6 +50,9 @@ services:
       LIVE_DB_PATH: /app/live/live.db
       LIVE_ADAPTIVE_AGGRESSIVE: "${LIVE_ADAPTIVE_AGGRESSIVE:-off}"
       LIVE_TURBO: "${LIVE_TURBO:-off}"
+      LIVE_DAHONO_MODE: "${LIVE_DAHONO_MODE:-off}"
+      DAHONO_API_KEY: "${DAHONO_API_KEY:-}"
+      DAHONO_DAILY_LIMIT: "${DAHONO_DAILY_LIMIT:-100}"
       ADAPTIVE_PAPER_DIR: /app/adaptive
       LIVE_INTRABAR_STOP_MODE: "${LIVE_INTRABAR_STOP_MODE:-shadow}"
       LIVE_SCALPING_PILOT: "${LIVE_SCALPING_PILOT:-off}"
@@ -82,6 +85,8 @@ services:
       <<: *paper-environment
       LIVE_ADAPTIVE_AGGRESSIVE: "${LIVE_ADAPTIVE_AGGRESSIVE:-off}"
       LIVE_TURBO: "${LIVE_TURBO:-off}"
+      LIVE_DAHONO_MODE: "${LIVE_DAHONO_MODE:-off}"
+      DAHONO_DAILY_LIMIT: "${DAHONO_DAILY_LIMIT:-100}"
       ADAPTIVE_PAPER_DIR: /app/adaptive
       LIVE_DB_PATH: /app/live/live.db
       LIVE_SCALPING_PILOT: "${LIVE_SCALPING_PILOT:-off}"

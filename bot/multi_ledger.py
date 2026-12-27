@@ -14,7 +14,7 @@ from decimal import Decimal, InvalidOperation
 from math import isfinite
 from pathlib import Path
 
-from . import multi_risk, native_stops, settled_risk
+from . import dahono, multi_risk, native_stops, settled_risk
 from .horizon_rules import enabled as opportunities_enabled
 from .live_exchange import MarketSnapshot, OrderReport
 from .live_store import (
@@ -271,6 +271,7 @@ def _check_buy(db, state, live, now, signal_ms, market, *, trigger=None):
         raise ValueError("Batas BUY harian tercapai.")
     if market in _cooldowns(db, now):
         raise ValueError(f"BUY {market} dijeda selama 30 menit setelah SELL rugi.")
+    dahono.check(db, signal_ms, market, live.revision, trigger, now)
     if turbo:
         allowed = live_turbo.entry_type(db, market, signal_ms, now)
         if (not live_turbo.enabled() or not combined_enabled() or not native_stops.enabled()
@@ -293,6 +294,8 @@ class Ledger:
             db.execute(RECOVERY_SCHEMA)
             db.execute(COMBINED_SCHEMA)
             db.execute(LONG_HOLD_SCHEMA)
+            if dahono.enabled():
+                dahono.initialize(db)
             db.execute("INSERT OR IGNORE INTO multi_state(id) VALUES(1)")
 
     def snapshot(self, now: int | None = None) -> State:

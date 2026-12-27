@@ -267,6 +267,21 @@
     if (!combined) return;
 
     text("strategy-scope", rules.length ? `${rules.length} aturan terkonfigurasi` : "Menunggu daftar aturan");
+    const d = multi.dahono;
+    field("dahono").hidden = !d;
+    if (d) {
+      const mode = !d.configured ? "Kunci belum dimuat · AI lokal" : d.calls >= d.limit
+        ? "Kuota habis · AI lokal" : "Veto BUY aktif · AI lokal saat API gagal";
+      text("dahono-status", `${mode} · ${d.calls}/${d.limit} panggilan`);
+      text("dahono-counts", `AI lokal meloloskan ${d.local} · DeepSeek setuju ${d.approved.total} · veto ${d.veto} · cadangan ${d.fallback.total} · menunggu ${d.pending}`);
+      const summary = s => s.closed ? `${s.wins}/${s.closed} posisi untung · neto ${netFormat.format(s.net)} USDT` : "Belum ada posisi selesai";
+      text("dahono-approved", "Disetujui keduanya · " + summary(d.approved));
+      text("dahono-local", "Cadangan AI lokal · " + summary(d.fallback));
+      const last = d.latest;
+      const labels = {approved:"Setuju", veto:"Veto", timeout:"Waktu habis", pending:"Menunggu",
+        quota:"Kuota habis", no_key:"Kunci belum dimuat", invalid:"Respons tidak valid atau koneksi gagal"};
+      text("dahono-last", last ? `${date(last.requested)} WIB · ${last.market} · ${labels[last.result] || last.result}${last.latency == null ? "" : " · " + last.latency + " ms"}` : "Menunggu kandidat BUY pertama.");
+    }
     const t = multi.turbo;
     field("turbo").hidden = !t;
     if (t) {

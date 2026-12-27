@@ -8,7 +8,7 @@ from decimal import Decimal
 import httpx
 
 from . import live_exchange as venue
-from . import live_aggressive, live_turbo, multi_risk, native_stops, settled_risk
+from . import dahono, live_aggressive, live_turbo, multi_risk, native_stops, settled_risk
 from .combined_exit import MOMENTUM_EXIT, defer_momentum
 from .config import Settings
 from .full_feed import _LIST
@@ -358,7 +358,7 @@ class MultiWorker(LiveWorker):
         order = self.ledger.reserve(now_ms(), name, lot.kind, "SELL", quantity, trade.bid, reason, control.revision)
         await self._send(client, credentials, order, trade.quote_expires_ms)
 
-    async def _entry(self, client, credentials, state, control, books):
+    async def _entry(self, client, credentials, state, control, books, *, reviewed=None):
         now = now_ms()
         cap, loss, daily = limits(control, self.settings)
         if control.buy_paused or state.halted or (daily is not None and state.daily_buys >= daily):
@@ -380,6 +380,9 @@ class MultiWorker(LiveWorker):
                     or live_turbo.candidate(self.directory, snapshot, stamp, cooldowns, self.ledger))
 
         row = select(report, now)
+        if reviewed and row != reviewed[0]:
+            self.activity("waiting", "Kandidat berubah sesudah penilaian Dahono.")
+            return
         if not row:
             if not report or report["status"] not in {"running", "partial"}:
                 self.activity("waiting", "Menunggu Full Market Scanner aktif dan mutakhir.")
@@ -390,7 +393,7 @@ class MultiWorker(LiveWorker):
         turbo = row.get("trigger") in live_turbo.TRIGGERS
         checked = self.turbo_checked if turbo else self.checked
         if stamp <= max(self.start, control.enabled_since_ms, control.buy_resumed_since_ms,
-                        state.last_signal_ms or 0, checked or 0):
+                        state.last_signal_ms or 0, 0 if reviewed else (checked or 0)):
             self.activity("waiting", "Menunggu sinyal baru setelah pemeriksaan terakhir.")
             return
         if turbo:
@@ -488,6 +491,33 @@ class MultiWorker(LiveWorker):
                 until = min(until, report["ends_ms"] - prediction["horizon_minutes"] * 60_000)
             if now >= until or now - prediction["observed_ms"] > 25_000:
                 return
+        if dahono.enabled():
+            if not trigger or not prediction or not combined_enabled():
+                self.activity("waiting", "Dahono memerlukan prediksi AI lokal yang terverifikasi.")
+                return
+            if reviewed is None:
+                data = dahono.indicators(row, trigger, history, book, prediction)
+                result = await dahono.review(self.store, row, control.revision, trigger, data, now_ms())
+                if result in ("veto", "pending"):
+                    self.activity("waiting", f"BUY {name} ditahan Dahono · {result}.")
+                    return
+                if result not in ("no_key", "quota"):
+                    # Recompute everything, including the book and local cap, after network latency.
+                    fresh_control = self.store.snapshot(multi=True)
+                    fresh_state = self.ledger.snapshot(now_ms())
+                    if (not fresh_control.enabled or fresh_control.revision != control.revision
+                            or fresh_state.market or fresh_state.pending or self.ledger.deferred()
+                            or now_ms() > stamp + SIGNAL_MAX_MS):
+                        return
+                    fresh_books = await self._prices(client, fresh_state)
+                    return await self._entry(client, credentials, fresh_state, fresh_control, fresh_books,
+                                             reviewed=(row, trigger, result, qty, prediction["horizon_minutes"]))
+            else:
+                _, source_trigger, result, prior_qty, prior_horizon = reviewed
+                if trigger != source_trigger or prediction["horizon_minutes"] != prior_horizon or qty > prior_qty:
+                    self.activity("waiting", "Parameter BUY berubah sesudah penilaian Dahono.")
+                    return
+            reason += " DeepSeek setuju." if result == "approved" else " Cadangan AI lokal."
         order = self.ledger.reserve(
             now, name, pair.kind, "BUY", qty, book.ask, reason,
             control.revision, signal_ms=stamp, bid=book.bid,

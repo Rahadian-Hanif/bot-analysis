@@ -555,6 +555,9 @@ def _public_live_status(store: LiveStore, settings: Settings) -> dict:
                                           max_daily_loss_usdt=format(loss_cap, "f"), max_daily_buy_orders=quota)
         multi = Ledger(store.path).report(now)
         multi.update(display(research_directory(), now, cooldowns=multi["cooldowns"]))
+        from . import dahono
+        if dahono.enabled():
+            multi["dahono"] = dahono.report(store, now)
         from . import live_turbo
         if live_turbo.enabled():
             from contextlib import closing

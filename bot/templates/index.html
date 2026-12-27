@@ -41,7 +41,7 @@
   <script src="/static/signal_quality.js?v=1" defer></script>
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
-  <script src="/static/live.js?v=20" defer></script>
+  <script src="/static/live.js?v=21" defer></script>
   <script src="/static/live_risk.js?v=1" defer></script>
   <script src="/static/live_surge.js?v=1" defer></script>
   <script src="/static/live_radar.js?v=1" defer></script>
@@ -1668,6 +1668,15 @@
           <span class="subtle" id="trading-strategy-scope"></span>
         </div>
         <p class="subtle live-report-note">Semua strategi memakai satu posisi dan batas risiko yang sama. Bot memeriksa ulang harga, volume, saldo dan biaya sebelum mengirim BUY. SELL pelindung mendapat prioritas.</p>
+        <div id="trading-dahono" hidden>
+          <h3>DeepSeek V4 Flash · Dahono</h3>
+          <p id="trading-dahono-status"></p>
+          <p id="trading-dahono-counts"></p>
+          <p id="trading-dahono-approved"></p>
+          <p id="trading-dahono-local"></p>
+          <p id="trading-dahono-last" class="subtle"></p>
+          <p class="subtle">Kandidat final hari ini (WIB). Setelah persetujuan, harga dan risiko diperiksa lagi. Hasil neto hanya mencakup posisi selesai. Veto tidak punya hasil riil.</p>
+        </div>
         <div id="trading-turbo" hidden>
           <h3>Turbo Momentum · 1 menit</h3>
           <p id="trading-turbo-radar"></p>

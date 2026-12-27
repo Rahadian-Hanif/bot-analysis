@@ -63,7 +63,7 @@ class LiveAggressiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(aa.confirm(self.fitted, dict(self.row, horizon_minutes=15), PAIR, BOOK,
                                     fixtures._bars(), D(8), NOW, {}))
 
-    async def run_worker(self, changed=False):
+    async def run_worker(self, changed=False, blocked=False):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         store = LiveStore(Path(temp.name) / "test.db")
@@ -94,7 +94,7 @@ class LiveAggressiveTests(unittest.IsolatedAsyncioTestCase):
         worker.start = NOW-300000
         arm = self.use(patch.object(worker.stops, "arm"))
         await worker.tick(None)
-        self.assertEqual(submit.await_count, 0 if changed else 1)
+        self.assertEqual(submit.await_count, 0 if changed or blocked else 1)
         self.assertEqual(arm.await_count, submit.await_count)
         return worker.ledger.report(NOW)
 

@@ -30,6 +30,11 @@ from .research import research_directory
 from .scalping_paper import _expected_close
 
 
+_RESIDUAL_RULES_MS = 300_000
+_REFRESH_BEFORE_MS = 4_000
+_RESIDUAL_TIMEOUT = 3.0
+
+
 async def directory(client: httpx.AsyncClient) -> dict[str, Pair]:
     response = await client.get(_LIST, headers={"Cache-Control": "no-cache"})
     if not response.is_success:
@@ -73,6 +78,8 @@ class MultiWorker(LiveWorker):
         self.stream_task = None
         self.rules = {}
         self.fallback = {}
+        self.residuals = {}
+        self.residual_backoff = {}
         self.history = []
         self.history_key = None
         self.confirming_signal = None
@@ -174,6 +181,39 @@ class MultiWorker(LiveWorker):
             raise
         self._receipt(order, report)
 
+    async def _refresh_residual(self, client, name, kind, slots):
+        async with slots:
+            if time.monotonic() < self.residual_backoff.get(kind, 0):
+                return
+            key = (name, kind)
+            now = now_ms()
+            rules_until, cached = self.residuals.get(key, (0, None))
+            try:
+                if cached is None or now >= rules_until:
+                    book = await venue.read_public_market(client, pair=name, kind=kind)
+                    rules_until = now + _RESIDUAL_RULES_MS
+                else:
+                    book = await venue.read_residual_depth(client, Pair(name, kind, cached))
+            except venue.VenueError as error:
+                if error.retry_after:
+                    self.residual_backoff[kind] = max(self.residual_backoff.get(kind, 0),
+                                                      time.monotonic() + error.retry_after)
+                return
+            except (httpx.HTTPError, OSError, ValueError, ArithmeticError):
+                return
+            if _valid_quote(book):
+                self.residuals[key] = rules_until, book
+                self.rules[name] = Pair(name, kind, book)
+
+    def _residual_books(self, holdings):
+        books = self.stream.books(set(holdings), now_ms())
+        for name, lot in holdings.items():
+            cached = self.residuals.get((name, lot.kind))
+            if cached and _valid_quote(cached[1]) and (
+                    name not in books or cached[1].quote_expires_ms > books[name].quote_expires_ms):
+                books[name] = cached[1]
+        return {n: b for n, b in books.items() if _valid_quote(b)}
+
     async def _prices(self, client, state):
         """Keep residuals separate, even for the same market as the previous pilot."""
         if not state.holdings:
@@ -184,23 +224,36 @@ class MultiWorker(LiveWorker):
                                if n in self.rules and self.rules[n].kind == lot.kind})
         if self.stream_task is None or self.stream_task.done():
             self.stream_task = asyncio.create_task(self.stream.run())
+        if not state.market:
+            # Refresh in parallel before the quote expires during candidate checks.
+            # The rules cache never extends a quote or supplies an execution price.
+            books = self._residual_books(state.holdings)
+            before = now_ms() + _REFRESH_BEFORE_MS
+            needed = [(n, lot.kind) for n, lot in state.holdings.items()
+                      if n not in books or books[n].quote_expires_ms <= before]
+            if needed:
+                slots = asyncio.Semaphore(3)
+                try:
+                    async with asyncio.timeout(_RESIDUAL_TIMEOUT):
+                        await asyncio.gather(*(self._refresh_residual(client, n, k, slots) for n, k in needed))
+                except TimeoutError:
+                    pass
+                books = self._residual_books(state.holdings)
+            return books
+
         now = now_ms()
         books = self.stream.books(set(state.holdings), now)
-        for name in ([state.market] if state.market else state.holdings):
-            if name in books:
-                continue
+        name = state.market
+        if name not in books:
             lot = state.holdings[name]
-            last = self.fallback.get(name)
+            key = (name, lot.kind)
+            last = self.fallback.get(key)
             if last is not None and _valid_quote(last):
                 books[name] = last
-            elif now >= self.last_read.get(name, 0):
-                self.last_read[name] = now + (12_000 if state.market else 30_000)
-                try:
-                    books[name] = self.fallback[name] = await venue.read_public_market(client, pair=name, kind=lot.kind)
-                    self.rules[name] = Pair(name, lot.kind, books[name])
-                except venue.VenueError:
-                    if state.market:
-                        raise
+            elif now >= self.last_read.get(key, 0):
+                self.last_read[key] = now + 12_000
+                books[name] = self.fallback[key] = await venue.read_public_market(client, pair=name, kind=lot.kind)
+                self.rules[name] = Pair(name, lot.kind, books[name])
         return {n: b for n, b in books.items() if _valid_quote(b)}
 
     async def _exit(self, client, credentials, state, control, books):
@@ -364,8 +417,9 @@ class MultiWorker(LiveWorker):
         if control.buy_paused or state.halted or (daily is not None and state.daily_buys >= daily):
             self.activity("waiting", "BUY dijeda atau batas harian pilot multi-koin tercapai.")
             return
-        if state.holdings.keys() - books.keys():
-            self.activity("waiting", "Menunggu harga untuk seluruh sisa aset sebelum BUY.")
+        missing = sorted(n for n in state.holdings if n not in books or not _valid_quote(books[n]))
+        if missing:
+            self.activity("waiting", f"Menunggu harga terbaru {', '.join(missing[:3])} sebelum BUY.")
             return
         if horizon_entries() and not self.adaptive:
             self.activity("waiting", "Strategi multi-horizon memerlukan Adaptive Hold.")

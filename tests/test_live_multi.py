@@ -1,19 +1,25 @@
+import asyncio
 import os
 import tempfile
+import time
 import unittest
 from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal as D
+from email.utils import formatdate
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
+
+import httpx
 
 from bot.api import _public_live_status
 from bot.config import Settings
 from bot.full_universe import Pair
-from bot.live_exchange import MarketSnapshot, OrderReport, VenueError
+from bot.live_exchange import MarketSnapshot, OrderReport, VenueError, read_residual_depth
 from bot.live_multi import MultiWorker
 from bot.live_store import LiveStore
 from bot.live_worker import JAKARTA, _multi_unsettled
+from bot.multi_ledger import Lot
 
 
 _NOW = int(datetime(2026, 12, 17, 10, 0, 2, tzinfo=JAKARTA).timestamp() * 1000)
@@ -74,6 +80,115 @@ class MultiWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.worker._prices = AsyncMock(return_value={_NAME: price})
         self.book.return_value = price
         await self.worker.tick(None)
+
+    def residual_state(self):
+        self.enable(patch.object(self.worker.stream, "run", new=AsyncMock()))
+        self.addAsyncCleanup(self.worker.close)
+        lots = {n: Lot(D(".01"), D(".01"), 1) for n in ("SHELL/USDT", "WOO/USDT")}
+        return replace(self.ledger.snapshot(self.now), holdings=lots)
+
+    async def test_quiet_residuals_refresh_in_parallel_before_expiry_without_30s_gap(self):
+        state = self.residual_state()
+        waiting = set()
+        ready = asyncio.Event()
+
+        async def read(client, *, pair, kind):
+            waiting.add(pair)
+            if len(waiting) == 2:
+                ready.set()
+            await asyncio.wait_for(ready.wait(), timeout=1)
+            return replace(_BOOK, quote_expires_ms=self.now + 9500)
+
+        initial = self.enable(patch("bot.live_multi.venue.read_public_market", side_effect=read))
+        depth = self.enable(patch("bot.live_multi.venue.read_residual_depth"))
+        for i in range(7):
+            self.now = _NOW + i * 6000
+            depth.return_value = replace(_BOOK, quote_expires_ms=self.now + 9500)
+            books = await self.worker._prices(None, state)
+            self.assertEqual(set(books), set(state.holdings))
+            self.assertTrue(all(b.quote_expires_ms == self.now + 9500 for b in books.values()))
+            await self.worker._prices(None, state)  # Re-check after an API review.
+        self.assertEqual(initial.await_count, 2)
+        self.assertEqual(depth.await_count, 12)
+        self.now = _NOW + 300_001
+        await self.worker._prices(None, state)
+        self.assertEqual(initial.await_count, 4)
+
+    async def test_missing_quote_is_retried_next_tick_and_never_licenses_buy(self):
+        state = self.residual_state()
+        self.enable(patch.object(self.worker.stream, "books", side_effect=lambda names, now: {
+            "SHELL/USDT": replace(_BOOK, quote_expires_ms=now + 9000)}))
+        read = self.enable(patch("bot.live_multi.venue.read_public_market", side_effect=[
+            VenueError("stale"), replace(_BOOK, quote_expires_ms=_NOW + 15000)]))
+        books = await self.worker._prices(None, state)
+        self.assertEqual(set(books), {"SHELL/USDT"})
+        await self.worker._entry(None, None, state, self.store.snapshot(multi=True), books)
+        self.assertIn("WOO/USDT", self.store.snapshot(multi=True).activity_message)
+        self.assertIsNone(self.worker.checked)
+        self.report.assert_not_called()
+        self.post.assert_not_awaited()
+        self.now += 6000
+        self.assertEqual(set(await self.worker._prices(None, state)), set(state.holdings))
+        self.assertEqual(read.await_count, 2)
+        self.assertEqual([call.kwargs["pair"] for call in read.await_args_list], ["WOO/USDT"] * 2)
+
+    async def test_residual_timeout_retains_only_current_prices_and_rechecks_stream(self):
+        state = self.residual_state()
+        self.enable(patch("bot.live_multi._RESIDUAL_TIMEOUT", .1))
+        self.enable(patch.object(self.worker.stream, "books", side_effect=[
+            {"WOO/USDT": replace(_BOOK, quote_expires_ms=_NOW + 10)}, {"SHELL/USDT": _BOOK}]))
+
+        async def slow(*args, **kwargs):
+            self.now = _NOW + 1000
+            await asyncio.Event().wait()
+
+        self.enable(patch("bot.live_multi.venue.read_public_market", side_effect=slow))
+        self.assertEqual(set(await self.worker._prices(None, state)), {"SHELL/USDT"})
+        self.post.assert_not_awaited()
+
+    async def test_residual_backoff_and_cache_cannot_delay_active_market(self):
+        state = self.residual_state()
+        read = self.enable(patch("bot.live_multi.venue.read_public_market", side_effect=[
+            _BOOK, VenueError("limited", retry_after=60)]))
+        await self.worker._prices(None, state)
+        read.side_effect = None
+        read.return_value = replace(_BOOK, bid=D(".95"), quote_expires_ms=self.now + 10000)
+        self.now += 6000
+        await self.worker._prices(None, state)
+        self.assertEqual(read.await_count, 2)
+        books = await self.worker._prices(None, replace(state, market="SHELL/USDT"))
+        self.assertEqual(read.await_count, 3)
+        read.assert_awaited_with(None, pair="SHELL/USDT", kind=1)
+        self.assertEqual(books, {"SHELL/USDT": read.return_value})
+
+    async def test_residual_kind_switch_cannot_reuse_public_quote(self):
+        state = self.residual_state()
+        read = self.enable(patch("bot.live_multi.venue.read_public_market", return_value=_BOOK))
+        await self.worker._prices(None, state)
+        name = "WOO/USDT"
+        read.side_effect = VenueError("other venue")
+        switched = replace(state, holdings={name: replace(state.holdings[name], kind=3)})
+        self.assertEqual(await self.worker._prices(None, switched), {})
+        read.assert_awaited_with(None, pair=name, kind=3)
+
+    async def test_residual_depth_validates_time_symbol_volume_and_spread(self):
+        stamp = int(time.time())
+        data = dict(symbol="DOGEUSDT", bids=[[".95","12"]], asks=[[".96","8"]])
+        def serve(request):
+            self.assertEqual(request.method, "GET")
+            self.assertTrue(request.url.path.endswith("/depth"))
+            self.assertEqual(request.url.params["symbol"], "DOGEUSDT")
+            self.assertNotIn("X-MBX-APIKEY", request.headers)
+            return httpx.Response(200, headers={"Date": formatdate(stamp, usegmt=True)}, json=data)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
+            fresh = await read_residual_depth(client, _PAIR)
+            self.assertEqual((fresh.bid, fresh.ask, fresh.bid_quantity), (D(".95"), D(".96"), D(12)))
+            self.assertEqual(fresh.quote_expires_ms, stamp * 1000 + 10000)
+            for change in (dict(symbol="WOOUSDT"), dict(bids=[[".95","0"]]),
+                           dict(asks=[[".94","10"]]), dict(E=stamp*1000-11000)):
+                with self.subTest(change=change), patch.dict(data, change), self.assertRaises(VenueError):
+                    await read_residual_depth(client, _PAIR)
 
     async def test_buy_protective_sell_while_buy_paused_and_no_btc_ledger_orders(self):
         await self.worker.tick(None)

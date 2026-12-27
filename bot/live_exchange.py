@@ -360,6 +360,17 @@ async def read_public_market(
     """Read current quotes, displayed depth and rules on the selected venue."""
     instrument = _Instrument(pair, kind)
     rules, (depth, expires) = await asyncio.gather(_market_rules(client, instrument), _depth(client, instrument))
+    return _quoted(rules, depth, expires)
+
+
+async def read_residual_depth(client: httpx.AsyncClient, listing) -> MarketSnapshot:
+    """Refresh a public valuation only. Order checks still fetch the complete market."""
+    instrument = _Instrument(listing.market, listing.kind)
+    depth, expires = await _depth(client, instrument)
+    return _quoted(listing.rules, depth, expires)
+
+
+def _quoted(rules: MarketSnapshot, depth: dict, expires: int) -> MarketSnapshot:
     bid, bid_quantity = _best_level(depth, "bids")
     ask, ask_quantity = _best_level(depth, "asks")
     if bid > ask:

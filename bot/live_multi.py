@@ -10,7 +10,7 @@ from decimal import Decimal
 import httpx
 
 from . import live_exchange as venue
-from . import buy_selection, turbo_forecast
+from . import buy_selection, turbo_forecast, turbo_pair
 from . import dahono, live_aggressive, live_turbo, multi_risk, native_stops, profit_live, settled_risk
 from .combined_exit import MOMENTUM_EXIT, defer_momentum
 from .config import Settings
@@ -77,6 +77,7 @@ class MultiWorker(LiveWorker):
         self.start = now_ms()
         self.checked = None
         self.turbo_checked = None
+        self.turbo_model = None
         self.advisory = None
         self.stream = MarketStream()
         self.stream_task = None
@@ -506,7 +507,17 @@ class MultiWorker(LiveWorker):
 
         burst = row.get("trigger") == live_aggressive.TRIGGER or turbo
         context = row["context_ms"] if turbo else stamp
-        if burst:
+        paired = turbo and turbo_pair.enabled()
+        if paired:
+            if not check or not profit_live.enabled():
+                return skip("Turbo", "Pencatatan sinyal dan pembelajaran Turbo belum aktif.")
+            if self.turbo_model is None or self.turbo_model.cutoff != stamp:
+                self.turbo_model = await asyncio.to_thread(turbo_pair.fit, self.store, self.settings, stamp)
+            fitted = self.turbo_model
+            if fitted is None:
+                return skip("Turbo", "Bukti 3 dan 5 menit belum tersedia atau tidak mutakhir.")
+            check.training = fitted.summary
+        elif burst:
             fitted = await asyncio.to_thread(live_aggressive.fit, self.settings, context, now)
             if not fitted:
                 return skip("Model", "Model AI lokal belum siap atau data latih terlambat.")
@@ -543,9 +554,16 @@ class MultiWorker(LiveWorker):
         if check and turbo and len(minute_features) == 2 and book.bid > 0:
             spread = float(10000 * (book.ask / book.bid - 1))
             check.forecasts = turbo_forecast.score(frame, stamp, now, *minute_features, spread)
+
+        def verify_burst(limit):
+            args = (fitted, row, pair, book, history, limit, now, prediction)
+            if paired:
+                return turbo_pair.confirm(*args, minute_trigger=minute_trigger, minute_features=minute_features,
+                                          check=check, settings=self.settings)
+            return live_aggressive.confirm(*args, minute_trigger=minute_trigger, check=check)
+
         if burst:
-            qty = live_aggressive.confirm(fitted, row, pair, book, history, cap, now, prediction,
-                                          minute_trigger=minute_trigger, check=check)
+            qty = verify_burst(cap)
         else:
             qty = confirm(self.directory, self.settings, report, row, pair, book, history, cap, now,
                           cooldowns=cooldowns, prediction=prediction, check=check)
@@ -581,8 +599,7 @@ class MultiWorker(LiveWorker):
                 verified.update(trigger=minute_trigger, horizon_minutes=prediction["horizon_minutes"])
             rating = multi_risk.score(self.store, verified, cap, now, control.revision)
             if burst and rating["level"] == "medium" and cap > 6:
-                qty = live_aggressive.confirm(fitted, row, pair, book, history, Decimal(6), now, prediction,
-                                              minute_trigger=minute_trigger, check=check)
+                qty = verify_burst(Decimal(6))
             if not qty:
                 return skip("Risiko", check.reason if check else "Verifikasi ulang 6 USDT gagal.")
             if qty * book.ask * (1 + FEE_RESERVE) > Decimal(rating["cap_usdt"]):
@@ -619,11 +636,17 @@ class MultiWorker(LiveWorker):
             if turbo:
                 trigger = minute_trigger
                 reason = f"BUY {trigger} · 1m terverifikasi, konfirmasi AI 5m, keluar maksimal 5 menit."
+                if paired:
+                    reason = f"BUY {trigger} · prediksi 3 dan 5 menit lolos, keluar maksimal 5 menit."
                 until = min(until, report["ends_ms"] - prediction["horizon_minutes"] * 60_000)
             if now >= until or now - prediction["observed_ms"] > 25_000:
                 return skip("Waktu", "Sinyal atau prediksi kedaluwarsa.")
         if profit_live.enabled() and combined_enabled():
             now = now_ms()
+            if paired and (not frame or not 0 <= now - frame["observed"] <= 15_000
+                           or not all(now - 720_000 < (frame["models"].get(key) or {}).get("cutoff", 0) <= stamp
+                                      for key in ("3m", "1m"))):
+                return skip("Turbo", "Menunggu konfirmasi model biaya terbaru.")
             if now >= until:
                 return skip("Waktu", "Harga atau sinyal kedaluwarsa sebelum penilaian biaya.")
             gate = profit_live.inspect(self.store, frame, row, pair, book, history, minute_features,

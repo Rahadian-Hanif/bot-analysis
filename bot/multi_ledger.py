@@ -234,7 +234,37 @@ def _cooldowns(db, now: int) -> dict[str, int]:
     return until
 
 
-def _record_prediction(db, signal_ms, now, pilot_end_ms, prediction, *, burst=False):
+def _paired_turbo(trigger):
+    from . import turbo_pair
+    from .live_turbo import TRIGGERS
+    return trigger in TRIGGERS and turbo_pair.enabled()
+
+
+def _check_paired_prediction(prediction, signal_ms, market, cost):
+    """Check both exit points against the actual order before reserving any funds."""
+    pair = prediction.get("paired")
+    if (not isinstance(pair, dict) or pair.get("passed") is not True or pair.get("market") != market
+            or type(pair.get("signal")) is not int or pair["signal"] != signal_ms
+            or type(pair.get("cutoff")) is not int or not 0 <= signal_ms - pair["cutoff"] <= 12 * MINUTE
+            or type(pair.get("n")) is not int or pair["n"] != 15
+            or type(prediction.get("neighbors")) is not int or prediction["neighbors"] != pair["n"]
+            or any(type(pair.get(k)) is not int or not 3 <= pair[k] <= 15 for k in ("wins3", "wins5"))
+            or pair["wins5"] != prediction.get("wins")):
+        raise ValueError("Bukti Turbo 3 dan 5 menit belum lengkap atau tidak cocok dengan sinyal.")
+    metrics = ("net3", "net5", "median3", "median5", "path_net", "edge", "downside")
+    if (any(type(pair.get(k)) not in (float, int) or not isfinite(pair[k]) for k in metrics)
+            or min(pair["net3"], pair["net5"], pair["edge"], pair["path_net"]) <= 0
+            or pair["net5"] != prediction.get("estimated_net_usdt")
+            or pair["median5"] != prediction.get("median_net_usdt")
+            or not 0 <= pair["downside"] <= .03):
+        raise ValueError("Prediksi laba atau risiko Turbo 3 dan 5 menit tidak memenuhi syarat.")
+    low_risk = min(pair["wins3"], pair["wins5"]) >= 8 and pair["downside"] <= .015
+    if (type(pair.get("budget")) is not int or pair["budget"] not in (6, 8)
+            or (pair["budget"] == 8 and not low_risk) or not 0 < cost <= pair["budget"]):
+        raise ValueError("Nominal BUY melebihi batas bukti Turbo.")
+
+
+def _record_prediction(db, signal_ms, now, pilot_end_ms, prediction, *, burst, trigger, market, cost):
     from .adaptive_model import _NEIGHBORS
     from .combined_strategy import MIN_WINS
 
@@ -243,10 +273,15 @@ def _record_prediction(db, signal_ms, now, pilot_end_ms, prediction, *, burst=Fa
     horizon, wins = prediction.get("horizon_minutes"), prediction.get("wins")
     median, expected = prediction.get("median_net_usdt"), prediction.get("estimated_net_usdt")
     observed = prediction.get("observed_ms")
-    if (type(horizon) is not int or horizon not in COMBINED_STAGES
+    if _paired_turbo(trigger):
+        _check_paired_prediction(prediction, signal_ms, market, cost)
+        horizons = (5,)
+    else:
+        horizons = (15, 30, 60, 120) if burst else COMBINED_STAGES
+    if (type(horizon) is not int or horizon not in horizons
             or now + horizon * MINUTE > pilot_end_ms
             or type(wins) is not int or not (3 <= wins <= 15 if burst else MIN_WINS <= wins <= _NEIGHBORS)
-            or burst and (prediction.get("neighbors") != 15 or horizon not in (15, 30, 60, 120))
+            or burst and prediction.get("neighbors") != 15
             or type(observed) is not int or observed <= signal_ms or not 0 <= now - observed <= 25_000
             or any(type(n) not in (float, int) or not isfinite(n) for n in (median, expected))
             or expected <= 0 or (not burst and median <= 0)):
@@ -513,7 +548,8 @@ class Ledger:
             if prediction is not None:
                 if side != "BUY" or not combined_enabled():
                     raise ValueError("Prediksi hanya berlaku untuk BUY gabungan.")
-                _record_prediction(db, signal_ms, now, pilot_end_ms, prediction, burst=burst)
+                _record_prediction(db, signal_ms, now, pilot_end_ms, prediction, burst=burst,
+                                   trigger=trigger, market=market, cost=cost)
             return _order(_find(db, client_id))
 
     def authorize(self, client_id: str, now: int) -> str:
@@ -531,6 +567,12 @@ class Ledger:
                                         (row["signal_ms"],)).fetchone()
                     _check_buy(db, _read(db, now), live, now, row["signal_ms"], row["market"],
                                trigger=origin[0] if origin else None)
+                    if origin and _paired_turbo(origin[0]):
+                        # Never send a pre-upgrade reservation or a stale paired BUY.
+                        prediction = db.execute("""SELECT horizon_minutes,observed_ms FROM multi_entry_predictions
+                                                WHERE signal_ms=?""", (row["signal_ms"],)).fetchone()
+                        if not prediction or prediction[0] != 5 or not 0 <= now - prediction[1] <= 25_000:
+                            return "blocked"
                     multi_risk.check_cap(db, row["signal_ms"], row["market"], row["revision"], now,
                                          Decimal(row["price"]) * Decimal(row["quantity"]) * (1 + FEE_RESERVE))
             except ValueError:

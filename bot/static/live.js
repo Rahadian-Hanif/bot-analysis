@@ -62,6 +62,7 @@
   let strategyKey;
   let decisionKey;
   let selectionKey;
+  let turboPairKey;
 
   function text(name, value) {
     const node = field(name);
@@ -253,6 +254,61 @@
       : btcBuyNote);
   }
 
+  function renderTurboPair(model, n) {
+    const section = field("turbo-pair");
+    if (!section) return;
+    section.hidden = !model?.enabled;
+    if (section.hidden) return;
+    const key = JSON.stringify(model);
+    if (key === turboPairKey) return;
+    const state = {running: "Aktif", stale: "Data terlambat", waiting: "Menunggu data"}[model.status] || "Belum siap";
+    const status = field("turbo-pair-status");
+    status.dataset.state = model.status;
+    text("turbo-pair-status", state + (model.cutoff ? ` · Data hingga ${date(model.cutoff)} WIB` : ""));
+    text("turbo-pair-counts", `Hari ini · ${n(model.evaluated)} dinilai · ${n(model.qualified)} lolos model · ${n(model.blocked)} tertahan`);
+    const last = model.latest;
+    text("turbo-pair-latest", last ? `${last.market} · ${date(last.signal)} WIB` : "Menunggu kandidat Turbo.");
+    field("turbo-pair-forecast").hidden = !last;
+    if (last) {
+      for (const h of [3, 5]) {
+        pnl("turbo-pair-net" + h, last["net" + h]);
+        text("turbo-pair-wins" + h, last.n ? `${n(last["wins" + h])}/${n(last.n)} pembanding untung` : "Belum ada pembanding");
+      }
+      const budget = Number.isFinite(last.budget) ? ` · Nominal ${n(last.budget)} USDT` : "";
+      text("turbo-pair-exit", Number.isFinite(last.path_net)
+        ? `Estimasi bersih setelah biaya · ${netFormat.format(last.path_net)} USDT${budget}` : "Estimasi bersih belum tersedia.");
+      text("turbo-pair-neighbors", last.missed
+        ? `Di antara pembanding ada ${n(last.missed)} BUY yang pernah dilewati. ${n(last.continued)} tetap untung di kedua durasi dan ${n(last.faded)} kehilangan laba di menit ke-5.` : "");
+      const decision = last.passed ? "Lolos model" : "Tertahan";
+      text("turbo-pair-reason", last.reason ? `${decision} · ${last.reason}` : decision);
+    }
+    text("turbo-pair-training", `${n(model.trained)} sinyal latih dari ${n(model.markets)} pair dengan hasil pada kedua durasi.`);
+    text("turbo-pair-missed", model.missed
+      ? `${n(model.missed_wins)} dari ${n(model.missed)} BUY yang dilewati sempat untung di menit ke-3 atau ke-5 dalam simulasi.`
+      : "Belum ada BUY yang dilewati dengan hasil lengkap.");
+    text("turbo-pair-continuation", model.missed
+      ? `${n(model.continued)} untung di kedua durasi · ${n(model.faded)} untung di menit ke-3 lalu impas atau rugi di menit ke-5.` : "");
+    const examples = field("turbo-pair-examples");
+    examples.hidden = !model.examples?.length;
+    examples.replaceChildren(...(model.examples || []).slice(0, 3).map(row => {
+      const item = document.createElement("li");
+      const label = document.createElement("strong");
+      label.textContent = row.market;
+      detail(label, date(row.signal) + " WIB");
+      item.append(label);
+      for (const h of [3, 5]) {
+        const result = document.createElement("span");
+        const net = row["net" + h];
+        result.textContent = Number.isFinite(net) ? `${netFormat.format(net)} USDT` : "—";
+        result.dataset.pnl = net > 0 ? "gain" : net < 0 ? "loss" : "flat";
+        detail(result, h + " menit");
+        item.append(result);
+      }
+      return item;
+    }));
+    turboPairKey = key;
+  }
+
   function renderSelection(data, dahono) {
     field("selection").hidden = field("selection-link").hidden = !data;
     if (!data) return;
@@ -268,6 +324,7 @@
       text("selection-" + key, n(data[key]));
     }
     text("selection-minutes", `${n(data.minutes)} menit dengan pemeriksaan`);
+    renderTurboPair(data.turbo_pair, n);
     const near = dahono?.near;
     field("selection-near").hidden = !near;
     if (near) {
@@ -281,7 +338,7 @@
       text("selection-budget", `${offered}${usage} · ${n(dahono.calls)}/${n(dahono.limit)} panggilan hari ini${pacing}`);
     }
     const reasons = data.reasons || [], recent = data.recent || [];
-    const key = JSON.stringify([reasons, recent]);
+    const key = JSON.stringify([reasons, recent, data.turbo_pair?.enabled]);
     if (key === selectionKey) return;
     const node = (tag, value) => {
       const el = document.createElement(tag);
@@ -296,12 +353,24 @@
     }));
     field("selection-empty").hidden = recent.length > 0;
     field("selection-recent").hidden = field("selection-legend").hidden = !recent.length;
+    text("selection-legend", data.turbo_pair?.enabled
+      ? "Nomor menunjukkan urutan pemeriksaan dalam satu menit. AI Turbo menampilkan estimasi bersih dalam USDT dan jumlah pembanding untung. Persentase berasal dari model tambahan. Tanda — berarti prediksi belum tersedia."
+      : "Nomor menunjukkan urutan pemeriksaan dalam satu menit. Prediksi menampilkan estimasi imbal hasil bersih dan peluang untung setelah biaya. Tanda — berarti prediksi belum tersedia.");
     const states = {checking: "Diperiksa", rejected: "Ditolak", passed: "Lolos verifikasi",
       submitted: "Order dikirim", blocked: "Tertahan"};
-    const prediction = (minutes, score) => {
+    const prediction = (minutes, score, paired) => {
       const cell = document.createElement("div");
       const hasScore = Number.isFinite(score?.p) && Number.isFinite(score?.net);
       cell.append(node("small", `${minutes} menit`));
+      if (paired) {
+        const net = paired["net" + minutes];
+        const result = node("b", Number.isFinite(net) ? `${netFormat.format(net)} USDT` : "—");
+        result.dataset.pnl = net > 0 ? "gain" : net < 0 ? "loss" : "flat";
+        cell.append(result);
+        if (paired.n) cell.append(node("small", `${n(paired["wins" + minutes])}/${n(paired.n)} untung`));
+        if (score?.veto) cell.append(node("small", "Veto model tambahan"));
+        return cell;
+      }
       if (!hasScore) {
         cell.append(node("span", "—"));
         return cell;
@@ -326,7 +395,7 @@
         ? orderLabels[item.order_status] : item.reason;
       if (reason) decision.append(node("small", reason));
       if (item.opinion) decision.append(node("small", "Pendapat kedua · " + opinion(item.opinion, item.latency)));
-      li.append(market, decision, prediction(3, item.m3), prediction(5, item.m5));
+      li.append(market, decision, prediction(3, item.m3, item.paired), prediction(5, item.m5, item.paired));
       return li;
     }));
     selectionKey = key;

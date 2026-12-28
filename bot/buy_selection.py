@@ -47,6 +47,7 @@ class Check:
     status: str = "checking"
     forecasts: dict | None = None
     near: dict | None = None
+    training: dict | None = None
 
     def begin(self, store, now, skipped):
         with store._write() as db:
@@ -69,6 +70,8 @@ class Check:
         if self.status == "checking":
             self.reject(self.stage, "Pemeriksaan terputus. Menunggu sinyal baru.", stop=True)
         forecasts = dict(self.forecasts or {}, advisory=self.near) if self.near else self.forecasts
+        if self.training is not None:
+            forecasts = dict(forecasts or {}, pair_training=self.training)
         with store._write() as db:
             db.execute("""UPDATE multi_buy_checks SET trigger=?,status=?,stage=?,reason=?,forecasts=?
                           WHERE signal=? AND market=? AND status='checking'""",
@@ -78,6 +81,7 @@ class Check:
 
 def report(store, now):
     from .multi_ledger import _day
+    from . import turbo_pair
     start = (now + 25_200_000) // 86_400_000 * 86_400_000 - 25_200_000
     with closing(store._connect(read_only=True)) as db:
         db.execute("BEGIN")
@@ -99,6 +103,7 @@ def report(store, now):
                            LEFT JOIN multi_orders o ON o.signal_ms=c.signal AND o.market=c.market AND o.side='BUY'
                            WHERE c.signal>=? ORDER BY c.signal DESC,c.rank DESC LIMIT 25""", (start-1,)).fetchall()
         opinions = dahono.near_results(db, start, now=now) if dahono.enabled() else {}
+        paired = turbo_pair.report(db, start, now) if turbo_pair.enabled() else None
     recent = []
     for row in rows:
         check = dict(row)
@@ -108,7 +113,8 @@ def report(store, now):
             check.update(status="submitted", stage="Order", reason="Status order " + check["order_status"])
         elif check["status"] == "checking" and now > check["signal"] + MINUTE:
             check.update(status="blocked", reason="Jendela pemeriksaan berakhir tanpa konfirmasi.")
-        recent.append(dict(**check, m3=scores.get("m3"), m5=scores.get("m5"),
+        recent.append(dict(**check, m3=scores.get("m3"), m5=scores.get("m5"), paired=scores.get("paired"),
                            opinion=opinion.get("result"), latency=opinion.get("latency")))
     keys = ("checked", "minutes", "extra", "passed", "rejected", "orders", "offered")
-    return dict(zip(keys, stats), limit=LIMIT, day=_day(now), reasons=[dict(r) for r in reasons], recent=recent)
+    return dict(zip(keys, stats), limit=LIMIT, day=_day(now), reasons=[dict(r) for r in reasons],
+                recent=recent, turbo_pair=paired)

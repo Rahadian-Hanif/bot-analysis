@@ -131,6 +131,8 @@ def read_hold(db, state) -> Hold:
                 policy = db.execute("""SELECT trigger,exit_policy,defer_until_ms FROM multi_combined_entries
                                        WHERE signal_ms=?""", (state.last_signal_ms,)).fetchone()
             horizon = None
+            from .live_turbo import TRIGGERS
+            turbo = bool(policy and policy[0] in TRIGGERS)
             if policy:
                 row = db.execute("""SELECT minutes,pilot_end_ms,note,net FROM multi_long_hold_events
                                     WHERE signal_ms=? ORDER BY minutes DESC LIMIT 1""",
@@ -139,12 +141,11 @@ def read_hold(db, state) -> Hold:
                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='multi_entry_predictions'").fetchone():
                     prediction = db.execute("SELECT horizon_minutes FROM multi_entry_predictions WHERE signal_ms=?",
                                             (state.last_signal_ms,)).fetchone()
-                    if prediction and prediction[0] in COMBINED_STAGES:
+                    if prediction and (prediction[0] in COMBINED_STAGES or (turbo and prediction[0] == 5)):
                         horizon = prediction[0]
             minutes, end, note, net = row
             # Keep the original schema and recover a short deadline even after restart.
-            from .live_turbo import TRIGGERS
-            if policy and policy[0] in TRIGGERS:
+            if turbo:
                 return Hold(5, end, "Evaluasi menit ke-3, keluar maksimal menit ke-5.",
                             trigger=policy[0], exit_policy="fast", horizon_minutes=horizon)
             active = (eligible and minutes == 30 and net is not None and Decimal(net) <= 0

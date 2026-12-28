@@ -13,14 +13,22 @@ from statistics import fmean, median
 
 from . import adaptive_aggressive_model, combined_strategy, live_turbo, profit_live
 from .buy_diagnostics import _ro
+from .candle_cache import _valid as valid_window
 from .full_universe import eligible
 from .horizon_rules import safe_size
+from .missed_features import _describe, signal_dynamics
 from .profit_model import MINUTE, WINDOW, bucket, entry_cost
+from .scanner_activity import ActivityCandle
 from .scanner_strategy import _fresh
 from .training_strategy import BAR_MS
 
 _K = 15
 _ZERO = Decimal(0)
+# Fixed units, independent of future data or P&L. One-minute price and activity,
+# five-minute price, acceleration, activity growth, and volatility respectively.
+# Price units are percentage points. Volume uses log1p to bound large ratios.
+_SCALES = (.50, .70, 1., 1., .70, .50)
+_WEIGHTS = (2, 2, 1, 2, 2, 1)
 # Same entry, venue, features, fees and notional. No proxy candles or unpriced exits.
 _PAIRS = """
 SELECT a.market,a.signal,a.cell,a.cost,a.net,b.net,a.entry,a.observed
@@ -41,7 +49,27 @@ def enabled():
 
 
 def _numbers(values):
-    return all(type(v) in (int, float) and isfinite(v) for v in values)
+    try:
+        return all(type(v) in (int, float) and isfinite(v) for v in values)
+    except OverflowError:
+        return False
+
+
+def _pattern(history, context, change, volume):
+    """Capture even vetoed surges using only the last fully closed 5m window."""
+    if (not history or not valid_window(history, context + 1)
+            or not all(isinstance(bar, ActivityCandle) for bar in history)):
+        return None
+    try:
+        dynamics = signal_dynamics(history)
+        if not dynamics:
+            return None
+        x = _describe(history[-21:])
+        values = (change, log1p(volume), x["momentum_5_pct"], dynamics["accel_5_pp"],
+                  log1p(dynamics["volume_growth_ratio"]), x["volatility_pct"])
+        return values if _numbers(values) else None
+    except (ArithmeticError, KeyError, TypeError, ValueError):
+        return None
 
 
 @dataclass(frozen=True)
@@ -76,12 +104,15 @@ def _history(store, path, cutoff, settings):
         return None
     with closing(store._connect(read_only=True)) as db:
         checks = db.execute("""
-            SELECT signal,market,trigger,status,json_extract(forecasts,'$.pair_features')
+            SELECT signal,market,trigger,status,json_extract(forecasts,'$.pair_features'),
+                   json_extract(forecasts,'$.paired.cell')
             FROM multi_buy_checks WHERE signal>=? AND signal<? AND observed BETWEEN signal+1 AND signal+60000
               AND status IN ('rejected','passed')
               AND stage NOT IN ('Verifikasi','Daftar pasar','Candle 1 menit','Turbo','Model')
+              AND (stage!='Pasar' OR json_type(forecasts,'$.pair_features')='array')
             ORDER BY signal DESC LIMIT 24000""", (start, cutoff - 5 * MINUTE)).fetchall()
-    labels = {(t, m): (k, status, raw) for t, m, k, status, raw in checks if k in live_turbo.TRIGGERS}
+    labels = {(t, m): (k, status, raw, cell) for t, m, k, status, raw, cell in checks
+              if k in live_turbo.TRIGGERS}
     samples, last = [], {}
     for market, signal, cell, cost, net3, net5, entry, observed in rows:
         key = (signal, market)
@@ -89,15 +120,19 @@ def _history(store, path, cutoff, settings):
                 or type(observed) is not int or not isinstance(cell, str) or not _numbers((cost, net3, net5))
                 or not 0 < cost <= 120 or min(net3, net5) < -8):
             continue
-        trigger, status, raw = labels[key]
+        trigger, status, raw, worker_cell = labels[key]
+        # The spread may change between two quotes, the closed candle must match.
+        if worker_cell is not None and (not isinstance(worker_cell, str) or worker_cell[:4] != cell[:4]):
+            continue
         try:
             quote = json.loads(entry)
             if (Decimal(quote["order_limit_usdt"]) != 8
                     or not all(Decimal(quote[k]).is_finite() and Decimal(quote[k]) > 0
                                for k in ("ask", "ask_volume_usdt"))):
                 continue
-            features = tuple(json.loads(raw)) if raw else None
-            if features is not None and (len(features) != 6 or not _numbers(features)):
+            features = tuple(json.loads(raw)) if raw is not None else None
+            if features is not None and (len(features) != len(_SCALES) or not _numbers(features)
+                                         or min(features[1], features[4], features[5]) < 0):
                 continue
         except (TypeError, KeyError, ArithmeticError, ValueError):
             continue
@@ -138,8 +173,9 @@ class PairModel:
     def summary(self):
         examples = [dict(market=s.market, signal=s.signal, net3=s.net3, net5=s.net5)
                     for s in self.samples if s.missed and max(s.net3, s.net5) > 0][:3]
+        rich = sum(s.features is not None for s in self.samples)
         return dict(cutoff=self.cutoff, trained=len(self.samples), markets=len({s.market for s in self.samples}),
-                    examples=examples, **_missed(self.samples))
+                    pattern=dict(rich=rich, legacy=len(self.samples)-rich), examples=examples, **_missed(self.samples))
 
     def neighbors(self, trigger, cell, cost, features):
         # Legacy observations know the closed minute's momentum & volume buckets,
@@ -148,8 +184,12 @@ class PairModel:
             gap = abs(s.cost - cost) / 20
             gap += .35 * abs(int(s.cell[-1]) - int(cell[-1]))
             if s.features is None:
-                return gap + .75
-            return gap + fmean(min(2., abs(a-b)) for a, b in zip(features, s.features))
+                # Bucket-only history remains a fallback when there are too few
+                # close matches. Missing detail must not count as a perfect match.
+                return gap + 1.5
+            difference = sum(weight * min(2., abs(a-b) / scale)
+                             for a, b, scale, weight in zip(features, s.features, _SCALES, _WEIGHTS))
+            return gap + difference / sum(_WEIGHTS)
 
         nearby = [s for s in self.samples if s.trigger == trigger and s.cell[:-1] == cell[:-1]
                   and len(s.cell) == 5 and s.cell[-1] in "012"]
@@ -167,6 +207,8 @@ class PairModel:
     def predict(self, market, trigger, cell, cost, features, cap):
         rows = self.neighbors(trigger, cell, cost, features)
         result = dict(market=market, signal=self.cutoff, cutoff=self.cutoff, n=len(rows),
+                      rich=sum(s.features is not None for s in rows), cost_bps=cost, cell=cell,
+                      neighbor_ids=[(s.market, s.signal) for s in rows],
                       wins3=0, wins5=0, net3=None, net5=None, path_net=None, budget=None,
                       passed=False, reason="Belum ada 15 pembanding lengkap di kedua durasi.", **_missed(rows))
         # Historical P&L is net of fees. Penalize only additional current friction.
@@ -214,12 +256,18 @@ def confirm(fitted, row, pair, book, history, cap, now, prediction, *, minute_tr
             or row.get("horizon_minutes") != 5 or signal != now // MINUTE * MINUTE - 1
             or fitted.cutoff != signal or row.get("context_ms") != context):
         return reject("Turbo", "Sinyal atau model 3/5 menit belum cocok.")
-    if (not 0 < cap <= 8 or not eligible(pair, cap) or not _fresh(book, now)
-            or not book.account_can_trade):
-        return reject("Pasar", "Harga, izin spot atau nominal tidak valid.")
     if (not minute_features or len(minute_features) != 2 or not _numbers(minute_features)
             or minute_features[0] < .20 or minute_features[1] < 2):
         return reject("Candle 1 menit", "Lonjakan harga atau volume belum terkonfirmasi.")
+    change, volume = minute_features
+    features = _pattern(history, context, change, volume)
+    if features is None:
+        # Keep invalid candles out of the training set, even as legacy samples.
+        return reject("Turbo", "Pola lonjakan belum lengkap atau candle tidak valid.")
+    check.forecasts = dict(check.forecasts or {}, pair_features=features)
+    if (not 0 < cap <= 8 or not eligible(pair, cap) or not _fresh(book, now)
+            or not book.account_can_trade):
+        return reject("Pasar", "Harga, izin spot atau nominal tidak valid.")
     x = adaptive_aggressive_model.setup(history, context, minute_context=True, check=check)
     if not x:
         return _ZERO
@@ -232,16 +280,12 @@ def confirm(fitted, row, pair, book, history, cap, now, prediction, *, minute_tr
         if not adaptive_aggressive_model._complete(dict(x, trigger=minute_trigger,
                                                         spread_pct=float(100 * (1 - book.bid/book.ask)))):
             return reject("Turbo", "Konteks harga atau volume belum lengkap.")
-        change, volume = minute_features
-        features = (change, log1p(volume), x["momentum_5_pct"], x["accel_5_pp"],
-                    log1p(x["volume_growth_ratio"]), x["volatility_pct"])
-        if not _numbers(features):
-            return reject("Turbo", "Indikator momentum tidak valid.")
         cell = bucket(change, volume, quote["spread"])
         verdict = fitted.predict(pair.market, minute_trigger, cell, quote["cost"], features, cap)
     except (KeyError, TypeError, ArithmeticError, ValueError):
         return reject("Turbo", "Bukti 3 dan 5 menit tidak valid.")
-    check.forecasts = dict(check.forecasts or {}, paired=verdict, pair_features=features)
+    verdict.update(change_pct=change, volume_ratio=volume, observed_ms=now)
+    check.forecasts["paired"] = verdict
     if not verdict["passed"]:
         near = None
         if verdict["n"] == _K:
@@ -261,19 +305,22 @@ def confirm(fitted, row, pair, book, history, cap, now, prediction, *, minute_tr
 
 def report(db, start, now):
     """Show the actual worker snapshot and verdicts, not an API-side retraining."""
-    count, passed = db.execute("""
-        SELECT count(*),coalesce(sum(json_extract(forecasts,'$.paired.passed')=1),0)
-        FROM multi_buy_checks WHERE signal>=? AND json_type(forecasts,'$.paired')='object'
-        """, (start-1,)).fetchone()
+    count, passed, captured = db.execute("""
+        SELECT count(*) FILTER(WHERE json_type(forecasts,'$.paired')='object'),
+               count(*) FILTER(WHERE json_extract(forecasts,'$.paired.passed')=1),
+               count(*) FILTER(WHERE json_array_length(forecasts,'$.pair_features')=?)
+        FROM multi_buy_checks WHERE signal>=? AND signal<?
+        """, (len(_SCALES), start-1, now)).fetchone()
 
     def latest(field):
         row = db.execute("""SELECT json_extract(forecasts,?) FROM multi_buy_checks
-                            WHERE signal>=? AND json_type(forecasts,?)='object'
+                            WHERE signal>=? AND signal<? AND json_type(forecasts,?)='object'
                             ORDER BY signal DESC,rank DESC LIMIT 1""",
-                         (field, now-86400000, field)).fetchone()
+                         (field, now-86400000, now, field)).fetchone()
         return json.loads(row[0]) if row else None
 
     summary = latest("$.pair_training") or {}
+    summary.setdefault("pattern", {})["captured"] = captured
     cutoff = summary.get("cutoff")
     status = "waiting"
     if cutoff and summary["trained"] >= _K:

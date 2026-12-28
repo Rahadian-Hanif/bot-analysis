@@ -14,7 +14,7 @@ from decimal import Decimal, InvalidOperation
 from math import isfinite
 from pathlib import Path
 
-from . import dahono, multi_risk, native_stops, profit_live, settled_risk
+from . import dahono, multi_risk, native_stops, profit_live, settled_risk, turbo_exit
 from .horizon_rules import enabled as opportunities_enabled
 from .live_exchange import MarketSnapshot, OrderReport
 from .live_store import (
@@ -67,6 +67,7 @@ _SCHEMA = (
         horizon_minutes INTEGER NOT NULL, wins INTEGER NOT NULL,
         median_net_usdt REAL NOT NULL, estimated_net_usdt REAL NOT NULL, observed_ms INTEGER NOT NULL
     )""",
+    turbo_exit.SCHEMA,
     """CREATE TABLE IF NOT EXISTS multi_deferred (
         client_id TEXT PRIMARY KEY REFERENCES multi_orders(client_id),
         quantity TEXT NOT NULL, cost TEXT NOT NULL, realized TEXT NOT NULL,
@@ -550,6 +551,8 @@ class Ledger:
                     raise ValueError("Prediksi hanya berlaku untuk BUY gabungan.")
                 _record_prediction(db, signal_ms, now, pilot_end_ms, prediction, burst=burst,
                                    trigger=trigger, market=market, cost=cost)
+                if _paired_turbo(trigger) and turbo_exit.enabled():
+                    db.execute("INSERT INTO multi_turbo_exits(signal_ms) VALUES(?)", (signal_ms,))
             return _order(_find(db, client_id))
 
     def authorize(self, client_id: str, now: int) -> str:

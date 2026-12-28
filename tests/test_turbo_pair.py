@@ -108,6 +108,16 @@ class HistoryTests(unittest.TestCase):
         self.prices.commit()
         self.checks.commit()
 
+    def test_unverified_listing_and_contradictory_candles_excluded(self):
+        self.checks.execute("UPDATE multi_buy_checks SET stage='Pasar',forecasts=NULL")
+        self.checks.commit()
+        self.assertFalse(tp.fit(self.store, self.cfg, T).samples)
+        for cell, expected in (("1.1.1", 0), ("2.1.2", 1)):
+            raw = json.dumps(dict(paired=dict(cell=cell), pair_features=FEATURES))
+            self.checks.execute("UPDATE multi_buy_checks SET forecasts=?", (raw,))
+            self.checks.commit()
+            self.assertEqual(len(tp.fit(self.store, self.cfg, T).samples), expected)
+
     def test_only_complete_aligned_exits_without_lookahead_or_duplicate_rally(self):
         self.add("HOME", T-10*MIN)
         self.add("LATE", T-11*MIN, measured=T)

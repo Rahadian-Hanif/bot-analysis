@@ -39,10 +39,17 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px 24px;
+}
+#trading-turbo-pair :is(.turbo-pair-grid, .turbo-review) {
   margin-top: 14px;
   padding-top: 14px;
   border-top: 1px solid var(--border);
 }
+#trading-turbo-veto .table-scroll { margin-top: 10px; max-width: 100%; overflow-x: auto; }
+#trading-turbo-veto table { width: 100%; min-width: 690px; font-size: .82rem; }
+#trading-turbo-veto th[scope="row"] { color: inherit; font-weight: 600; text-align: left; }
+#trading-turbo-veto :is(td, th):not(:first-child) { text-align: right; }
+#trading-turbo-veto small { display: block; color: var(--muted); font-size: .75rem; }
 #trading-turbo-pair .turbo-pair-values {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));

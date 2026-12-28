@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/static/dashboard.css?v=25">
   <link rel="stylesheet" href="/static/live_diagnostics.css?v=3">
   <link rel="stylesheet" href="/static/live_risk.css?v=1">
-  <link rel="stylesheet" href="/static/live_profit.css?v=3">
+  <link rel="stylesheet" href="/static/live_profit.css?v=4">
   <link rel="stylesheet" href="/static/live_surge.css?v=1">
   <link rel="stylesheet" href="/static/live_radar.css?v=1">
   <link rel="stylesheet" href="/static/live_continuation.css?v=1">
@@ -42,7 +42,7 @@
   <script src="/static/signal_quality.js?v=1" defer></script>
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
-  <script src="/static/live.js?v=25" defer></script>
+  <script src="/static/live.js?v=26" defer></script>
   <script src="/static/live_risk.js?v=1" defer></script>
   <script src="/static/live_surge.js?v=1" defer></script>
   <script src="/static/live_radar.js?v=1" defer></script>
@@ -1597,12 +1597,13 @@
               <h4>Penilaian terakhir</h4>
               <p id="trading-turbo-pair-latest"></p>
               <div id="trading-turbo-pair-forecast" hidden>
+                <p id="trading-turbo-pair-motion" class="subtle" hidden></p>
                 <dl class="turbo-pair-values" aria-label="Estimasi laba rugi bersih setelah biaya">
                   <div><dt>3 menit</dt><dd id="trading-turbo-pair-net3"></dd><dd class="subtle" id="trading-turbo-pair-wins3"></dd></div>
                   <div><dt>5 menit</dt><dd id="trading-turbo-pair-net5"></dd><dd class="subtle" id="trading-turbo-pair-wins5"></dd></div>
                 </dl>
                 <p id="trading-turbo-pair-exit"></p>
-                <p class="subtle">Simulasi keluar pada menit ke-3 jika belum untung, atau menit ke-5 jika sudah untung.</p>
+                <p class="subtle">Simulasi dasar memakai hasil menit ke-3 jika belum untung, atau menit ke-5 jika sudah untung.</p>
                 <p class="subtle" id="trading-turbo-pair-neighbors"></p>
                 <p id="trading-turbo-pair-reason"></p>
               </div>
@@ -1610,11 +1611,37 @@
             <div>
               <h4>Belajar dari BUY yang dilewati</h4>
               <p id="trading-turbo-pair-training" class="subtle"></p>
+              <p id="trading-turbo-pair-pattern" hidden></p>
               <p id="trading-turbo-pair-missed"></p>
               <p id="trading-turbo-pair-continuation" class="subtle"></p>
               <ol id="trading-turbo-pair-examples" aria-label="Contoh simulasi BUY yang dilewati setelah biaya"></ol>
             </div>
           </div>
+          <section class="turbo-review" id="trading-turbo-exit" aria-labelledby="trading-turbo-exit-title" hidden>
+            <div class="panel-heading">
+              <h4 id="trading-turbo-exit-title">Adaptive Exit · Turbo live</h4>
+              <span id="trading-turbo-exit-status" class="subtle"></span>
+            </div>
+            <p id="trading-turbo-exit-detail"></p>
+            <p id="trading-turbo-exit-rule" class="subtle" hidden>Di menit ke-3, bot bisa menunggu jika rugi bersih maksimal 0,5%, bid terus naik, volume jual cukup, stop aktif, dan prediksi 5 menit saat BUY positif. Bot meminta SELL saat kembali untung, syarat gagal, atau paling lambat menit ke-5. Proteksi tetap didahulukan.</p>
+          </section>
+          <section class="turbo-review" id="trading-turbo-veto" aria-labelledby="trading-turbo-veto-title" hidden>
+            <h4 id="trading-turbo-veto-title">Evaluasi veto BUY · AI Turbo dan model tambahan</h4>
+            <p id="trading-turbo-veto-summary"></p>
+            <div id="trading-turbo-veto-results" hidden>
+              <div class="table-scroll" tabindex="0" role="region" aria-label="Hasil simulasi setelah biaya per kelompok veto">
+                <table>
+                  <thead><tr>
+                    <th scope="col">Veto tercatat</th><th scope="col">Sinyal</th>
+                    <th scope="col">Untung 3 mnt</th><th scope="col">Untung 5 mnt</th>
+                    <th scope="col">Untung simulasi dasar</th><th scope="col">Neto dasar (USDT)</th>
+                  </tr></thead>
+                  <tbody id="trading-turbo-veto-rows"></tbody>
+                </table>
+              </div>
+              <p class="subtle">Angka menunjukkan jumlah yang untung dari sinyal terukur. Simulasi dasar memakai 8 USDT per BUY setelah biaya dan aturan 3/5 menit, tanpa Adaptive Exit. Hasil simulasi terpisah dari transaksi riil.</p>
+            </div>
+          </section>
         </section>
         <div class="selection-summary">
           <div>

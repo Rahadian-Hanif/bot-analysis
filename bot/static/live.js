@@ -254,12 +254,61 @@
       : btcBuyNote);
   }
 
-  function renderTurboPair(model, n) {
+  function renderTurboExit(exit, n) {
+    field("turbo-exit").hidden = !exit;
+    if (!exit) return;
+    field("turbo-exit-rule").hidden = !exit.enabled;
+    const active = exit.enabled && exit.active;
+    const status = !exit.enabled ? "Nonaktif" : active ? "Menunggu pemulihan" : "Aktif";
+    text("turbo-exit-status", `${status} · ${n(exit.started_today)} kali menunggu hari ini`);
+    const time = active && exit.deadline_ms ? `Batas SELL ${date(exit.deadline_ms)} WIB`
+      : exit.latest_ms ? `Terakhir ${date(exit.latest_ms)} WIB` : "";
+    text("turbo-exit-detail", [exit.market, time, exit.note].filter(Boolean).join(" · "));
+  }
+
+  function renderTurboVeto(veto, n) {
+    field("turbo-veto").hidden = !veto;
+    if (!veto) return;
+    const unavailable = veto.status === "unavailable";
+    const summary = veto.total
+      ? `${n(veto.total)} sinyal · ${n(veto.blocked_after_pass)} lolos AI Turbo tetapi diveto model tambahan · ${n(veto.unknown)} penilaian tidak lengkap`
+      : unavailable ? "" : "Menunggu penilaian Turbo.";
+    text("turbo-veto-summary", [veto.day && `${veto.day} WIB`, summary,
+      unavailable && "Hasil simulasi belum tersedia."].filter(Boolean).join(" · "));
+    field("turbo-veto-results").hidden = !veto.total;
+    if (!veto.total) return;
+    const labels = {paired: "AI Turbo saja", additional: "Model tambahan saja", both: "Keduanya",
+      neither: "Tanpa veto", unknown: "Data tidak lengkap"};
+    const ratio = (wins, count) => !unavailable && count ? `${n(wins)}/${n(count)}` : "—";
+    field("turbo-veto-rows").replaceChildren(...veto.groups.map(group => {
+      const row = document.createElement("tr");
+      const heading = document.createElement("th");
+      heading.scope = "row";
+      heading.textContent = labels[group.id] || labels.unknown;
+      row.append(heading);
+      const cell = value => {
+        const td = document.createElement("td");
+        td.textContent = value;
+        row.append(td);
+        return td;
+      };
+      cell(n(group.count));
+      cell(ratio(group.wins3, group.count3));
+      cell(ratio(group.wins5, group.count5));
+      const base = cell(ratio(group.wins, group.complete));
+      if (!unavailable && group.complete) detail(base, `${n(group.losses)} rugi · ${n(group.flat)} impas`);
+      const net = !unavailable && group.complete ? group.net : null;
+      cell(Number.isFinite(net) ? netFormat.format(net) : "—").dataset.pnl = net > 0 ? "gain" : net < 0 ? "loss" : "flat";
+      return row;
+    }));
+  }
+
+  function renderTurboPair(model, n, exit, veto) {
     const section = field("turbo-pair");
     if (!section) return;
     section.hidden = !model?.enabled;
     if (section.hidden) return;
-    const key = JSON.stringify(model);
+    const key = JSON.stringify([model, exit, veto]);
     if (key === turboPairKey) return;
     const state = {running: "Aktif", stale: "Data terlambat", waiting: "Menunggu data"}[model.status] || "Belum siap";
     const status = field("turbo-pair-status");
@@ -270,6 +319,12 @@
     text("turbo-pair-latest", last ? `${last.market} · ${date(last.signal)} WIB` : "Menunggu kandidat Turbo.");
     field("turbo-pair-forecast").hidden = !last;
     if (last) {
+      const motion = [];
+      if (Number.isFinite(last.change_pct)) motion.push(`Harga 1 menit ${n(last.change_pct)}%`);
+      if (Number.isFinite(last.volume_ratio)) motion.push(`volume ${n(last.volume_ratio)}×`);
+      if (last.n && Number.isInteger(last.rich)) motion.push(`${n(last.rich)}/${n(last.n)} pembanding dengan data rinci`);
+      field("turbo-pair-motion").hidden = !motion.length;
+      text("turbo-pair-motion", motion.join(" · "));
       for (const h of [3, 5]) {
         pnl("turbo-pair-net" + h, last["net" + h]);
         text("turbo-pair-wins" + h, last.n ? `${n(last["wins" + h])}/${n(last.n)} pembanding untung` : "Belum ada pembanding");
@@ -283,6 +338,11 @@
       text("turbo-pair-reason", last.reason ? `${decision} · ${last.reason}` : decision);
     }
     text("turbo-pair-training", `${n(model.trained)} sinyal latih dari ${n(model.markets)} pair dengan hasil pada kedua durasi.`);
+    const pattern = model.pattern;
+    field("turbo-pair-pattern").hidden = !pattern;
+    if (pattern) {
+      text("turbo-pair-pattern", `Pola lonjakan · ${n(pattern.rich)} contoh latih dengan data rinci, ${n(pattern.legacy)} dengan data dasar. Hari ini ${n(pattern.captured)} sinyal direkam rinci, termasuk yang tertahan sebelum penilaian.`);
+    }
     text("turbo-pair-missed", model.missed
       ? `${n(model.missed_wins)} dari ${n(model.missed)} BUY yang dilewati sempat untung di menit ke-3 atau ke-5 dalam simulasi.`
       : "Belum ada BUY yang dilewati dengan hasil lengkap.");
@@ -306,6 +366,8 @@
       }
       return item;
     }));
+    renderTurboExit(exit, n);
+    renderTurboVeto(veto, n);
     turboPairKey = key;
   }
 
@@ -324,7 +386,7 @@
       text("selection-" + key, n(data[key]));
     }
     text("selection-minutes", `${n(data.minutes)} menit dengan pemeriksaan`);
-    renderTurboPair(data.turbo_pair, n);
+    renderTurboPair(data.turbo_pair, n, data.adaptive_exit, data.veto);
     const near = dahono?.near;
     field("selection-near").hidden = !near;
     if (near) {
@@ -647,7 +709,10 @@
       const recovery = multi.recovery_enabled
         ? "Adaptive Recovery dapat memperpanjang sekali dari menit 15 ke 30 jika estimasi rugi paling banyak 0,5% dan tren naik. "
         : "";
-      text("hold-policy", maximum === 5 ? "Turbo · Dynamic Trailing Stop aktif. Tanpa perpanjangan."
+      const turboPolicy = multi.selection?.adaptive_exit?.enabled
+        ? "Turbo · Dynamic Trailing Stop dan Adaptive Exit aktif. Batas SELL tetap 5 menit."
+        : "Turbo · Dynamic Trailing Stop aktif. Tanpa perpanjangan.";
+      text("hold-policy", maximum === 5 ? turboPolicy
         : recovery + `Adaptive Hold · Perpanjangan lain memerlukan tren naik dan estimasi laba bersih positif. Batas akhir ${maximum} menit. SELL bisa terjadi lebih awal.`);
     }
     field("hold-note").hidden = !adaptive || !opened || !multi.hold_note;

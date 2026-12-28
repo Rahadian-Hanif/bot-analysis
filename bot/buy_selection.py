@@ -81,7 +81,7 @@ class Check:
 
 def report(store, now):
     from .multi_ledger import _day
-    from . import turbo_pair
+    from . import turbo_exit, turbo_pair, turbo_veto
     start = (now + 25_200_000) // 86_400_000 * 86_400_000 - 25_200_000
     with closing(store._connect(read_only=True)) as db:
         db.execute("BEGIN")
@@ -117,4 +117,5 @@ def report(store, now):
                            opinion=opinion.get("result"), latency=opinion.get("latency")))
     keys = ("checked", "minutes", "extra", "passed", "rejected", "orders", "offered")
     return dict(zip(keys, stats), limit=LIMIT, day=_day(now), reasons=[dict(r) for r in reasons],
-                recent=recent, turbo_pair=paired)
+                recent=recent, turbo_pair=paired, adaptive_exit=turbo_exit.report(store, now),
+                veto=turbo_veto.report(store, now) if turbo_pair.enabled() else None)

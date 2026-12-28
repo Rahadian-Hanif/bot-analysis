@@ -13,6 +13,7 @@ MOMENTUM = "Turbo Momentum"
 BREAKOUT = "Early Breakout"
 REENTRY = "Re-entry"
 TRIGGERS = (MOMENTUM, BREAKOUT, REENTRY)
+REVIEW_EXIT = "Evaluasi Turbo 3 menit · laba bersih belum positif."
 RULES = (
     ("turbo", MOMENTUM, "1 menit ≥0,20%, volume naik ≥2× median 5 menit sebelumnya. "
      "Konfirmasi AI dari 100 candle 5 menit tertutup, impas ≤1,20%, veto SELL."),
@@ -140,5 +141,5 @@ def protective_exit(state, bid, now, net):
     if now >= state.opened_ms + 5 * MINUTE:
         return "Batas pegang Turbo 5 menit."
     if now >= state.opened_ms + 3 * MINUTE and (net is None or net <= 0):
-        return "Evaluasi Turbo 3 menit · laba bersih belum positif."
+        return REVIEW_EXIT
     return None

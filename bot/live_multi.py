@@ -10,7 +10,7 @@ from decimal import Decimal
 import httpx
 
 from . import live_exchange as venue
-from . import buy_selection, turbo_forecast, turbo_pair
+from . import buy_selection, turbo_exit, turbo_forecast, turbo_pair
 from . import dahono, live_aggressive, live_turbo, multi_risk, native_stops, profit_live, settled_risk
 from .combined_exit import MOMENTUM_EXIT, defer_momentum
 from .config import Settings
@@ -70,6 +70,7 @@ class MultiWorker(LiveWorker):
         self.adaptive = adaptive_enabled()
         self.ledger = Ledger(store.path)
         self.ledger.initialize()
+        self.turbo_recovery = turbo_exit.Recovery(store)
         self.risk_tiers = settled_risk.mode() == "tiered"
         native_stops.enabled()  # Validate settings before accepting a live signal.
         self.stops = native_stops.NativeStops(self)
@@ -272,9 +273,12 @@ class MultiWorker(LiveWorker):
         self.exit_due = plan.deadline(state.opened_ms)
         deadline_reason = f"Batas pegang {plan.minutes} menit."
         if name not in books:
+            self.turbo_recovery.previous = None
             if not state.exit_reason:
                 if now_ms() >= self.exit_due:
                     self.ledger.latch_exit(name, deadline_reason)
+                elif self.turbo_recovery.active(state):
+                    self.ledger.latch_exit(name, turbo_exit.FAILED)
                 elif plan.recovery_active:
                     self.ledger.latch_exit(name, "Adaptive Recovery berakhir. Bid belum tersedia.")
                 elif plan.defer_until_ms is not None or confirming:
@@ -286,8 +290,20 @@ class MultiWorker(LiveWorker):
         close = _expected_close(now, "5m")
         reason = exit_reason(state, book, self.settings, now, [], check_time=False)
         net, basis = estimated_exit(lot, book, self.settings) if plan.pilot_end_ms else (None, Decimal(0))
+        review_turbo = False
         if not reason and plan.trigger in live_turbo.TRIGGERS:
             reason = live_turbo.protective_exit(state, book.bid, now, net)
+            review_turbo = (turbo_exit.enabled() and plan.horizon_minutes == 5
+                            and reason in (None, live_turbo.REVIEW_EXIT))
+            if review_turbo:
+                if self.turbo_recovery.active(state) and net is not None and net > 0:
+                    reason = turbo_exit.PROFIT
+                elif reason == live_turbo.REVIEW_EXIT:
+                    # A deferral is possible only after checking the regular SMA and momentum exits.
+                    if self.turbo_recovery.can_wait(state, control.revision, now, book, net, basis):
+                        reason = None
+                    elif self.turbo_recovery.active(state):
+                        reason = turbo_exit.FAILED
         if not reason and plan.defer_until_ms is not None:
             if now >= plan.defer_until_ms:
                 reason = "Batas tunda Adaptive SELL tercapai."
@@ -315,12 +331,14 @@ class MultiWorker(LiveWorker):
                 try:
                     self.history = await candles(client, self.rules[name], close)
                 except (httpx.HTTPError, venue.VenueError, ValueError, ArithmeticError):
-                    if (now_ms() < self.exit_due and not plan.recovery_active
+                    if (review_turbo and now_ms() >= state.opened_ms + 3 * live_turbo.MINUTE):
+                        reason = turbo_exit.FAILED
+                    elif (now_ms() < self.exit_due and not plan.recovery_active
                             and plan.defer_until_ms is None and not confirming):
                         self.activity("watching", f"{name} menunggu data tren. Stop-loss tetap dipantau.")
                         return
             now = now_ms()
-            reason = exit_reason(state, book, self.settings, now, self.history, check_time=False)
+            reason = reason or exit_reason(state, book, self.settings, now, self.history, check_time=False)
             # Re-evaluate the actual sellable loss on every quote, including
             # polls inside the same candle. No sticky delay or deadline change.
             if (reason == MOMENTUM_EXIT and not state.exit_reason and plan.horizon_minutes
@@ -350,6 +368,21 @@ class MultiWorker(LiveWorker):
                       and self.ledger.adaptive_review(state, plan, now, control.revision, book.bid,
                                                       net, basis, book.quote_expires_ms)):
                     self.activity("watching", f"{name} · Adaptive SELL menunggu pemulihan dalam batas hold.")
+                    return
+        if review_turbo and not reason:
+            now = now_ms()
+            reason = live_turbo.protective_exit(state, book.bid, now, net)
+            if (reason == live_turbo.REVIEW_EXIT and _expected_close(now, "5m") > state.opened_ms
+                    and not current_history(self.history, now)):
+                reason = turbo_exit.FAILED
+            reason = self.turbo_recovery.review(self.ledger, state, plan, control.revision, now, book,
+                                                net, basis, reason)
+            if not reason and self.turbo_recovery.active(state):
+                if not _valid_quote(book) or now_ms() >= self.exit_due:
+                    reason = turbo_exit.FAILED
+                else:
+                    self.activity("watching", f"{name} · Adaptive Exit Turbo, bid pulih. "
+                                  "Jual saat laba bersih positif atau paling lambat menit ke-5.")
                     return
         # Keep every existing protective signal above the optional profit rules.
         if (not reason and plan.exit_policy == "adaptive" and net is not None and net >= TARGET
@@ -698,7 +731,17 @@ class MultiWorker(LiveWorker):
         self.busy = bool(state.pending or state.market)
         self.exit_due = None
         if state.pending and state.pending.reason == native_stops.REASON:
-            if not await self.stops.poll(client, venue.Credentials.from_env(), state, control):
+            try:
+                protected = await self.stops.poll(client, venue.Credentials.from_env(), state, control)
+            except (venue.VenueError, httpx.HTTPError, OSError, ValueError, ArithmeticError):
+                self.turbo_recovery.previous = None
+                if self.turbo_recovery.active(state):
+                    self.ledger.latch_exit(state.market, turbo_exit.FAILED)
+                raise
+            if not protected:
+                self.turbo_recovery.previous = None
+                if self.turbo_recovery.active(state) and self.ledger.snapshot().market == state.market:
+                    self.ledger.latch_exit(state.market, turbo_exit.FAILED)
                 return
             state = self.ledger.snapshot(now_ms())
         elif state.pending:
@@ -719,9 +762,12 @@ class MultiWorker(LiveWorker):
         try:
             books = await self._prices(client, state)
         except (venue.VenueError, httpx.HTTPError, OSError, ValueError, ArithmeticError):
+            self.turbo_recovery.previous = None
             if state.market:
                 plan = self.ledger.hold(state)
-                if plan.recovery_active:
+                if self.turbo_recovery.active(state):
+                    self.ledger.latch_exit(state.market, turbo_exit.FAILED)
+                elif plan.recovery_active:
                     self.ledger.latch_exit(state.market, "Adaptive Recovery berakhir. Bid belum tersedia.")
                 elif (plan.defer_until_ms is not None
                       or self.confirming_signal is not None and self.confirming_signal == state.last_signal_ms):

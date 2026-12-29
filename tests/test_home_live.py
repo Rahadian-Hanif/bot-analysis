@@ -11,7 +11,7 @@ from unittest.mock import patch
 import test_adaptive_aggressive_model as fixtures
 import test_turbo_exit as exits
 import test_turbo_paired_worker as base
-from bot import home_live, home_model, home_quotes, profit_live
+from bot import home_live, home_model, home_quotes, live_exchange, profit_live
 
 
 class HomeLiveTests(unittest.IsolatedAsyncioTestCase):
@@ -26,13 +26,13 @@ class HomeLiveTests(unittest.IsolatedAsyncioTestCase):
         self.features = home_model.features(fixtures._bars(), 1., 3.)
         self.set_model()
 
-    def set_model(self, *, count=48, aligned=True, value=.12, old=-.04, lag=0):
+    def set_model(self, *, count=48, aligned=True, value=.12, old=-.04, lag=0, delay=1000):
         rows = []
         for i in range(count):
             stamp = self.signal - (i+1)*600000 - lag
-            x = dict(self.features, close_ms=stamp-60000)
+            x = dict(self.features, close_ms=(stamp+1)//300_000*300_000-1)
             rows.append(dict(market=f"P{i%18}/USDT", features=x, cost_bps=110., aligned=aligned,
-                             signal=stamp, observed=stamp+1000, measured=stamp+301000, net3=value, net5=value))
+                             signal=stamp, observed=stamp+delay, measured=stamp+delay+300_000, net3=value, net5=value))
         self.home = home_model.fit(rows, self.signal)
         self.fit.return_value = replace(self.model(old, old), home=self.home)
 
@@ -106,8 +106,40 @@ class HomeLiveTests(unittest.IsolatedAsyncioTestCase):
         self.ask.assert_awaited_once()
         self.submit.assert_not_awaited()
 
+    async def test_home_expires_between_signal_and_verification(self):
+        self.set_model(lag=420_000)
+        await self.worker.tick(None)
+        self.assertIsNone(self.worker.ledger.snapshot().market)
+        self.submit.assert_not_awaited()
+        self.ask.assert_not_awaited()
+        self.assertFalse(self.record()["home"]["extra"])
+
+    async def test_home_still_valid_at_twelve_minutes(self):
+        self.set_model(lag=420_000, delay=2001)
+        await self.worker.tick(None)
+        self.assertEqual(self.worker.ledger.snapshot().market, self.names[0])
+
+    async def test_home_expires_during_authorization(self):
+        self.set_model(lag=420_000, delay=2001)
+        await self.check_delayed_authorization()
+
+    async def test_home_expired_at_reservation_rolls_back(self):
+        self.set_model(lag=420_000, delay=2001)
+        reserve = self.worker.ledger.reserve
+
+        def delayed(now, *args, **kwargs):
+            return reserve(now+1, *args, **kwargs)
+
+        with patch.object(self.worker.ledger, "reserve", side_effect=delayed), self.assertRaises(ValueError):
+            await self.worker.tick(None)
+        self.assertIsNone(self.worker.ledger.snapshot().last_signal_ms)
+        self.submit.assert_not_awaited()
+
     async def test_delayed_commit_expires_model_before_post(self):
         self.frame["observed"] = self.now - 14999
+        await self.check_delayed_authorization()
+
+    async def check_delayed_authorization(self):
         authorize = self.worker.ledger.authorize
         def delayed(*args):
             result = authorize(*args)
@@ -121,7 +153,37 @@ class HomeLiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.worker.ledger.snapshot().pending)
         self.arm.assert_awaited_once()
         with closing(self.store._connect(read_only=True)) as db:
-            self.assertEqual(db.execute("SELECT status FROM multi_orders").fetchone()[0], "rejected")
+            order = db.execute("SELECT client_id,status,submitted_ms FROM multi_orders").fetchone()
+        report = self.summary()
+        self.assertEqual(report["orders"], 0)
+        self.assertEqual(report["recent"][0]["status"], "blocked")
+        self.assertIn("sebelum dikirim", report["recent"][0]["reason"])
+        self.assertEqual((order["status"], order["submitted_ms"]), ("rejected", None))
+        self.assertEqual(self.worker.ledger.authorize(order["client_id"], self.now+2), "in_flight")
+
+    async def test_exchange_rejection_still_counts_as_submitted(self):
+        async def reject(*args, **order):
+            order["before_post"]()
+            raise live_exchange.OrderRejected("Ditolak bursa.")
+
+        self.submit.side_effect = reject
+        await self.worker.tick(None)
+        report = self.summary()
+        self.assertEqual(report["orders"], 1)
+        self.assertEqual(report["recent"][0]["status"], "submitted")
+        self.assertEqual(report["recent"][0]["order_status"], "rejected")
+
+    async def test_failure_before_authorization_cannot_clear_another_senders_order(self):
+        async def signing_failed(*args, **order):
+            self.assertEqual(self.worker.ledger.authorize(order["client_id"], self.now), "allowed")
+            raise live_exchange.OrderNotSent("Gagal menandatangani order.")
+
+        self.submit.side_effect = signing_failed
+        await self.worker.tick(None)
+        pending = self.worker.ledger.snapshot().pending
+        self.assertIsNotNone(pending)
+        self.assertEqual(pending.submitted_ms, self.now)
+        self.assertEqual(self.worker.ledger.authorize(pending.client_id, self.now), "in_flight")
 
     async def test_quote_is_replaced_with_final_decision_price(self):
         fresh = replace(self.book, ask=self.book.ask+Decimal(".0001"))
@@ -157,6 +219,12 @@ class HomeLiveTests(unittest.IsolatedAsyncioTestCase):
             candidate = frame["quotes"]["1m"][self.names[1]]
             candidate["score"]["veto"] = True
             self.assertEqual(ordered(), rows)
+            frame["quotes"]["1m"][self.names[0]]["score"] = None
+            self.assertEqual(ordered(), rows)
+            candidate["m3"] = candidate["score"]
+            candidate["score"] = None
+            self.assertEqual(ordered(), rows)
+            candidate["score"] = candidate.pop("m3")
             candidate["score"]["veto"] = False
             candidate["feasible"] = False
             self.assertEqual(ordered(), rows)

@@ -4,10 +4,10 @@ import os
 import unittest
 from dataclasses import replace
 from decimal import Decimal as D
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import test_turbo_pair_ledger as paired
-from bot import live_exchange, live_turbo, native_stops, turbo_exit
+from bot import live_exchange, live_turbo, live_worker, native_stops, turbo_exit
 from bot.config import Settings
 from bot.live_multi import MultiWorker
 from tests.test_live_multi import _BOOK
@@ -99,6 +99,63 @@ class ExitTests(unittest.IsolatedAsyncioTestCase):
         await self.start()
         self.worker = MultiWorker(self.store, Settings.from_env())
         await self.quote(184, "1.003", fail=True)
+
+    async def test_fixed_restart_keeps_turbo_deadline(self):
+        await self.start()
+        with patch.dict(os.environ, LIVE_MULTI_HOLD="fixed", LIVE_MULTI_COMBINED="off",
+                        LIVE_TURBO="off", LIVE_TURBO_PAIRED="off", LIVE_TURBO_ADAPTIVE_EXIT="off"):
+            self.worker = MultiWorker(self.store, Settings.from_env())
+            status = self.worker.ledger.report(self.now)
+            self.assertEqual(status["hold_deadline_ms"], self.opened + 300000)
+            self.assertEqual(status["max_hold_minutes"], 5)
+            await self.quote(301, "1.002", fail=True)
+            self.assertIn("Turbo 5 menit", self.ledger.snapshot().exit_reason)
+            self.read.assert_awaited_once()
+
+    async def failed_mark(self, *, fail_activity=False):
+        bad_time = self.opened + 184000
+        with self.store._write() as db:
+            db.execute(f"""CREATE TRIGGER failed_mark BEFORE UPDATE OF marked_ms ON multi_state
+                           WHEN NEW.marked_ms={bad_time} BEGIN SELECT RAISE(ABORT, 'mark failed'); END""")
+            if fail_activity:
+                db.execute(f"""CREATE TRIGGER failed_activity BEFORE UPDATE OF heartbeat_ms ON live_state
+                               WHEN NEW.heartbeat_ms={bad_time} BEGIN SELECT RAISE(ABORT, 'write failed'); END""")
+        self.now = self.opened + 176000
+        bids = iter(("1.001", "1.002", "1.007", "1.003"))
+        stop = live_exchange.OrderReport("123", "new", D(0), D(0), details_confirmed=True)
+
+        async def prices(worker, client, state):
+            bid = D(next(bids))
+            return {_FIRST: replace(_BOOK, bid=bid, ask=bid + D(".001"), price_tick=D(".0001"),
+                                    quote_expires_ms=self.now + 8000)}
+
+        async def next_tick(delay):
+            if self.now > bad_time:
+                raise StopAsyncIteration
+            if self.now == bad_time:
+                self.assertEqual(self.ledger.snapshot().marked_ms, self.opened + 180000)
+                self.assertTrue(turbo_exit.report(self.store, self.now)["active"])
+            self.read.assert_not_awaited()
+            self.now += 4000
+
+        with (patch.dict(os.environ, LIVE_SCALPING_PILOT="collect"),
+              patch.object(live_worker.httpx, "AsyncClient", return_value=MagicMock()),
+              patch.object(live_exchange.Credentials, "from_env", return_value=object()),
+              patch.object(native_stops.api, "find_stop", return_value=stop),
+              patch.object(native_stops.api, "cancel_stop", side_effect=AssertionError("stop still active")),
+              patch.object(MultiWorker, "_prices", prices),
+              patch.object(live_worker.asyncio, "sleep", next_tick),
+              self.assertRaises(StopAsyncIteration)):
+            await live_worker._execute_worker(self.store)
+        self.assertEqual(self.ledger.snapshot().exit_reason, turbo_exit.FAILED)
+        self.read.assert_awaited_once()
+        self.submit.assert_not_called()
+
+    async def test_failed_mark_ends_recovery_on_next_tick(self):
+        await self.failed_mark()
+
+    async def test_failed_mark_and_activity_write_still_retry_sell(self):
+        await self.failed_mark(fail_activity=True)
 
     async def test_stale_quote_fails(self):
         await self.start()

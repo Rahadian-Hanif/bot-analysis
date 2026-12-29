@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import test_live_aggressive as base
 from bot import profit_evaluation as evaluation, profit_live as live, profit_model as model
+from bot.buy_diagnostics import Observations
 from bot.config import Settings
 from bot.live_store import LiveStore
 from bot.profit_observer import observe, publish
@@ -82,6 +83,69 @@ class MeasurementTests(unittest.TestCase):
         self.start = evaluation.initialize(base.NOW-60000,self.settings)
         with patch.object(evaluation, "history", return_value=[]):
             self.models = evaluation.train(base.NOW,self.settings)
+
+    def test_overlapping_five_minute_returns_cannot_unlock_a_forecast(self):
+        with closing(evaluation.connect()) as db, db:
+            for i in range(60):
+                signal = base.SIGNAL - (61-i)*300_000
+                observed = signal + (12001 if i % 2 else 2001)
+                for market in range(5):
+                    net = .08 if market < 3 and i % 2 == 0 else -.08
+                    for source, minutes in (("1m", 5), ("3m", 3)):
+                        due = observed + minutes*model.MINUTE
+                        measured = due + (0 if i % 2 else 10000 + market)
+                        db.execute("""INSERT INTO samples
+                            (source,signal,market,kind,observed,due,measured,entry,cell,state,net,p,prior)
+                            VALUES (?,?,?,1,?,?,?,'{}','cell','measured',?,?,.5)""",
+                                   (source, signal, str(market), observed, due, measured,
+                                    net, .9 if net > 0 else .1))
+        with patch.object(evaluation, "history", return_value=[]):
+            models = evaluation.train(base.NOW, self.settings)
+        long, short = models["1m"], models["3m"]
+        self.assertEqual((long["count"], long["test"]["count"], short["exit_training"]), (150, 150, 150))
+        self.assertEqual(long["cells"]["cell"]["median"], .01)
+        self.assertFalse(long["ready"])
+        self.assertFalse(long["validated"])
+        self.assertIsNone(model.estimate(long, "cell"))
+        self.assertEqual(short["count"], 300)
+        self.assertNotIn("exit_net", short["cells"]["cell"])
+
+    def test_diagnostics_and_frozen_forecasts_select_independent_intervals(self):
+        diagnostics = Observations(self.store.path.parent / "observations.db")
+        with closing(diagnostics.connect()) as db, db, closing(evaluation.connect()) as scores, scores:
+            db.execute("INSERT INTO monitor VALUES(1,1,0,0,?,?,0,'[]')",
+                       (str(self.settings.live_fee_rate), str(self.settings.slippage)))
+            for i, delay in enumerate((2001, 12001, 2001, 12002)):
+                signal = base.SIGNAL - (5-i)*900_000
+                observed = signal + delay
+                due = observed + 900_000
+                measured = due + 10000
+                net = -.08 if i == 1 else .08
+                db.execute("""INSERT INTO observations VALUES(?,1,?,'X',1,?,
+                    '{"order_limit_usdt":"8"}','rejected')""", (i, signal, observed))
+                db.execute("""INSERT INTO missed_samples VALUES(?,
+                    '{"spread_pct":0.1,"momentum_5_pct":1,"volume_ratio":3}',NULL)""", (i,))
+                db.execute("""INSERT INTO outcomes(observation,minutes,due,status,observed,bid,net)
+                    VALUES (?,15,?,'measured',?,'1',?)""", (i, due, measured, net))
+                scores.execute("""INSERT INTO samples(source,market,signal,observed,due,measured,cell,state,net,p,prior)
+                    VALUES ('5m','X',?,?,?,?,'cell','measured',?,?,.5)""",
+                               (signal, observed, due, measured, net, .5 if i else None))
+        with patch.object(evaluation, "database", return_value=diagnostics.path):
+            fitted = evaluation.train(base.NOW, self.settings)["5m"]
+        self.assertEqual((fitted["count"], fitted["wins"]), (3, 3))
+        self.assertEqual((fitted["test"]["count"], fitted["test"]["wins"]), (2, 1))
+
+    def test_cost_ranking_preserves_known_veto_when_another_score_is_missing(self):
+        entry = dict(kind=1, entry={}, key="cell", tick=.1, cap=120, feasible=True, score=None)
+        veto = dict(net=-.02, veto=True)
+        with closing(evaluation.connect()) as db, db:
+            for width, field in (("1m", "m3"), ("5m", "score")):
+                entries = [dict(entry, market="A", cost=101., **{field: veto}),
+                           dict(entry, market="B", cost=105.),
+                           dict(entry, market="C", cost=110., score=dict(net=.04, veto=False))]
+                evaluation.capture(db, width, base.SIGNAL, base.NOW, entries)
+                chosen = db.execute("SELECT market FROM samples WHERE source=? AND chosen=1", (width,)).fetchone()
+                self.assertEqual(chosen[0], "B")
 
     def test_new_bar_is_scored_once_and_only_fresh_depth_settles(self):
         groups = {"1m":[(base.NAME,.4,3.,120)],"5m":[]}

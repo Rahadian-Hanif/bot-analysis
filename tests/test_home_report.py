@@ -45,7 +45,7 @@ class HomeReportTests(unittest.TestCase):
                  momentum=1., acceleration=.8, growth=2., volatility=1., momentum15=2.,
                  high_gap=.1, volume_accel=.1, persistence=2)
         q = dict(market=market, kind=1, signal=signal, observed_ms=observed, expires_ms=observed+5000,
-                 ask="1.01", bid="1.009", ask_volume_usdt="90", order_limit_usdt="8",
+                 ask="1.01", bid="1.009", quantity="7.842", ask_volume_usdt="90", order_limit_usdt="8",
                  fee="0.004044", slip="0.001", cost_bps=114., extra=False, features=f,
                  training=dict(cutoff=signal, trained=800, aligned=aligned, markets=60),
                  prediction=dict(n=22, aligned=13, local=3, recovery_n=0, probability=.04, ready=False,
@@ -66,6 +66,16 @@ class HomeReportTests(unittest.TestCase):
 
     def read(self, now=NOW):
         return home_report.report(self.store, now)
+
+    def test_snapshot_cannot_extend_lifetime_of_home_evidence(self):
+        self.save(9, training=dict(trained=90, aligned=40, markets=12,
+                                   cutoff=NOW-60001, latest=NOW-721000))
+        self.assertEqual(self.read()["status"], "unavailable")
+
+    def test_different_entry_size_cannot_count_as_a_win(self):
+        q = self.save(0)
+        self.label(dict(q, quantity="6"), "decision3", .12)
+        self.assertEqual(self.read()["results"][0]["wins"], 0)
 
     def test_qualifying_does_not_imply_fill(self):
         first = self.save(0, extra=True)

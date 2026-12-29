@@ -1,11 +1,16 @@
 """Independent, simulated 3/5 minute observations on synthetic quotes only."""
 
 import json
+import os
 import unittest
 from dataclasses import replace
 from decimal import Decimal as D
+from unittest.mock import patch
 
+import test_adaptive_aggressive_model as fixtures
 import test_profit_learning as profit
+from bot import home_live, home_model
+from bot.full_universe import Pair
 from bot import buy_selection, home_quotes, profit_evaluation as evaluation, profit_observer
 from tests.test_live_aggressive import BOOK, NAME, NOW, SIGNAL
 
@@ -16,7 +21,7 @@ class DecisionQuoteTests(unittest.TestCase):
         self.stamp = NOW + 25000
         self.quote = dict(market=NAME, kind=1, signal=SIGNAL,
                           observed_ms=self.stamp, expires_ms=self.stamp+8000,
-                          ask="1.02", bid="1.0195", ask_volume_usdt="99", order_limit_usdt="8",
+                          ask="1.02", bid="1.0195", quantity="7.765", ask_volume_usdt="99", order_limit_usdt="8",
                           fee=str(self.settings.live_fee_rate), slip=str(self.settings.slippage), cost_bps=113.,
                           features=dict(close_ms=SIGNAL, phase="continuation", change=.5, volume=4.,
                                         momentum=1.5, acceleration=.1, growth=1., volatility=.5, momentum15=1.,
@@ -41,6 +46,44 @@ class DecisionQuoteTests(unittest.TestCase):
 
     def results(self, cutoff=None):
         return home_quotes.measured(self.db, self.start, cutoff or self.stamp+400000)
+
+    def _capture(self, book):
+        check = buy_selection.Check(SIGNAL, NAME, "Early Breakout", forecasts={})
+        with patch.dict(os.environ, LIVE_HOME_CONTINUATION="additional"):
+            home_live.capture(home_model.fit([], SIGNAL), Pair(NAME, 1, book), book,
+                              fixtures._bars(), (.5, 4.), check, self.settings, NOW)
+        self.save(check.forecasts.get("home"))
+        for delay in (0, 180000, 300000):
+            self.observe(NOW + delay, bid="1.025")
+
+    def test_impossible_buy_cannot_become_a_win_when_minimum_falls(self):
+        self._capture(replace(BOOK, min_notional=D(10)))
+        self.assertEqual(self.results(), [])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM samples WHERE state='measured'").fetchone()[0], 0)
+
+    def test_exit_does_not_resize_the_original_buy(self):
+        self._capture(replace(BOOK, quantity_max=D(6)))
+        row, = self.results()
+        fee, slip = self.settings.live_fee_rate, self.settings.slippage
+        sell = (D(6) * (1-fee) / D("1.01") // D(".001")) * D(".001")
+        expected = sell * (D("1.025") * (1-slip) * (1-fee) - (1+slip) / (1-fee))
+        for horizon in ("net3", "net5"):
+            self.assertAlmostEqual(row[horizon], float(expected))
+
+    def test_unpriced_legacy_pending_quote_cannot_settle(self):
+        self.quote.pop("quantity")
+        with self.db:
+            home_quotes.capture(self.db, [self.quote])
+        for delay in (180000, 300000):
+            self.observe(self.stamp + delay)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM samples WHERE state='measured'").fetchone()[0], 0)
+
+    def test_unproven_legacy_quantity_cannot_train(self):
+        self.quote.pop("quantity")
+        self.save(self.quote)
+        for delay in (0, 180000, 300000):
+            self.observe(self.stamp + delay)
+        self.assertEqual(self.results(), [])
 
     def test_worker_ask_is_independent_and_both_exits_are_required(self):
         # Earlier scanner ask would turn the losing 3m observation into a winner.
@@ -83,7 +126,8 @@ class DecisionQuoteTests(unittest.TestCase):
         for field, value in (("observed_ms", NOW-1), ("observed_ms", self.stamp+5),
                              ("kind", False), ("market", "OTHER/USDT"), ("expires_ms", self.stamp),
                              ("signal", SIGNAL-60000), ("ask", "NaN"), ("ask_volume_usdt", "-1"),
-                             ("order_limit_usdt", "6"), ("fee", ".25"), ("slip", ".33"),
+                             ("quantity", "0"), ("quantity", "8"), ("quantity", "NaN"),
+                             ("ask_volume_usdt", "7"), ("order_limit_usdt", "6"), ("fee", ".25"), ("slip", ".33"),
                              ("features", dict(self.quote["features"], close_ms=SIGNAL+300000))):
             with self.subTest(field=field):
                 self.save(dict(self.quote, **{field:value}))

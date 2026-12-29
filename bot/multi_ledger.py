@@ -66,6 +66,10 @@ _SCHEMA = (
         client_id TEXT PRIMARY KEY REFERENCES multi_orders(client_id),
         first_missing_ms INTEGER, closed_ms INTEGER, manual INTEGER NOT NULL DEFAULT 0
     )""",
+    """CREATE TABLE IF NOT EXISTS multi_buy_recovery (
+        client_id TEXT PRIMARY KEY REFERENCES multi_orders(client_id),
+        first_missing_ms INTEGER, closed_ms INTEGER, manual INTEGER NOT NULL DEFAULT 0
+    )""",
     """CREATE TABLE IF NOT EXISTS multi_entry_predictions (
         signal_ms INTEGER PRIMARY KEY REFERENCES multi_orders(signal_ms),
         horizon_minutes INTEGER NOT NULL, wins INTEGER NOT NULL,
@@ -163,6 +167,22 @@ def _find(db, client_id):
 def _deferred(db):
     return db.execute("""SELECT multi_orders.* FROM multi_orders JOIN multi_deferred USING(client_id)
                        WHERE active=1""").fetchone()
+
+
+def _recoverable_buy(db, order: Order) -> bool:
+    row = _find(db, order.client_id)
+    if (row["status"] != "pending" or _order(row) != order or order.side != "BUY"
+            or not re.fullmatch(r"706[0-9]{15}", order.client_id)
+            or order.order_id is not None or order.submitted_ms is None
+            or not 0 < order.created_ms <= order.submitted_ms < order.created_ms + 10_000
+            or any(Decimal(row[key]) for key in _FILL) or row["filled_day"] is not None
+            or row["realized_usdt"] is not None or row["signal_ms"] is None):
+        return False
+    return bool(db.execute("""SELECT 1 FROM multi_state WHERE id=1 AND market IS NULL AND last_signal_ms=?
+                             AND NOT EXISTS(SELECT 1 FROM multi_deferred WHERE active=1)
+                             AND NOT EXISTS(SELECT 1 FROM multi_buy_recovery WHERE client_id=?
+                                            AND (manual!=0 OR closed_ms IS NOT NULL))""",
+                           (row["signal_ms"], order.client_id)).fetchone())
 
 
 def _sell_check(db, order: Order) -> SellCheck | None:
@@ -677,6 +697,46 @@ class Ledger:
             db.execute("UPDATE multi_orders SET status='canceled' WHERE client_id=?", (order.client_id,))
             db.execute("UPDATE multi_native_stops SET mode='ended',updated_ms=? WHERE client_id=?",
                        (now, order.client_id))
+            return True
+
+    def block_buy_recovery(self, client_id: str) -> None:
+        """A known POST attempt or exchange activity requires a receipt even if history later goes empty."""
+        with self.store._write() as db:
+            db.execute("""INSERT INTO multi_buy_recovery(client_id,manual)
+                          SELECT client_id,1 FROM multi_orders WHERE client_id=? AND status='pending'
+                          AND side='BUY' AND order_id IS NULL AND submitted_ms IS NOT NULL
+                          ON CONFLICT(client_id) DO UPDATE SET manual=1, first_missing_ms=NULL""", (client_id,))
+
+    def clear_buy_check(self, client_id: str) -> None:
+        with self.store._write() as db:
+            db.execute("""UPDATE multi_buy_recovery SET first_missing_ms=NULL
+                          WHERE client_id=? AND closed_ms IS NULL""", (client_id,))
+
+    def can_recover_buy(self, order: Order) -> bool:
+        with closing(self.store._connect(read_only=True)) as db:
+            db.execute("BEGIN")
+            return _recoverable_buy(db, order)
+
+    def confirm_missing_buy(self, order: Order, started: int, now: int) -> bool:
+        """Recheck the exact reservation under the write lock after the signed reads."""
+        with self.store._write() as db:
+            if (not _recoverable_buy(db, order) or started > now
+                    or started - order.submitted_ms < MISSING_ORDER_GRACE_MS):
+                return False
+            row = db.execute("SELECT first_missing_ms FROM multi_buy_recovery WHERE client_id=?",
+                             (order.client_id,)).fetchone()
+            if not row or row[0] is None:
+                db.execute("""INSERT INTO multi_buy_recovery(client_id,first_missing_ms) VALUES(?,?)
+                              ON CONFLICT(client_id) DO UPDATE SET first_missing_ms=excluded.first_missing_ms""",
+                           (order.client_id, now))
+                return False
+            if not order.submitted_ms + MISSING_ORDER_GRACE_MS <= row[0] <= started - MISSING_ORDER_RECHECK_MS:
+                return False
+            if db.execute("""UPDATE multi_orders SET status='canceled' WHERE client_id=? AND side='BUY'
+                             AND status='pending' AND order_id IS NULL AND submitted_ms=?""",
+                          (order.client_id, order.submitted_ms)).rowcount != 1:
+                return False
+            db.execute("UPDATE multi_buy_recovery SET closed_ms=? WHERE client_id=?", (now, order.client_id))
             return True
 
     def cancel_unsent(self, client_id: str, now: int) -> bool:

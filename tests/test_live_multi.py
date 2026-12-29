@@ -12,10 +12,11 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
+from bot import turbo_exit
 from bot.api import _public_live_status
 from bot.config import Settings
 from bot.full_universe import Pair
-from bot.live_exchange import MarketSnapshot, OrderReport, VenueError, read_residual_depth
+from bot.live_exchange import MarketSnapshot, OrderReport, VenueError, find_order, read_residual_depth
 from bot.live_multi import MultiWorker
 from bot.live_store import LiveStore
 from bot.live_worker import JAKARTA, _multi_unsettled
@@ -209,6 +210,103 @@ class MultiWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(D(data["multi"]["realized_usdt"]), 0)
         self.assertFalse(data["pending"])
 
+    async def test_thin_stop_loss_reconciles_one_ioc_before_selling_rest_on_rebound(self):
+        await self.worker.tick(None)
+        thin = replace(_BOOK, bid=D(".94"), bid_quantity=D("3.456"), min_notional=D(2))
+        self.worker._prices = AsyncMock(return_value={_NAME: replace(thin, bid_quantity=D(50))})
+        self.book.return_value = thin
+
+        async def pending(*args, **order):
+            order["before_post"]()
+            return OrderReport("125", "new", D(0), D(0))
+
+        self.post.side_effect = pending
+        await self.worker.tick(None)
+        first = self.post.await_args.kwargs
+        self.assertEqual((first["side"], first["fill_or_kill"], first["price"], first["quantity"]),
+                         ("SELL", False, D(".94"), D("3.45")))
+        worker = MultiWorker(self.store, self.worker.settings)
+        self.find.return_value = OrderReport("125", "partial", D(1), D(".94"))
+        await worker.tick(None)
+        self.assertEqual(self.ledger.snapshot().pending.client_id, first["client_id"])
+        self.find.return_value = OrderReport("125", "filled", D("3.45"), D("3.243"), D(".0345"), D(0), True, True)
+        await worker.tick(None)
+        self.assertEqual(self.post.await_count, 2)
+        state = self.ledger.snapshot()
+        self.assertEqual(state.exit_reason, "Stop-loss posisi.")
+        self.assertEqual(state.holdings[_NAME].quantity, D("4.4155"))
+        self.post.side_effect = self.fill
+        self.book.return_value = replace(_BOOK, min_notional=D(2))
+        worker._prices = AsyncMock(return_value={_NAME: self.book.return_value})
+        await worker.tick(None)
+        self.assertEqual(self.post.await_args.kwargs["quantity"], D("4.37"))
+        self.assertIsNone(self.ledger.snapshot().market)
+
+    async def test_split_reserves_a_sellable_remainder_and_requires_full_balance(self):
+        await self.worker.tick(None)
+        thin = replace(_BOOK, bid=D(".94"), bid_quantity=D("7.5"), min_notional=D(2))
+        self.worker._prices = AsyncMock(return_value={_NAME: thin})
+        self.book.side_effect = [replace(thin, min_notional=D(5)), replace(thin, free_base=D("7.89")), thin]
+        await self.worker.tick(None)
+        await self.worker.tick(None)
+        self.assertEqual(self.post.await_count, 1)
+        await self.worker.tick(None)
+        self.assertEqual(self.post.await_args.kwargs["quantity"], D("5.69"))
+        self.assertEqual(self.ledger.snapshot().exit_reason, "Stop-loss posisi.")
+
+    async def test_partial_does_not_close_tradable_balance_as_dust(self):
+        await self.worker.tick(None)
+        self.book.return_value = replace(_BOOK, bid=D(".94"), bid_quantity=D("7.5"), min_notional=D(".5"))
+        self.worker._prices = AsyncMock(return_value={_NAME: self.book.return_value})
+        await self.worker.tick(None)
+        self.assertEqual(self.post.await_args.kwargs["quantity"], D("6.96"))
+        self.assertEqual(self.ledger.snapshot().exit_reason, "Stop-loss posisi.")
+
+    async def test_profit_exit_still_requires_full_volume_at_best_bid(self):
+        await self.worker.tick(None)
+        self.ledger.latch_exit(_NAME, turbo_exit.PROFIT)
+        book = replace(_BOOK, bid=D("1.02"), ask=D("1.021"), bid_quantity=D(3),
+                       deeper_bids=((D("1.019"), D(6)),))
+        self.worker._prices = AsyncMock(return_value={_NAME: book})
+        self.book.side_effect = [book, replace(book, min_notional=D(2)), replace(book, bid_quantity=D(10))]
+        await self.worker.tick(None)
+        await self.worker.tick(None)
+        self.assertEqual(self.post.await_count, 1)
+        await self.worker.tick(None)
+        order = self.post.await_args.kwargs
+        self.assertEqual((order["side"], order["price"], order["quantity"]), ("SELL", D("1.02"), D("7.82")))
+
+    async def test_small_position_only_uses_verified_depth_inside_slippage_for_full_exit(self):
+        self.worker.settings = replace(self.worker.settings, slippage=D(".001"))
+        with patch("bot.live_multi.confirm", return_value=D("5.90")):
+            await self.worker.tick(None)
+        rules = replace(_BOOK, price_tick=D(".0001"))
+        self.worker._prices = AsyncMock(return_value={_NAME: replace(rules, bid=D(".94"))})
+        data = dict(symbol="DOGEUSDT", asks=[[".941", "20"]])
+
+        def serve(request):
+            return httpx.Response(200, headers={"Date": formatdate(_NOW // 1000, usegmt=True)}, json=data)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
+            async def tick(*levels):
+                data["bids"] = [[".94", "1.2"], *levels]
+                with patch("bot.live_exchange.time.time_ns", return_value=_NOW * 1_000_000):
+                    self.book.return_value = await read_residual_depth(client, Pair(_NAME, 1, rules))
+                await self.worker.tick(None)
+
+            for invalid in ([".939", "20"], [".94", "20"], [".93985", "20"], [".9398", "NaN"],
+                            [".9398", "-2"], [".9398"]):
+                with self.subTest(invalid=invalid):
+                    await tick(invalid, [".9391", "20"])
+                    self.assertEqual(self.post.await_count, 1)
+            await tick([".9399", "1"], [".9398", "1"], [".9397", "1"], [".9396", "1"], [".9395", "20"])
+            self.assertEqual(self.post.await_count, 1)
+            self.assertEqual(self.ledger.snapshot().exit_reason, "Stop-loss posisi.")
+            await tick([".9398", "2.3"], [".9391", "3"], [".9390", "20"])
+        order = self.post.await_args.kwargs
+        self.assertEqual((order["side"], order["price"], order["quantity"]), ("SELL", D(".9391"), D("5.84")))
+        self.assertIsNone(self.ledger.snapshot().market)
+
     async def test_residual_bid_expires_during_signing(self):
         with self.store._write() as db:
             db.execute("INSERT INTO multi_lots VALUES('LTC/USDT',1,'0.01','0.01')")
@@ -238,12 +336,152 @@ class MultiWorkerTests(unittest.IsolatedAsyncioTestCase):
         await worker.tick(None)
         self.assertTrue(worker.ledger.snapshot().pending)
         self.assertEqual(self.find.call_args.kwargs["pair"], _NAME)
+        with patch("bot.live_multi.venue.probe_unknown_submission", return_value=True):
+            for _ in range(2):
+                self.now += 601_000
+                await worker.tick(None)
+        self.assertTrue(worker.ledger.snapshot().pending)
         self.find.return_value = OrderReport("1", "filled", D("7.9"), D("7.9"), fees_complete=True,
                                              details_confirmed=True)
         await worker.tick(None)
         self.assertIsNone(worker.ledger.snapshot().pending)
         self.assertEqual(worker.ledger.snapshot().market, _NAME)
         self.assertEqual(self.post.await_count, 1)
+
+    def interrupted_buy(self):
+        self.ledger.mark(_NOW, {}, D(1))
+        order = self.ledger.reserve(_NOW, "ATH/USDT", 3, "BUY", D(7), D(1), "BUY", self.store.snapshot().revision,
+                                    signal_ms=_NOW - 2001, bid=D(".999"))
+        self.assertEqual(self.ledger.authorize(order.client_id, _NOW + 1000), "allowed")
+        self.now = _NOW + 601_000
+        return self.ledger.snapshot().pending
+
+    async def test_buy_interrupted_before_post_needs_two_complete_signed_checks_across_restart(self):
+        order = self.interrupted_buy()
+        original = self.ledger.snapshot()
+        self.find.side_effect = find_order
+        checks = []
+
+        def handle(request):
+            self.assertEqual(request.method, "GET")
+            path = request.url.path.rsplit("/", 1)[-1]
+            if path == "time":
+                return httpx.Response(200, json={"code": 0, "timestamp": self.now})
+            self.assertEqual(request.headers["X-MBX-APIKEY"], "test")
+            self.assertIn("signature", request.url.params)
+            if path == "spot":
+                data = {"canTrade": 1, "accountAssets": [{"asset": "USDT", "free": "8", "locked": "0"}]}
+            else:
+                self.assertEqual(request.url.params["symbol"], "ATH_USDT")
+                data = {"list": []}
+            checks.append(request.url.params.get("type", path))
+            return httpx.Response(200, json={"code": 0, "data": data})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            self.now -= 1
+            await self.worker.tick(client)
+            self.assertNotIn("trades", checks)
+            self.now += 1
+            await self.worker.tick(client)
+            self.assertEqual(self.ledger.snapshot(), original)
+            restarted = MultiWorker(self.store, self.worker.settings)
+            self.now += 29_999
+            await restarted.tick(client)
+            self.assertEqual(self.ledger.snapshot(), original)
+            self.now += 1
+            await restarted.tick(client)
+        self.assertEqual(self.ledger.snapshot(), replace(original, pending=None))
+        self.assertEqual(self.ledger.report(self.now)["orders"][0]["status"], "canceled")
+        self.assertEqual(self.ledger.authorize(order.client_id, self.now), "in_flight")
+        for view in ("1", "2", "trades", "spot"):
+            self.assertGreaterEqual(checks.count(view), 2)
+        with self.store._write() as db:
+            audit = db.execute("SELECT first_missing_ms,closed_ms FROM multi_buy_recovery WHERE client_id=?",
+                               (order.client_id,)).fetchone()
+            self.assertEqual(tuple(audit), (_NOW + 601_000, _NOW + 631_000))
+        self.post.assert_not_called()
+
+    async def test_buy_incomplete_read_or_inconclusive_probe_restarts_both_checks(self):
+        order = self.interrupted_buy()
+        probe = self.enable(patch("bot.live_multi.venue.probe_unknown_submission", return_value=True))
+        await self.worker.tick(None)
+        self.now += 30_000
+        self.find.side_effect = VenueError("Incomplete history")
+        with self.assertRaises(VenueError):
+            await self.worker.tick(None)
+        self.find.side_effect = None
+        for absent in (True, False, True):
+            self.now += 30_000
+            probe.return_value = absent
+            await self.worker.tick(None)
+            self.assertEqual(self.ledger.snapshot().pending, order)
+        self.now += 30_000
+        await self.worker.tick(None)
+        self.assertIsNone(self.ledger.snapshot().pending)
+        self.post.assert_not_called()
+
+    async def test_buy_partial_history_match_survives_incomplete_page_and_restart(self):
+        order = self.interrupted_buy()
+        self.find.side_effect = find_order
+        partial = {"clientId": int(order.client_id), "status": 1, "executedQty": "2"}
+        self.enable(patch("bot.live_exchange._signed_get", return_value={"list": [partial], "hasMore": True}))
+        with self.assertRaises(VenueError):
+            await self.worker.tick(None)
+        self.find.side_effect = None
+        await self.check_buy_remains_pending(order)
+
+    async def test_buy_trade_seen_only_in_absence_probe_survives_restart(self):
+        order = self.interrupted_buy()
+
+        async def history(client, credentials, path, fields):
+            if path == "/orders/trades":
+                return {"list": [{"orderId": 5, "qty": "2"}], "total": 2}
+            return {"list": []}
+
+        with patch("bot.live_exchange._exchange_timestamp", return_value=self.now), \
+             patch("bot.live_exchange._signed_get", side_effect=history):
+            await self.worker.tick(None)
+        await self.check_buy_remains_pending(order)
+
+    async def test_unattributed_order_in_first_history_blocks_buy_despite_recent_page_failure(self):
+        order = self.interrupted_buy()
+        self.find.side_effect = find_order
+        partial = {"symbol": "ATH_USDT", "createTime": _NOW, "status": 1, "executedQty": "2"}
+        pages = [{"list": [partial]}, VenueError("Incomplete history")]
+        with patch("bot.live_exchange._signed_get", side_effect=pages), self.assertRaises(VenueError):
+            await self.worker.tick(None)
+        self.find.side_effect = None
+        await self.check_buy_remains_pending(order)
+
+    async def check_buy_remains_pending(self, order):
+        worker = MultiWorker(self.store, self.worker.settings)
+        with patch("bot.live_multi.venue.probe_unknown_submission", return_value=True):
+            for _ in range(2):
+                self.now += 30_000
+                await worker.tick(None)
+                self.assertEqual(self.ledger.snapshot().pending, order)
+        self.post.assert_not_called()
+
+    async def test_buy_receipt_arriving_during_second_probe_wins_over_stale_absence(self):
+        order = self.interrupted_buy()
+
+        async def receive(*args, **kwargs):
+            self.ledger.remember(order.client_id, "456")
+            return True
+
+        with patch("bot.live_multi.venue.probe_unknown_submission", return_value=True) as probe:
+            await self.worker.tick(None)
+            self.now += 30_000
+            probe.side_effect = receive
+            await self.worker.tick(None)
+        self.assertEqual(self.ledger.snapshot().pending, replace(order, order_id="456"))
+        self.post.assert_not_called()
+
+    async def test_buy_local_partial_never_closes_on_empty_history(self):
+        order = self.interrupted_buy()
+        with self.store._write() as db:
+            db.execute("UPDATE multi_orders SET executed_qty='2' WHERE client_id=?", (order.client_id,))
+        await self.check_buy_remains_pending(order)
 
     async def test_unsubmitted_reservation_expires_without_using_exchange(self):
         self.ledger.mark(_NOW, {}, D(1))

@@ -5,7 +5,7 @@ import logging
 import sqlite3
 import time
 from dataclasses import replace
-from decimal import Decimal
+from decimal import Decimal, ROUND_CEILING
 
 import httpx
 
@@ -18,7 +18,7 @@ from .full_feed import _LIST
 from .full_scanner import read_full_report
 from .full_stream import MarketStream
 from .full_universe import Pair, parse_universe
-from .live_store import LiveStore
+from .live_store import SCALPING_DUST_MAX_USDT, LiveStore
 from .live_worker import (
     FEE_RESERVE, TERMINAL, LiveWorker, SubmissionInFlight, _size, _valid_quote, now_ms,
 )
@@ -36,6 +36,7 @@ from .scalping_paper import _expected_close
 _RESIDUAL_RULES_MS = 300_000
 _REFRESH_BEFORE_MS = 4_000
 _RESIDUAL_TIMEOUT = 3.0
+_ADAPTIVE_PROFIT = "Adaptive SELL kembali untung setelah biaya."
 
 
 async def directory(client: httpx.AsyncClient) -> dict[str, Pair]:
@@ -62,6 +63,34 @@ def _fast_target(lot, book, settings):
         return False
     qty = _size(lot.quantity / (1 + FEE_RESERVE), book.bid, book)
     return not _size((lot.quantity - qty) / (1 + FEE_RESERVE), book.bid, book)
+
+
+def _sell_terms(book: venue.MarketSnapshot, quantity: Decimal, reason: str,
+                slippage: Decimal, *, allow_partial: bool) -> tuple[Decimal, Decimal] | None:
+    if not book.bid_quantity:
+        return None
+    if book.bid_quantity >= quantity:
+        return book.bid, quantity
+    if reason in (FAST_EXIT, turbo_exit.PROFIT, _ADAPTIVE_PROFIT):
+        return None
+
+    if allow_partial:
+        minimum = max(book.min_notional, SCALPING_DUST_MAX_USDT) / book.bid
+        steps = ((minimum - book.quantity_min) / book.quantity_step).to_integral_value(rounding=ROUND_CEILING)
+        remainder = book.quantity_min + max(0, steps) * book.quantity_step
+        partial = _size(min(book.bid_quantity, quantity - remainder), book.bid, book)
+        if partial:
+            return book.bid, partial
+
+    volume = book.bid_quantity
+    floor = book.bid * (1 - slippage)
+    for price, size in book.deeper_bids:
+        if price < floor or _size(quantity, price, book) != quantity:
+            break
+        volume += size
+        if volume >= quantity:
+            return price, quantity
+    return None
 
 
 class MultiWorker(LiveWorker):
@@ -128,11 +157,12 @@ class MultiWorker(LiveWorker):
         self.activity("watching", f"{order.side} {order.market} terkonfirmasi ({report.status}).")
 
     async def _lookup(self, client, credentials, order: Order):
+        block = self.ledger.block_sell_recovery if order.side == "SELL" else self.ledger.block_buy_recovery
         return await venue.find_order(
             client, credentials, client_id=order.client_id, created_ms=order.created_ms,
             order_id=order.order_id, expected_side=order.side, expected_quantity=order.quantity,
             expected_limit=order.price, pair=order.market, kind=order.kind, fill_or_kill=order.side == "BUY",
-            on_match=(lambda: self.ledger.block_sell_recovery(order.client_id)) if order.side == "SELL" else None,
+            on_match=lambda: block(order.client_id),
         )
 
     async def _unconfirmed_sell(self, client, credentials, order, lookup):
@@ -171,6 +201,37 @@ class MultiWorker(LiveWorker):
                       "Periksa order, transaksi dan saldo Tokocrypto secara manual.")
         return None
 
+    async def _unconfirmed_buy(self, client, credentials, order, lookup):
+        from .live_worker import MISSING_ORDER_GRACE_MS
+
+        started = now_ms()
+        try:
+            report = await lookup
+            if report is not None:
+                return report
+            if started - order.submitted_ms < MISSING_ORDER_GRACE_MS:
+                self.wait_until = time.monotonic() + 15
+                self.activity("pending", f"Status BUY {order.market} belum pasti. Pengiriman ulang diblokir.")
+                return None
+            if self.ledger.can_recover_buy(order) and await venue.probe_unknown_submission(
+                    client, credentials, client_id=order.client_id, created_ms=order.created_ms,
+                    pair=order.market, kind=order.kind, strict_buy=True):
+                if self.ledger.confirm_missing_buy(order, started, now_ms()):
+                    self.activity("watching", f"Reservasi BUY {order.market} ditutup setelah dua pemeriksaan bursa.")
+                else:
+                    self.wait_until = time.monotonic() + 15
+                    self.activity("pending", f"BUY {order.market} belum ditemukan. Menunggu pemeriksaan kedua.")
+                return None
+        except venue.UnexplainedActivity:
+            self.ledger.block_buy_recovery(order.client_id)
+        except (venue.VenueError, httpx.HTTPError, OSError):
+            self.ledger.clear_buy_check(order.client_id)
+            raise
+        self.ledger.clear_buy_check(order.client_id)
+        self.wait_until = time.monotonic() + 15
+        self.activity("pending", f"BUY {order.market} diblokir. Periksa order, transaksi dan saldo Tokocrypto.")
+        return None
+
     async def _reconcile(self, client, credentials, order: Order):
         if order.submitted_ms is None and order.order_id is None:
             if self.ledger.cancel_unsent(order.client_id, now_ms()):
@@ -179,6 +240,10 @@ class MultiWorker(LiveWorker):
         lookup = self._lookup(client, credentials, order)
         if order.side == "SELL" and order.order_id is None:
             report = await self._unconfirmed_sell(client, credentials, order, lookup)
+            if report is None:
+                return
+        elif order.side == "BUY" and order.order_id is None:
+            report = await self._unconfirmed_buy(client, credentials, order, lookup)
             if report is None:
                 return
         else:
@@ -250,6 +315,8 @@ class MultiWorker(LiveWorker):
         except venue.VenueError:
             if order.side == "SELL":
                 self.ledger.block_sell_recovery(order.client_id)
+            elif authorized_ms is not None:
+                self.ledger.block_buy_recovery(order.client_id)
             self.activity("pending", f"{order.market} menunggu verifikasi. Order tidak dikirim ulang.")
             raise
         self._receipt(order, report)
@@ -375,7 +442,7 @@ class MultiWorker(LiveWorker):
                   or net is None or net <= 0 and not plan.can_recover(net, basis)):
                 reason = "Adaptive SELL berakhir. Batas rugi atau data jual tidak memadai."
             elif net > 0:
-                reason = "Adaptive SELL kembali untung setelah biaya."
+                reason = _ADAPTIVE_PROFIT
         if not reason and plan.recovery_active:
             from .horizon_rules import recovery_ok
 
@@ -500,7 +567,8 @@ class MultiWorker(LiveWorker):
                 return
         if state.pending:
             size = _size(lot.quantity / (1 + FEE_RESERVE), trade.bid, trade)
-            if not size or not trade.bid_quantity or trade.bid_quantity < size:
+            if size < state.pending.quantity or not _sell_terms(
+                    trade, size, reason, self.settings.slippage, allow_partial=False):
                 self.activity("watching", f"{name} tetap dilindungi stop-limit sambil menunggu volume jual.")
                 return
             if state.pending.reason != native_stops.REASON or not await self.stops.release(
@@ -521,11 +589,14 @@ class MultiWorker(LiveWorker):
             self.ledger.close_dust(name, trade)
             self.activity("watching", f"{name} sisa volume di bawah minimum pasar.")
             return
-        if trade.free_base < lot.quantity or not trade.bid_quantity or trade.bid_quantity < quantity:
+        terms = _sell_terms(trade, quantity, reason, self.settings.slippage, allow_partial=state.pending is None)
+        if trade.free_base < lot.quantity or not terms:
             self.activity("watching", f"SELL {name} menunggu saldo dan volume bid yang cukup.")
-            self.wait_until = time.monotonic() + 10
+            if not state.pending:
+                self.wait_until = time.monotonic() + 10
             return
-        order = self.ledger.reserve(now_ms(), name, lot.kind, "SELL", quantity, trade.bid, reason, control.revision)
+        price, quantity = terms
+        order = self.ledger.reserve(now_ms(), name, lot.kind, "SELL", quantity, price, reason, control.revision)
         await self._send(client, credentials, order, trade.quote_expires_ms)
 
     async def _opinion(self, row, trigger, history, book, features, cost):

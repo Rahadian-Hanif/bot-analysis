@@ -137,6 +137,7 @@ class MarketSnapshot:
     quote_expires_ms: int | None = None
     bid_quantity: Decimal | None = None
     ask_quantity: Decimal | None = None
+    deeper_bids: tuple[tuple[Decimal, Decimal], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -290,15 +291,21 @@ def _balances(account: dict, instrument: _Instrument) -> tuple[Decimal, Decimal,
     return balances.get(instrument.base, _ZERO), balances.get("USDT", _ZERO), bool(can_trade)
 
 
-def _best_level(book: dict, side: str) -> tuple[Decimal, Decimal]:
-    levels = book.get(side)
-    if not isinstance(levels, list) or not levels or not isinstance(levels[0], list) or len(levels[0]) < 2:
+def _level(row) -> tuple[Decimal, Decimal]:
+    if not isinstance(row, list) or len(row) < 2:
         raise VenueError(_INVALID)
-    price = _amount(levels[0][0])
-    quantity = _amount(levels[0][1])
+    price = _amount(row[0])
+    quantity = _amount(row[1])
     if not price or not quantity:
         raise VenueError(_INVALID)
     return price, quantity
+
+
+def _best_level(book: dict, side: str) -> tuple[Decimal, Decimal]:
+    levels = book.get(side)
+    if not isinstance(levels, list) or not levels:
+        raise VenueError(_INVALID)
+    return _level(levels[0])
 
 
 def _best_price(book: dict, side: str) -> Decimal:
@@ -396,8 +403,19 @@ def _quoted(rules: MarketSnapshot, depth: dict, expires: int) -> MarketSnapshot:
         raise VenueError(_INVALID)
     if expires <= time.time_ns() // 1_000_000:
         raise VenueError(_STALE_BOOK)
+    deeper = []
+    previous = bid
+    for row in depth["bids"][1:5]:
+        try:
+            price, quantity = _level(row)
+        except VenueError:
+            break
+        if price >= previous:
+            break
+        deeper.append((price, quantity))
+        previous = price
     return replace(rules, bid=bid, ask=ask, bid_quantity=bid_quantity, ask_quantity=ask_quantity,
-                   quote_expires_ms=expires)
+                   quote_expires_ms=expires, deeper_bids=tuple(deeper))
 
 
 async def read_market(
@@ -664,6 +682,30 @@ def _matching_history(data, client_id, *, on_match=None, complete=False):
             if _matches_client_id(row.get("clientId"), client_id)]
 
 
+def _buy_history_activity(data, instrument, client_id, created_ms) -> bool:
+    rows = data.get("list")
+    if not isinstance(rows, list):
+        raise VenueError(_INVALID)
+    invalid = False
+    for row in rows:
+        if not isinstance(row, dict):
+            invalid = True
+            continue
+        stamp = str(row.get("createTime"))
+        valid_time = re.fullmatch(r"[1-9][0-9]{11,15}", stamp)
+        if _matches_client_id(row.get("clientId"), client_id) or (
+                valid_time and created_ms - _SUBMISSION_CLOCK_SKEW_MS <= int(stamp)
+                <= created_ms + _SUBMISSION_HISTORY_GRACE_MS):
+            return True
+        other = row.get("clientId")
+        if (not instrument.matches(row) or not valid_time
+                or not (type(other) is int and other > 0 or isinstance(other, str) and other.strip())):
+            invalid = True
+    if invalid:
+        raise VenueError(_INVALID)
+    return False
+
+
 async def find_order(
     client: httpx.AsyncClient, credentials: Credentials, *, client_id: str,
     created_ms: int, order_id: str | None = None,
@@ -677,14 +719,21 @@ async def find_order(
     if type(fill_or_kill) is not bool or (fill_or_kill and expected_side != "BUY"):
         raise VenueError(_INVALID)
     if order_id is None:
+        def matches(data):
+            if fill_or_kill and on_match:
+                if _buy_history_activity(data, instrument, client_id, created_ms):
+                    on_match()
+                return _matching_history(data, client_id, complete=True)
+            return _matching_history(data, client_id, on_match=on_match)
+
         query = {"symbol": instrument.signed, "type": -1, "limit": _RECONCILIATION_LIMIT}
         history = await _signed_get(client, credentials, "/orders", {
             **query, "startTime": max(0, created_ms - _SUBMISSION_CLOCK_SKEW_MS),
         })
-        matched = _matching_history(history, client_id, on_match=on_match)
+        matched = matches(history)
         if not matched:
             recent = await _signed_get(client, credentials, "/orders", query)
-            matched = _matching_history(recent, client_id, on_match=on_match)
+            matched = matches(recent)
         if not matched:
             return None
         if len(matched) != 1:
@@ -757,7 +806,7 @@ def _settled_activity(rows, instrument, sell: SellCheck, *, trade_orders=None):
 
 async def probe_unknown_submission(
     client: httpx.AsyncClient, credentials: Credentials, *, client_id: str, created_ms: int,
-    pair: str = _DEFAULT_PAIR, kind: int = 1, sell: SellCheck | None = None,
+    pair: str = _DEFAULT_PAIR, kind: int = 1, sell: SellCheck | None = None, strict_buy: bool = False,
 ) -> bool:
     """Check independent authenticated views before clearing an unacknowledged order."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", client_id) or type(created_ms) is not int or created_ms <= 0:
@@ -782,6 +831,8 @@ async def probe_unknown_submission(
         ("/orders/trades", {**query, **interval}),
     ):
         data = await _signed_get(client, credentials, path, parameters)
+        if strict_buy and isinstance(data.get("list"), list) and data["list"]:
+            raise UnexplainedActivity(_UNKNOWN)
         rows = _history_rows(data, complete=True)
         if not rows:
             continue
@@ -795,6 +846,8 @@ async def probe_unknown_submission(
 
     # A second historical query catches exact IDs and any time-filter omissions.
     recent = await _signed_get(client, credentials, "/orders", {**query, "type": -1})
+    if strict_buy and _buy_history_activity(recent, instrument, client_id, created_ms):
+        raise UnexplainedActivity(_UNKNOWN)
     overlapping = []
     for row in _history_rows(recent, complete=True):
         if _matches_client_id(row.get("clientId"), client_id):
@@ -815,7 +868,9 @@ async def probe_unknown_submission(
         raise UnexplainedActivity(_UNKNOWN)
 
     account = await _signed_get(client, credentials, "/account/spot", {})
-    free, _, can_trade = _balances(account, instrument)
+    free, quote, can_trade = _balances(account, instrument)
+    if strict_buy and (not can_trade or not quote):
+        return False
     if sell and (not can_trade or not 0 < sell.minimum_free <= free):
         return False
     for row in account["accountAssets"]:

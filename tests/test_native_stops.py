@@ -165,6 +165,48 @@ class NativeStopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.ledger.snapshot().market)
         self.assertEqual([call.kwargs["side"] for call in self.orders.await_args_list], ["BUY", "SELL"])
 
+    async def test_partial_bid_keeps_open_stop_intact(self):
+        await self.worker.tick(None)
+        self.drop()
+        self.market.return_value = replace(self.market.return_value, bid_quantity=D(3), min_notional=D(2))
+        await self.worker.tick(None)
+        self.cancel.assert_not_awaited()
+        self.assertEqual(self.orders.await_count, 1)
+        self.assertEqual(self.ledger.snapshot().pending.order_id, "124")
+        self.assertEqual(self.ledger.snapshot().exit_reason, "Stop-loss posisi.")
+
+    async def test_stop_release_requires_full_depth_and_rechecks_limit_after_cancel(self):
+        self.worker.settings = replace(self.worker.settings, slippage=D(".001"))
+        await self.worker.tick(None)
+        self.drop()
+        book = replace(self.market.return_value, price_tick=D(".0001"), bid_quantity=D(3),
+                       deeper_bids=((D(".9398"), D(5)),))
+        self.market.side_effect = [replace(book, free_base=D(0)),
+                                   replace(book, deeper_bids=((D(".9395"), D(5)),))]
+        self.find.side_effect = [self.receipt("new"), self.receipt("canceled")]
+        await self.worker.tick(None)
+        self.cancel.assert_awaited_once()
+        sell = self.orders.await_args.kwargs
+        self.assertEqual((sell["side"], sell["price"], sell["quantity"]), ("SELL", D(".9395"), D("7.82")))
+        self.assertIsNone(self.ledger.snapshot().market)
+
+    async def test_depth_lost_during_cancel_retries_latched_exit_next_tick(self):
+        self.worker.settings = replace(self.worker.settings, slippage=D(".001"))
+        await self.worker.tick(None)
+        self.drop()
+        thin = replace(self.market.return_value, price_tick=D(".0001"), bid_quantity=D(3), min_notional=D(2))
+        self.market.side_effect = [replace(thin, deeper_bids=((D(".9398"), D(5)),)), thin, thin]
+        self.find.side_effect = [self.receipt("new"), self.receipt("canceled")]
+        await self.worker.tick(None)
+        self.cancel.assert_awaited_once()
+        self.assertEqual(self.orders.await_count, 1)
+        self.assertIsNone(self.ledger.snapshot().pending)
+        self.assertEqual(self.ledger.snapshot().exit_reason, "Stop-loss posisi.")
+        self.assertLessEqual(self.worker.poll_delay(), 4)
+        await self.worker.tick(None)
+        sell = self.orders.await_args.kwargs
+        self.assertEqual((sell["side"], sell["price"], sell["quantity"]), ("SELL", D(".94"), D(3)))
+
     async def test_partial_execution_reconciles_before_residual_sell(self):
         await self.worker.tick(None)
         self.find.side_effect = [self.receipt("partial", D("1.50")), self.receipt("canceled", D("1.50"))]

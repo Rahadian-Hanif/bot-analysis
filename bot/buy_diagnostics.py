@@ -3,6 +3,7 @@
 import json
 import os
 import sqlite3
+import time
 from contextlib import closing
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -102,11 +103,49 @@ class Observations:
             row = db.execute("SELECT observed FROM monitor WHERE id=1").fetchone()
             return row[0] if row else 0
 
+    def write(self, save):
+        """Retry a whole local transaction without holding a pending lock during backoff."""
+        deadline = time.monotonic() + 2
+        delay = .025
+        while True:
+            try:
+                with closing(self.connect()) as db, db:
+                    # The shortest live reader timeout is 25 ms. Yield before it expires.
+                    db.execute("PRAGMA busy_timeout=10")
+                    db.execute("BEGIN IMMEDIATE")
+                    save(db)
+                return
+            except sqlite3.OperationalError as exc:
+                remaining = deadline - time.monotonic()
+                if getattr(exc, "sqlite_errorcode", 0) & 255 != sqlite3.SQLITE_BUSY or remaining <= 0:
+                    raise
+                time.sleep(min(delay, remaining))
+                delay = min(2 * delay, .2)
+
+    def _receipts(self, source, period, stamp):
+        with closing(self.connect()) as db:
+            pending = db.execute("""SELECT id,signal,market,observed FROM observations
+                                  WHERE period=? AND decision='checking' AND signal+?<?""",
+                                 (period, MINUTE, stamp)).fetchall()
+        receipts = []
+        if pending:
+            with closing(_ro(source / "combined-signals.db")) as signals:
+                signals.execute("BEGIN")
+                for key, signal, name, observed in pending:
+                    receipt = signals.execute("SELECT payload FROM signals WHERE signal_ms=? AND market=?",
+                                              (signal, name)).fetchone()
+                    event = json.loads(receipt[0]) if receipt else {}
+                    if event.get("market") == name and event.get("signal_ms") == signal:
+                        receipts.append((key, observed, event.get("admitted") is False))
+        return receipts
+
     def record(self, cfg, stamp, rows, source, *, momentum=None):
         """Capture the first quote once. Confirm rejection only after the whole entry window."""
         period = cfg.started_ms
-        with closing(self.connect()) as db, db:
-            db.execute("BEGIN IMMEDIATE")
+        receipts = self._receipts(source, period, stamp)
+        payload = _encode(rows)
+
+        def save(db):
             saved = db.execute("SELECT period,started,observed FROM monitor WHERE id=1").fetchone()
             if saved and stamp <= saved[2]:
                 return
@@ -115,7 +154,7 @@ class Observations:
                         ON CONFLICT(id) DO UPDATE SET period=excluded.period,started=excluded.started,
                         ends=excluded.ends,fee=excluded.fee,slip=excluded.slip,observed=excluded.observed,
                         payload=excluded.payload""",
-                       (period, started, cfg.ends_ms, str(cfg.fee_rate), str(cfg.slippage), stamp, _encode(rows)))
+                       (period, started, cfg.ends_ms, str(cfg.fee_rate), str(cfg.slippage), stamp, payload))
             if isinstance(momentum, dict):
                 db.execute("""INSERT INTO momentum_status VALUES(1,?,?) ON CONFLICT(id)
                            DO UPDATE SET observed=excluded.observed,payload=excluded.payload""",
@@ -129,25 +168,15 @@ class Observations:
                 db.execute("""INSERT OR IGNORE INTO observations
                             (period,signal,market,kind,observed,candidate) VALUES(?,?,?,?,?,?)""",
                            (period, signal, row["market"], row["kind"], stamp, _encode(row)))
-            pending = db.execute("""SELECT id,signal,market,observed FROM observations
-                                  WHERE period=? AND decision='checking' AND signal+?<?""",
-                                 (period, MINUTE, stamp)).fetchall()
-            if pending:
-                # The scanner keeps any later admission, even if a still later snapshot rejects it.
-                with closing(_ro(source / "combined-signals.db")) as signals:
-                    signals.execute("BEGIN")
-                    for key, signal, name, observed in pending:
-                        receipt = signals.execute("SELECT payload FROM signals WHERE signal_ms=? AND market=?",
-                                                  (signal, name)).fetchone()
-                        event = json.loads(receipt[0]) if receipt else {}
-                        if event.get("market") != name or event.get("signal_ms") != signal:
-                            continue
-                        rejected = event.get("admitted") is False
-                        db.execute("UPDATE observations SET decision=? WHERE id=?",
-                                   ("rejected" if rejected else "excluded", key))
-                        if rejected:
-                            db.executemany("INSERT INTO outcomes(observation,minutes,due) VALUES(?,?,?)",
-                                           [(key, minutes, observed + minutes * MINUTE) for minutes in HORIZONS])
+            for key, observed, rejected in receipts:
+                changed = db.execute("""UPDATE observations SET decision=?
+                                      WHERE id=? AND period=? AND decision='checking'""",
+                                     ("rejected" if rejected else "excluded", key, period))
+                if changed.rowcount and rejected:
+                    db.executemany("INSERT INTO outcomes(observation,minutes,due) VALUES(?,?,?)",
+                                   [(key, minutes, observed + minutes * MINUTE) for minutes in HORIZONS])
+
+        self.write(save)
 
     def watching(self, now):
         with closing(self.connect()) as db:
@@ -157,28 +186,30 @@ class Observations:
 
     def mark(self, now, books):
         """A fresh public bid at/after the due time or an explicit gap. Never use a later backfill."""
-        with closing(self.connect()) as db, db:
+        with closing(self.connect()) as db:
             rows = db.execute("""SELECT r.observation,r.minutes,r.due,o.market,o.kind,o.candidate,m.fee,m.slip
                                FROM outcomes r JOIN observations o ON o.id=r.observation
                                JOIN monitor m ON o.period=m.period WHERE r.status='pending' AND r.due<=?""",
                               (now,)).fetchall()
-            for key, minutes, due, name, kind, payload, fee, slip in rows:
-                net = stamp = bid = source = None
-                if now <= due + MINUTE:
-                    quote = books.get((name, kind))
-                    if not quote:
-                        continue
-                    stamp, book, source = quote
-                    if not due <= stamp <= now or not book.quote_expires_ms or book.quote_expires_ms <= now:
-                        continue
-                    bid = str(book.bid)
-                    net, reason = _outcome(json.loads(payload), book, Decimal(fee), Decimal(slip))
-                else:
-                    reason = "Tidak ada bid terverifikasi dalam 60 detik setelah jatuh tempo."
-                db.execute("""UPDATE outcomes SET status=?,observed=?,bid=?,net=?,reason=?,source=?
-                           WHERE observation=? AND minutes=? AND status='pending'""",
-                           ("missing" if net is None else "measured", stamp, bid,
+        updates = []
+        for key, minutes, due, name, kind, payload, fee, slip in rows:
+            net = stamp = bid = source = None
+            if now <= due + MINUTE:
+                quote = books.get((name, kind))
+                if not quote:
+                    continue
+                stamp, book, source = quote
+                if not due <= stamp <= now or not book.quote_expires_ms or book.quote_expires_ms <= now:
+                    continue
+                bid = str(book.bid)
+                net, reason = _outcome(json.loads(payload), book, Decimal(fee), Decimal(slip))
+            else:
+                reason = "Tidak ada bid terverifikasi dalam 60 detik setelah jatuh tempo."
+            updates.append(("missing" if net is None else "measured", stamp, bid,
                             None if net is None else str(net), reason, source, key, minutes))
+        if updates:
+            self.write(lambda db: db.executemany("""UPDATE outcomes SET status=?,observed=?,bid=?,net=?,reason=?,source=?
+                                                 WHERE observation=? AND minutes=? AND status='pending'""", updates))
 
 
 def _empty(status):

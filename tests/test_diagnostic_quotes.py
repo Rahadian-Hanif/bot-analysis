@@ -112,7 +112,7 @@ class QuoteFeedTests(unittest.IsolatedAsyncioTestCase):
         send = AsyncMock(return_value=httpx.Response(429, headers={"Retry-After": "210"}))
         sleep = AsyncMock(side_effect=asyncio.CancelledError())
         with (patch.object(httpx.AsyncClient, "send", send),
-              patch("bot.diagnostic_quotes.asyncio.sleep", sleep),
+              patch("bot.diagnostic_quotes.asyncio", wraps=asyncio, sleep=sleep),
               self.assertLogs("bot.diagnostic_quotes", level="WARNING"),
               self.assertRaises(asyncio.CancelledError)):
             async with httpx.AsyncClient(trust_env=False) as client:

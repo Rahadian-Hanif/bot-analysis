@@ -6,6 +6,7 @@ from contextlib import closing
 from statistics import fmean
 
 from .buy_diagnostics import MINUTE, _encode
+from .diagnostic_history import history, pending_15m
 from .missed_features import candle_features
 from .momentum_model import fit, training_bank
 
@@ -22,15 +23,17 @@ def _snapshot(db, now):
     """).fetchone()
     if not state or state["revision"] == state["done"]:
         return None
-    rows = db.execute("""
+    period = state["period"]
+    rows = history(db, period, pending_15m(db, period), """
         SELECT o.id,o.signal,o.observed,o.market,o.kind,r.status,r.net,r.observed AS checked,
                s.forecast AS original,c.features,c.forecast,c.replay,
                CASE WHEN c.observation IS NULL THEN s.features END AS initial
-        FROM observations o JOIN outcomes r ON r.observation=o.id AND r.minutes=15
-        JOIN missed_samples s ON s.observation=o.id LEFT JOIN momentum_cases c ON c.observation=o.id
-        WHERE o.period=? AND o.decision='rejected' ORDER BY o.id
-    """, (state["period"],))
-    return state["period"], state["revision"], state["started"] or now, [dict(r) for r in rows]
+        FROM json_each(?) k CROSS JOIN observations o ON o.id=k.value
+        CROSS JOIN outcomes r ON r.observation=o.id AND r.minutes=15
+        CROSS JOIN missed_samples s ON s.observation=o.id LEFT JOIN momentum_cases c ON c.observation=o.id
+        ORDER BY k.key
+    """)
+    return period, state["revision"], state["started"] or now, rows
 
 
 def _stats(cases):
@@ -115,10 +118,13 @@ def refresh_momentum(store, directory, now):
     bank = training_bank(training, now)
     payload = _encode(_report(rows, fit(bank, now + 1), reference, started, now))
     encoded = _encode(bank)
-    with closing(store.connect()) as db, db:
+
+    def save(db):
         db.executemany("""INSERT INTO momentum_cases(observation,features,forecast,replay,created)
                          VALUES(?,?,?,?,?)""", records)
         db.execute("""INSERT INTO momentum_reports(period,revision,started,payload,training)
                    VALUES(?,?,?,?,?) ON CONFLICT(period) DO UPDATE SET
                    revision=excluded.revision,payload=excluded.payload,training=excluded.training""",
                    (period, revision, started, payload, encoded))
+
+    store.write(save)

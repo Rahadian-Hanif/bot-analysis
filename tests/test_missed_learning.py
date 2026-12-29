@@ -1,6 +1,7 @@
 """Focused private-ledger fixtures. No exchange or live worker calls."""
 
 import json
+import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
@@ -55,6 +56,48 @@ class MissedLearningTests(unittest.TestCase):
         self.add(1, .03)
         for i in range(2, 36):
             self.add(i, -i / 1000)
+
+    def test_new_outcome_can_commit_during_load_but_only_enters_next_report(self):
+        with closing(self.store.connect()) as db, db:
+            db.executemany("INSERT INTO observations VALUES(?,?,?,?,?,?,?,?)",
+                           [(i, _PERIOD, _SIGNAL, f"T{i}/USDT", 1, _SIGNAL + 1, "{}", "rejected")
+                            for i in range(1, 260)])
+            db.execute("""INSERT INTO outcomes(observation,minutes,due)
+                          SELECT id,15,observed+900000 FROM observations""")
+        connect = self.store.connect
+        writes = []
+
+        def during_features(sql):
+            if writes or "missed_samples" not in sql or "SELECT" not in sql:
+                return
+            with closing(sqlite3.connect(self.store.path, timeout=.05)) as writer:
+                try:
+                    with writer:
+                        writer.execute("""UPDATE outcomes SET status='measured', observed=due, net='0.03'
+                                          WHERE observation=259""")
+                except sqlite3.OperationalError as exc:
+                    writes.append(exc.sqlite_errorname)
+                else:
+                    writes.append("committed")
+
+        def observe():
+            db = connect()
+            db.set_trace_callback(during_features)
+            return db
+
+        with patch.object(self.store, "connect", side_effect=observe):
+            before = self.learn()
+        self.assertEqual(writes, ["committed"])
+        self.assertEqual(before["measured"], 0)
+        self.assertEqual(self.learn()["measured"], 1)
+
+    def test_older_report_revision_is_refreshed_from_unchanged_history(self):
+        self.add(1, .03)
+        self.learn()
+        with closing(self.store.connect()) as db, db:
+            db.execute("UPDATE missed_reports SET revision='legacy'")
+        self.assertEqual(self.learn()["measured"], 1)
+        self.lookup.assert_called_once()
 
     def test_original_cohort_and_coverage_are_separate_from_growing_sample(self):
         self.seed()

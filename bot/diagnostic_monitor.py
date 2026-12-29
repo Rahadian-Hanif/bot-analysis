@@ -20,6 +20,10 @@ from .research import research_directory
 logger = logging.getLogger(__name__)
 
 
+def _failure(exc):
+    return getattr(exc, "sqlite_errorname", None) or type(exc).__name__
+
+
 def _next_snapshot(directory, last, now):
     # Never acquire a write transaction in the scanner or keep a read transaction
     # open during scoring. Even if this process stops, the trading path is unchanged.
@@ -80,12 +84,12 @@ async def _learn(store, directory):
             await asyncio.to_thread(refresh, store, directory, _now_ms())
         except Exception as exc:
             # Diagnostics must continue to collect time-sensitive bids independently.
-            logger.warning("Missed BUY learning delayed (%s)", type(exc).__name__)
+            logger.warning("Missed BUY learning delayed (%s)", _failure(exc))
         else:
             try:
                 await asyncio.to_thread(refresh_momentum, store, directory, _now_ms())
             except Exception as exc:
-                logger.warning("Momentum learning delayed (%s)", type(exc).__name__)
+                logger.warning("Momentum learning delayed (%s)", _failure(exc))
         await asyncio.sleep(10)
 
 
@@ -106,14 +110,16 @@ async def run():
                 if batch:
                     last, rows = batch
             except (sqlite3.Error, OSError, ArithmeticError, ValueError, TypeError, KeyError) as exc:
-                logger.warning("Snapshot unavailable (%s)", type(exc).__name__)
+                logger.warning("Snapshot unavailable (%s)", _failure(exc))
             try:
+                stage = "watching"
                 wanted = await asyncio.to_thread(store.watching, _now_ms())
                 feed.set_markets(wanted)
                 now = _now_ms()
+                stage = "mark"
                 await asyncio.to_thread(store.mark, now, _quotes(feed, last, rows, now))
             except (sqlite3.Error, OSError, ArithmeticError, ValueError, TypeError, KeyError) as exc:
-                logger.warning("Observation delayed (%s)", type(exc).__name__)
+                logger.warning("Observation delayed at %s (%s)", stage, _failure(exc))
             await asyncio.sleep(2)
     finally:
         stream.cancel()

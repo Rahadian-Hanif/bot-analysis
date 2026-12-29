@@ -5,7 +5,9 @@ import json
 import os
 import sqlite3
 import tempfile
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 from decimal import Decimal as D
@@ -73,6 +75,51 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual([h["minutes"] for h in report["summary"]], list(HORIZONS))
         self.assertEqual([h["due_ms"] for h in report["rejected"][0]["results"]],
                          [_OPEN + m * MINUTE for m in HORIZONS])
+
+    def test_busy_commit_keeps_first_bid_and_allows_another_reader(self):
+        self.reject()
+        with closing(self.store.connect()) as reader, ThreadPoolExecutor(1) as pool:
+            reader.execute("BEGIN")
+            reader.execute("SELECT * FROM monitor").fetchone()
+            pending = pool.submit(self.store.mark, _DUE, _bid(_DUE))
+            with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=.05)) as peer:
+                time.sleep(.15)
+                self.assertEqual(peer.execute("SELECT count(*) FROM observations").fetchone()[0], 1)
+                time.sleep(.6)
+            reader.rollback()
+            pending.result(timeout=3)
+        self.store.mark(_DUE + 1000, _bid(_DUE + 1000, price=999))
+        result = self.report()["rejected"][0]["results"][0]
+        self.assertEqual((result["status"], result["observed_ms"], result["bid"]), ("measured", _DUE, "103"))
+
+    def test_busy_record_commits_one_receipt_and_one_set_of_horizons(self):
+        self.observe(_OPEN, [_BUY])
+        with closing(self.store.connect()) as reader, ThreadPoolExecutor(1) as pool:
+            reader.execute("BEGIN")
+            reader.execute("SELECT * FROM observations").fetchone()
+            pending = pool.submit(self.observe, _OPEN + MINUTE, [])
+            time.sleep(.75)
+            reader.rollback()
+            pending.result(timeout=3)
+        self.observe(_OPEN + MINUTE + 1, [])
+        report = self.report()
+        self.assertEqual(report["rejected_count"], 1)
+        self.assertEqual([r["minutes"] for r in report["rejected"][0]["results"]], list(HORIZONS))
+
+    def test_permanent_sql_error_is_not_retried_or_partially_committed(self):
+        self.reject()
+        calls = []
+
+        def invalid(db):
+            calls.append(1)
+            db.execute("UPDATE outcomes SET status='missing'")
+            db.execute("SELECT * FROM absent_table")
+
+        with self.assertRaises(sqlite3.OperationalError) as err:
+            self.store.write(invalid)
+        self.assertEqual(err.exception.sqlite_errorname, "SQLITE_ERROR")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.report()["summary"][0]["pending"], 1)
 
     def test_admitted_later_is_excluded_even_if_monitor_missed_that_tick(self):
         self.observe(_OPEN, [_BUY])

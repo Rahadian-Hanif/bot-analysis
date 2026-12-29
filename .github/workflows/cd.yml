@@ -102,6 +102,9 @@ jobs:
 
           options=(--no-build --pull never --wait --wait-timeout 90)
           "${compose[@]}" up "${options[@]}" bot api monitor live
+          if "${compose[@]}" exec -T live sh -c 'test "$LIVE_PROFIT_LEARNING" = on' </dev/null; then
+            "${compose[@]}" up "${options[@]}" --no-deps profit-learning
+          fi
           "${compose[@]}" up "${options[@]}" --force-recreate --no-deps nginx
           for attempt in {1..10}; do
             if "${compose[@]}" exec -T nginx wget -q -T 3 -O /dev/null "$health_url" </dev/null; then
@@ -114,6 +117,7 @@ jobs:
             sleep 2
           done
 
+          "${compose[@]}" exec -T live python -B -m bot.deploy_health </dev/null
           printf '%s\n' "$BOT_IMAGE" > "$stage/image"
           mv -f -- "$stage/image" .deployed-image
           REMOTE

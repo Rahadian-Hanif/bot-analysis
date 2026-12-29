@@ -111,6 +111,8 @@ def report(store, now):
         opinion = opinions.get((check["signal"], check["market"])) or {}
         if check.pop("submitted_ms") is not None:
             check.update(status="submitted", stage="Order", reason="Status order " + check["order_status"])
+        elif check["order_status"] == "rejected":
+            check.update(status="blocked", stage="Order", reason="BUY dibatalkan sebelum dikirim.")
         elif check["status"] == "checking" and now > check["signal"] + MINUTE:
             check.update(status="blocked", reason="Jendela pemeriksaan berakhir tanpa konfirmasi.")
         recent.append(dict(**check, m3=scores.get("m3"), m5=scores.get("m5"), paired=scores.get("paired"),

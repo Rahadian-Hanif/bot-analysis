@@ -9,6 +9,7 @@ from math import isfinite
 
 from . import home_live, home_quotes, profit_live
 from .buy_diagnostics import _ro
+from .home_model import EVIDENCE_MAX_AGE_MS
 from .profit_model import MINUTE
 
 
@@ -59,7 +60,7 @@ def _checks(db, result, start, now):
             result["phases"][q["features"]["phase"]] += 1
             result["extra"] += int(q.get("extra") is True)
             checks[signal, market] = (q["observed_ms"], q["kind"], q["ask"], q["ask_volume_usdt"],
-                                      q["fee"], q["slip"])
+                                      q["fee"], q["slip"], q["quantity"])
             if not latest or q["observed_ms"] > latest[0]["observed_ms"]:
                 latest = q, payload.get("training")
     result["recorded"] = len(checks)
@@ -71,8 +72,9 @@ def _checks(db, result, start, now):
             if type(training[k]) is not int or training[k] < 0:
                 raise ValueError("Invalid training snapshot")
             result[k] = training[k]
-        if (result["aligned"] > result["trained"] or not cutoff <= quote["signal"] or now-cutoff > 12*MINUTE
-                or result["aligned"] and cutoff - training.get("latest", cutoff) > 12*MINUTE):
+        if (result["aligned"] > result["trained"] or not cutoff <= quote["signal"]
+                or now - cutoff > EVIDENCE_MAX_AGE_MS
+                or result["aligned"] and now - training.get("latest", cutoff) > EVIDENCE_MAX_AGE_MS):
             result["status"] = "unavailable"
         elif result["aligned"] >= 30:
             result["status"] = "running"
@@ -90,7 +92,7 @@ def _valid(raw, source, key, observed, check):
             return observed <= check[0]
         return (observed == check[0] == entry["observed_ms"] and (entry["signal"], entry["market"]) == key
                 and entry["kind"] == check[1] and tuple(entry[k] for k in
-                ("ask", "ask_volume_usdt", "fee", "slip")) == check[2:])
+                ("ask", "ask_volume_usdt", "fee", "slip", "quantity")) == check[2:])
     except (KeyError, TypeError, ArithmeticError, ValueError, RecursionError):
         return False
 

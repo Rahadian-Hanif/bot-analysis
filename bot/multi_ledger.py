@@ -261,7 +261,6 @@ def _check_paired_prediction(prediction, signal_ms, market, cost):
             or not 0 <= pair["downside"] <= .03):
         raise ValueError("Prediksi laba atau risiko Turbo 3 dan 5 menit tidak memenuhi syarat.")
     low_risk = min(pair["wins3"], pair["wins5"]) >= 8 and pair["downside"] <= .015
-    home_live.validate(pair, prediction, signal_ms, market)
     if (type(pair.get("budget")) is not int or pair["budget"] not in (6, 8)
             or (pair["budget"] == 8 and not low_risk) or not 0 < cost <= pair["budget"]):
         raise ValueError("Nominal BUY melebihi batas bukti Turbo.")
@@ -278,6 +277,7 @@ def _record_prediction(db, signal_ms, now, pilot_end_ms, prediction, *, burst, t
     observed = prediction.get("observed_ms")
     if _paired_turbo(trigger):
         _check_paired_prediction(prediction, signal_ms, market, cost)
+        home_live.validate(prediction["paired"], prediction, signal_ms, market, now)
         horizons = (5,)
     else:
         horizons = (15, 30, 60, 120) if burst else COMBINED_STAGES
@@ -605,6 +605,14 @@ class Ledger:
             return db.execute("""UPDATE multi_orders SET status='rejected', reason='Reservasi kedaluwarsa sebelum kirim'
                               WHERE client_id=? AND submitted_ms IS NULL AND order_id IS NULL
                               AND status='pending' AND created_ms<=?""", (client_id, now - 10_000)).rowcount == 1
+
+    def reject_unsent_buy(self, client_id: str, reason: str, authorized_ms: int | None) -> bool:
+        """Only the sender that won authorization can clear its timestamp before POST."""
+        with self.store._write() as db:
+            return db.execute("""UPDATE multi_orders SET status='rejected', submitted_ms=NULL, reason=?
+                              WHERE client_id=? AND side='BUY' AND status='pending'
+                              AND order_id IS NULL AND submitted_ms IS ?""",
+                              (reason, client_id, authorized_ms)).rowcount == 1
 
     def rejected(self, client_id: str, reason: str) -> None:
         """Only for a certain rejection or a failure strictly before sending."""

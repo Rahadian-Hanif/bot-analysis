@@ -1,25 +1,8 @@
 """Point-in-time net returns for one-minute signals at the Turbo exit checks."""
 
-from collections import defaultdict
 from math import isfinite
-from statistics import median
 
-from .profit_model import MINUTE, WINDOW, bucket, estimate, fit
-
-
-def annotate(model, rows, horizon):
-    """Compute cell medians on the same non-overlapping, capped returns as fit()."""
-    values = defaultdict(list)
-    last = {}
-    for signal, name, _, key, net, _, _ in rows:
-        if (not key or not isfinite(net) or net < -8
-                or signal - last.get(name, -WINDOW) < horizon * MINUTE):
-            continue
-        last[name] = signal
-        values[key].append(min(.10, net / 8))
-    for key, cell in model["cells"].items():
-        if values[key]:
-            cell["median"] = median(values[key])
+from .profit_model import MINUTE, WINDOW, Example, bucket, estimate, fit
 
 
 def attach_exit_profile(db, model):
@@ -29,7 +12,7 @@ def attach_exit_profile(db, model):
     The profile is used only to sort candidates. It cannot approve or veto an order.
     """
     cutoff = model["cutoff"]
-    rows = db.execute("""SELECT a.signal,a.market,b.measured,a.cell,
+    rows = db.execute("""SELECT a.signal,a.market,a.observed,b.measured,a.cell,
                           (CASE WHEN a.net<=0 THEN a.net ELSE b.net END)/8.0
         FROM samples a JOIN samples b ON b.source='1m' AND b.signal=a.signal AND b.market=a.market
         WHERE a.source='3m' AND a.signal>=? AND b.measured<?
@@ -39,7 +22,7 @@ def attach_exit_profile(db, model):
           AND a.due=a.observed+180000 AND b.due=b.observed+300000
           AND a.measured BETWEEN a.due AND a.due+30000
           AND b.measured BETWEEN b.due AND b.due+30000""", (cutoff-WINDOW, cutoff))
-    profile = fit(rows, cutoff, 5)
+    profile = fit((Example(*row) for row in rows), cutoff)
     model["exit_training"] = profile["count"]
     for key, cell in model["cells"].items():
         result = estimate(profile, key)

@@ -10,6 +10,8 @@ from math import isfinite
 
 from . import home_model, home_quotes, profit_live
 from .buy_diagnostics import _ro
+from .full_universe import eligible
+from .horizon_rules import safe_size
 from .profit_model import MINUTE, WINDOW, entry_cost
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS multi_home_entries(
@@ -62,6 +64,12 @@ def capture(model, pair, book, history, minute, check, settings, now):
                 or not book.account_can_trade or not 0 < book.bid <= book.ask
                 or not book.ask_quantity or book.ask_quantity <= 0 or pair.market != check.market):
             return
+        budget = Decimal(8)
+        if not eligible(pair, budget):
+            return
+        quantity = safe_size(book, budget, settings.stop_loss)
+        if not quantity:
+            return
         x = home_model.features(history, *minute)
         if not x:
             return
@@ -73,8 +81,9 @@ def capture(model, pair, book, history, minute, check, settings, now):
         check.forecasts["home"] = dict(
             signal=check.signal, market=pair.market, observed_ms=now, kind=pair.kind,
             ask=str(book.ask), bid=str(book.bid), ask_volume_usdt=str(book.ask_quantity * book.ask),
-            expires_ms=book.quote_expires_ms, order_limit_usdt="8", fee=str(settings.live_fee_rate),
-            slip=str(settings.slippage), cost_bps=cost, features=x, prediction=prediction, extra=False,
+            quantity=str(quantity), expires_ms=book.quote_expires_ms, order_limit_usdt=str(budget),
+            fee=str(settings.live_fee_rate), slip=str(settings.slippage), cost_bps=cost,
+            features=x, prediction=prediction, extra=False,
             training=dict(cutoff=model.cutoff, trained=model.trained, aligned=model.aligned,
                           latest=model.latest, markets=model.markets))
     except ERRORS as error:
@@ -107,6 +116,7 @@ def alternate(fitted, check, old, cell, cap):
         scores = check.forecasts
         record = scores.get("home")
         if (not record or not fitted.home or not fitted.samples or old.get("passed") is not False
+                or record["observed_ms"] - fitted.home.latest > home_model.EVIDENCE_MAX_AGE_MS
                 or old.get("downside", 0) > .03 or not _independent(scores)
                 or not configured() or not _strong(record["prediction"])):
             return None
@@ -145,13 +155,13 @@ def alternate(fitted, check, old, cell, cap):
         return None
 
 
-def validate(pair, prediction, signal, market):
+def validate(pair, prediction, signal, market, now):
     """Validate alternate evidence again at the reservation boundary."""
     if "route" not in pair:
         return
     evidence = prediction.get("home")
     if (pair["route"] != "home" or not configured() or pair.get("cutoff") != signal
-            or pair.get("market") != market or not signal - 12 * MINUTE <= pair.get("latest", 0) < signal
+            or pair.get("market") != market or not now - home_model.EVIDENCE_MAX_AGE_MS <= pair.get("latest", 0) < signal
             or pair.get("independent") is not True or not isinstance(evidence, dict)
             or not _strong(evidence) or pair.get("phase") != "continuation"
             or pair.get("aligned") != evidence["aligned"] or pair.get("rich") != 15

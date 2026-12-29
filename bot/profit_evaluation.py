@@ -13,8 +13,8 @@ from . import turbo_forecast
 from .buy_diagnostics import _outcome, _ro, database
 from .live_store import live_database_path
 from .live_worker import FEE_RESERVE, _size
-from .profit_live import directory, priority
-from .profit_model import MINUTE, WINDOW, bucket, fit, validate
+from .profit_live import directory, priority, ranking
+from .profit_model import MINUTE, WINDOW, Example, bucket, fit, non_overlapping, validate
 
 
 SCHEMA = """
@@ -56,7 +56,7 @@ def history(cutoff, settings):
             AND decision='rejected' AND signal>=? AND signal<? ORDER BY signal DESC,id LIMIT 12000""",
                                         (period, cutoff-WINDOW, cutoff-15*MINUTE))]
         for i in range(0, len(ids), 100):
-            rows = db.execute("""SELECT a.signal,a.market,o.observed,o.net,s.features,
+            rows = db.execute("""SELECT a.signal,a.market,a.observed,o.observed,o.net,s.features,
                        json_extract(a.candidate,'$.order_limit_usdt')
                 FROM json_each(?) j CROSS JOIN observations a ON a.id=j.value
                 CROSS JOIN missed_samples s ON s.observation=a.id
@@ -64,13 +64,13 @@ def history(cutoff, settings):
                 WHERE a.observed BETWEEN a.signal+1 AND a.signal+60000 AND o.status='measured'
                   AND o.observed<? AND o.due=a.observed+900000 AND o.observed BETWEEN o.due AND o.due+60000
                   AND CAST(o.bid AS REAL)>0""", (json.dumps(ids[i:i+100]), cutoff)).fetchall()
-            for signal, market, checked, net, raw, budget in rows:
+            for signal, market, observed, measured, net, raw, budget in rows:
                 try:
                     x = json.loads(raw)
                     spread = 10000 * x["spread_pct"] / (100 - x["spread_pct"])
                     key = bucket(x["momentum_5_pct"], x["volume_ratio"], spread)
                     if 0 < float(budget) <= 8:
-                        yield signal, market, checked, key, float(net)/float(budget)
+                        yield Example(signal, market, observed, measured, key, float(net)/float(budget))
                 except (TypeError, KeyError, ArithmeticError, ValueError):
                     continue
 
@@ -78,24 +78,19 @@ def history(cutoff, settings):
 def _train(source, width, target, now, settings):
     cutoff = now // (width*MINUTE) * width*MINUTE - 1
     with closing(connect()) as db:
-        rows = db.execute("""SELECT signal,market,measured,cell,net,p,prior FROM samples
+        rows = [Example(*row) for row in db.execute("""
+            SELECT signal,market,observed,measured,cell,net/8.0,p,prior FROM samples
             WHERE source=? AND state='measured' AND signal>=? AND measured<?
               AND observed BETWEEN signal+1 AND signal+60000
               AND due=observed+? AND measured BETWEEN due AND due+30000
-            ORDER BY signal""", (source, cutoff-WINDOW, cutoff, target*MINUTE)).fetchall()
-    examples = (history(cutoff, settings) if source == "5m" else
-                ((s, n, t, k, net/8) for s, n, t, k, net, _, _ in rows))
-    model = fit(examples, cutoff, target)
-    if width == 1:
-        turbo_forecast.annotate(model, rows, target)
-    last, paired = {}, []
+            """, (source, cutoff-WINDOW, cutoff, target*MINUTE))]
+    model = fit(history(cutoff, settings) if source == "5m" else rows, cutoff)
+    scored = (r for r in rows if r.p is not None and r.prior is not None)
+    paired = []
     by_cell = defaultdict(list)
-    for signal, market, _, key, net, p, prior in rows:
-        if p is None or prior is None or signal - last.get(market, -WINDOW) < target*MINUTE:
-            continue
-        last[market] = signal
-        paired.append((p, prior, net))
-        by_cell[key].append((signal, market, net))
+    for row in non_overlapping(scored, cutoff):
+        paired.append((row.p, row.prior, row.net_per_usdt))
+        by_cell[row.cell].append((row.signal, row.market, row.net_per_usdt))
     for key, cell in model["cells"].items():
         checks = by_cell[key]
         cell["confirmed"] = (len(checks) >= 30 and len({r[0] for r in checks}) >= 10
@@ -122,14 +117,8 @@ def capture(db, source, signal, now, entries):
                            (source, signal)).fetchone()
     # Compare orders of arrival on the same pool. Later hints are scored but cannot rewrite the picks.
     ranked = [e for e in entries if e["feasible"] and e["cost"] <= e["cap"]]
-    def ranking(e):
-        if source != "1m":
-            return e["score"]
-        net = turbo_forecast.rank(e)
-        if net is not None:
-            return dict(net=net, veto=any(s and s.get("veto") for s in (e["score"], e.get("m3"))))
-    modeled = all(ranking(e) for e in ranked)
-    chosen = min(ranked, key=lambda e: priority(e, ranking(e) if modeled else None, e["cap"]), default=None)
+    modeled = all(ranking(e, source)[0] is not None for e in ranked)
+    chosen = min(ranked, key=lambda e: priority(e, ranking(e, source), e["cap"], modeled), default=None)
     horizons = (("1m", 5, "score"), ("3m", 3, "m3")) if source == "1m" else (("5m", 15, "score"),)
     for e in entries:
         for name, target, field in horizons:
@@ -163,7 +152,10 @@ def import_reviews(db, rows):
 
 def close_result(row, book, settings):
     entry = json.loads(row["entry"])
-    if row["source"] != "review":
+    if row["source"] in ("decision3", "decision5"):
+        if "quantity" not in entry:
+            return None
+    elif row["source"] != "review":
         return _outcome(entry, book, settings.live_fee_rate, settings.slippage)[0]
     fee, slip = Decimal(entry["fee"]), Decimal(entry["slip"])
     qty = Decimal(entry["quantity"])

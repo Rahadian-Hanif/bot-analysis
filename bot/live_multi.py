@@ -10,7 +10,7 @@ from decimal import Decimal
 import httpx
 
 from . import live_exchange as venue
-from . import buy_selection, home_live, turbo_exit, turbo_forecast, turbo_pair
+from . import buy_selection, home_live, home_model, turbo_exit, turbo_forecast, turbo_pair
 from . import dahono, live_aggressive, live_turbo, multi_risk, native_stops, profit_live, settled_risk
 from .combined_exit import MOMENTUM_EXIT, defer_momentum
 from .config import Settings
@@ -161,7 +161,10 @@ class MultiWorker(LiveWorker):
             self.fee_check = time.monotonic() + max(45, report.fees_retry_after)
 
     async def _send(self, client, credentials, order: Order, until: int):
+        authorized_ms = None
+
         def authorize():
+            nonlocal authorized_ms
             now = now_ms()
             if now >= until:
                 raise venue.OrderNotSent("Kutipan sudah kedaluwarsa.")
@@ -170,6 +173,7 @@ class MultiWorker(LiveWorker):
                 raise venue.OrderNotSent("Izin transaksi atau batas risiko berubah.")
             if outcome != "allowed":
                 raise SubmissionInFlight
+            authorized_ms = now
             if order.side == "BUY" and now_ms() >= until:
                 raise venue.OrderNotSent("Harga atau prediksi kedaluwarsa saat reservasi BUY.")
 
@@ -183,7 +187,11 @@ class MultiWorker(LiveWorker):
         except SubmissionInFlight:
             return
         except (venue.OrderRejected, venue.OrderNotSent) as error:
-            self.ledger.rejected(order.client_id, str(error))
+            if order.side == "BUY" and isinstance(error, venue.OrderNotSent):
+                if not self.ledger.reject_unsent_buy(order.client_id, str(error), authorized_ms):
+                    return
+            else:
+                self.ledger.rejected(order.client_id, str(error))
             self.wait_until = time.monotonic() + max(10, error.retry_after or 0)
             self.activity("error", f"{order.side} {order.market}. {error}")
             return
@@ -684,6 +692,7 @@ class MultiWorker(LiveWorker):
                     reason = f"BUY {trigger} · prediksi 3 dan 5 menit lolos, keluar maksimal 5 menit."
                     if prediction["paired"].get("route") == "home":
                         reason = f"BUY {trigger} · AI kelanjutan HOME 3/5 menit, keluar maksimal 5 menit."
+                        until = min(until, prediction["paired"]["latest"] + home_model.EVIDENCE_MAX_AGE_MS + 1)
                 until = min(until, report["ends_ms"] - prediction["horizon_minutes"] * 60_000)
             if now >= until or now - prediction["observed_ms"] > 25_000:
                 return skip("Waktu", "Sinyal atau prediksi kedaluwarsa.")
@@ -744,6 +753,13 @@ class MultiWorker(LiveWorker):
         await self.stops.arm(client, credentials)
 
     async def tick(self, client):
+        try:
+            await self._tick(client)
+        except (sqlite3.Error, ValueError, ArithmeticError, OSError):
+            self.turbo_recovery.previous = None
+            raise
+
+    async def _tick(self, client):
         control = self.store.snapshot(multi=True)
         state = self.ledger.snapshot(now_ms())
         self.busy = bool(state.pending or state.market)

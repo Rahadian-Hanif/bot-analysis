@@ -587,7 +587,10 @@ async def _execute_worker(store: LiveStore) -> None:
                 except (sqlite3.Error, ValueError, ArithmeticError, OSError, httpx.HTTPError) as error:
                     error_code = getattr(error, "sqlite_errorname", None) or type(error).__name__
                     logger.error("Live worker paused this cycle (%s)", error_code)
-                    worker.activity("error", "Pemeriksaan live terhenti. Periksa catatan worker.")
+                    try:
+                        worker.activity("error", "Pemeriksaan live terhenti. Periksa catatan worker.")
+                    except sqlite3.Error as activity_error:
+                        logger.warning("Cannot record failed cycle (%s)", type(activity_error).__name__)
                 await asyncio.sleep(max(retry_after, worker.poll_delay()))
     finally:
         if multi == "on":

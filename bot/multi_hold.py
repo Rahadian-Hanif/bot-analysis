@@ -116,7 +116,16 @@ class Hold:
 
 
 def read_hold(db, state) -> Hold:
-    if state.market and adaptive_enabled():
+    if state.market:
+        from .live_turbo import TRIGGERS
+
+        policy = None
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='multi_combined_entries'").fetchone():
+            policy = db.execute("""SELECT trigger,exit_policy,defer_until_ms FROM multi_combined_entries
+                                   WHERE signal_ms=?""", (state.last_signal_ms,)).fetchone()
+        turbo = bool(policy and policy[0] in TRIGGERS)
+        if not turbo and not adaptive_enabled():
+            return Hold()
         row = db.execute("""SELECT minutes,pilot_end_ms,note,net FROM multi_hold_events
                             WHERE signal_ms=? ORDER BY minutes DESC LIMIT 1""", (state.last_signal_ms,)).fetchone()
         if row:
@@ -126,13 +135,7 @@ def read_hold(db, state) -> Hold:
             ).fetchone() and db.execute(
                 "SELECT 1 FROM multi_recovery_entries WHERE signal_ms=?", (state.last_signal_ms,)
             ).fetchone())
-            policy = None
-            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='multi_combined_entries'").fetchone():
-                policy = db.execute("""SELECT trigger,exit_policy,defer_until_ms FROM multi_combined_entries
-                                       WHERE signal_ms=?""", (state.last_signal_ms,)).fetchone()
             horizon = None
-            from .live_turbo import TRIGGERS
-            turbo = bool(policy and policy[0] in TRIGGERS)
             if policy:
                 row = db.execute("""SELECT minutes,pilot_end_ms,note,net FROM multi_long_hold_events
                                     WHERE signal_ms=? ORDER BY minutes DESC LIMIT 1""",

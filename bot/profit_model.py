@@ -4,6 +4,8 @@ from bisect import bisect_right
 from collections import defaultdict
 from decimal import Decimal, ROUND_CEILING
 from math import isfinite, sqrt
+from statistics import median
+from typing import NamedTuple
 
 from .live_entry_cost import estimate_entry_cost
 
@@ -34,25 +36,42 @@ def bucket(change, volume, spread):
     return f"{bisect_right((.2, .6, 1.5), change)}.{bisect_right((2, 5), volume)}.{bisect_right((5, 15), spread)}"
 
 
-def fit(examples, cutoff, width):
+class Example(NamedTuple):
+    signal: int
+    market: str
+    observed: int
+    measured: int
+    cell: str
+    net_per_usdt: float
+    p: float | None = None
+    prior: float | None = None
+
+
+def non_overlapping(examples, cutoff):
+    """An entry must follow the previous accepted exit on its market."""
+    last = {}
+    for row in sorted(examples, key=lambda r: r.observed):
+        if (not cutoff - WINDOW <= row.signal < row.observed < row.measured < cutoff
+                or row.observed <= last.get(row.market, -WINDOW)
+                or not isfinite(row.net_per_usdt) or row.net_per_usdt < -1 or not row.cell):
+            continue
+        last[row.market] = row.measured
+        yield row
+
+
+def fit(examples, cutoff):
     """Use observations whose entry features and bid outcome were already available.
 
     Collapse overlapping returns on a market. Pool sparse cells toward the population.
     The quote spread is in bps, momentum is a percentage and returns are per USDT.
     """
     groups = defaultdict(list)
-    last = {}
     samples = []
-    for signal, market, available, key, outcome in sorted(examples, key=lambda r: r[0]):
-        if (not cutoff - WINDOW <= signal < available < cutoff
-                or signal - last.get(market, -WINDOW) < width * MINUTE
-                or not isfinite(outcome) or outcome < -1 or not key):
-            continue
-        last[market] = signal
+    for row in non_overlapping(examples, cutoff):
         # Do not let one exceptional price jump determine a cell's expected profit.
-        item = (signal, market, min(.10, outcome))
+        item = (row.signal, row.market, min(.10, row.net_per_usdt))
         samples.append(item)
-        groups[key].append(item)
+        groups[row.cell].append(item)
     count = len(samples)
     wins = sum(x[2] > 0 for x in samples)
     prior = (wins + 1) / (count + 2)
@@ -65,6 +84,7 @@ def fit(examples, cutoff, width):
         positive = sum(x[2] > 0 for x in rows)
         cells[key] = dict(n=n, p=(positive + 30 * prior) / (n + 30),
                           net=(n * avg + 30 * mean) / (n + 30),
+                          median=median(x[2] for x in rows),
                           weak=n >= 60 and len({x[1] for x in rows}) >= 10
                           and len({x[0] for x in rows}) >= 30
                           and avg + 2 * sqrt(variance / n) < -.001 and positive / n < .10)

@@ -18,17 +18,20 @@ from bot.profit_observer import observe, publish
 class ProfitModelTests(unittest.TestCase):
     def test_future_labels_and_overlapping_windows_cannot_vote(self):
         t = base.SIGNAL
-        data = [(t-900000,"A",t-1,"cell",.02), (t-780000,"A",t-1,"cell",.02),
-                (t-600000,"B",t,"cell",.03), (t-999000,"C",t+500,"cell",.04)]
-        m = model.fit(data,t,5)
+        data = [model.Example(s, market, s+1000, s+301000, "cell", .02)
+                for s, market in ((t-900000, "A"), (t-780000, "A"), (t-301000, "B"), (t-300500, "C"))]
+        m = model.fit(data, t)
         self.assertEqual((m["count"], m["wins"]), (1,1))
         self.assertIsNone(model.estimate(m, "cell"))
 
     def test_only_validated_bad_patterns_can_veto(self):
         t = base.SIGNAL
-        examples = [(t-(400-i)*60000, str(i%20), t-1, "a" if i<250 else "b", -.02 if i<250 else .01)
-                    for i in range(350)]
-        m = model.fit(examples,t,15)
+        examples = []
+        for i in range(350):
+            signal = t-(400-i)*60000
+            examples.append(model.Example(signal, str(i%20), signal+1000, signal+901000,
+                                          "a" if i<250 else "b", -.02 if i<250 else .01))
+        m = model.fit(examples, t)
         self.assertFalse(model.estimate(m,"a")["veto"])
         self.assertFalse(model.validate([(.1,.3,-1)] * 300)["validated"])
         self.assertFalse(model.validate([(.9,.1,-1),(.1,.9,1)] * 100)["validated"])

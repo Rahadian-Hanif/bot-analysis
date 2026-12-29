@@ -38,10 +38,19 @@ def load(now):
     return None
 
 
-def priority(cost, score, cap):
+def ranking(mark, width, horizon=15):
+    if width == "1m":
+        veto = any(s and s.get("veto") for s in (mark.get("m3"), mark["score"]))
+        return turbo_forecast.rank(mark), veto
+    score = mark["score"] if horizon == 15 else None
+    return (score["net"], score["veto"]) if score else (None, False)
+
+
+def priority(cost, forecast, cap, modeled):
+    net, veto = forecast
     # Net estimates already include spread. Charge only the extra tick friction.
-    edge = score["net"] * 10000 - cost["tick"] if score else -cost["cost"]
-    return (not cost["feasible"] or cost["cost"] > cap, bool(score and score["veto"]), -edge, cost["cost"])
+    edge = net * 10000 - cost["tick"] if modeled else -cost["cost"]
+    return (not cost["feasible"] or cost["cost"] > cap, veto, -edge, cost["cost"])
 
 
 def order(rows, frame, width, signal, now):
@@ -55,20 +64,14 @@ def order(rows, frame, width, signal, now):
         mark = marks.get(row["market"])
         if (not mark or mark["signal"] != signal or not signal < mark["stamp"] <= now < mark["expires"]):
             continue
-        eligible.append((index, row, mark))
+        eligible.append((index, row, mark, ranking(mark, width, row.get("horizon_minutes"))))
     # Do not compare modeled returns with costs on unrelated scales.
-    def forecast(row, mark):
-        if width == "5m":
-            return mark["score"] if row.get("horizon_minutes") == 15 else None
-        net = turbo_forecast.rank(mark)
-        if net is not None:
-            return dict(net=net, veto=any(s and s.get("veto") for s in (mark.get("m3"), mark["score"])))
+    modeled = all(net is not None for _, _, _, (net, _) in eligible)
 
-    use_model = all(forecast(r, m) for _, r, m in eligible)
     def rank(item):
-        _, row, mark = item
+        _, row, mark, forecast = item
         cap = row["allowed_bps"] if row.get("adaptive_cost") is True else 120
-        base = priority(mark, forecast(row, mark) if use_model else None, cap)
+        base = priority(mark, forecast, cap, modeled)
         model = frame.get("home_ranker")
         if width == "1m" and model and model.cutoff == signal and not any(base[:2]):
             # A bounded priority adjustment cannot outrank a lower risk tier or bypass a veto.
@@ -76,7 +79,7 @@ def order(rows, frame, width, signal, now):
             return (*base[:2], base[2] - 5 * max(0., min(1., boost)), base[3])
         return base
     result = list(rows)
-    for (index, _, _), (_, row, _) in zip(eligible, sorted(eligible, key=rank)):
+    for (index, *_), (_, row, *_) in zip(eligible, sorted(eligible, key=rank)):
         result[index] = row
     return result
 

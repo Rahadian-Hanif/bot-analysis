@@ -9,6 +9,7 @@ from pathlib import Path
 from .buy_diagnostics import _ro
 from .live_exchange import _BOOK_MAX_AGE_MS, _Instrument, VenueError
 from .live_store import live_database_path
+from .live_worker import FEE_RESERVE
 from .profit_model import MINUTE
 
 _PHASES = ("early", "continuation", "exhaustion", "neutral")
@@ -50,7 +51,7 @@ def _quote(raw, signal, market, fee, slip):
                 or d["market"] != market):
             return None
         prices = {}
-        for key in ("ask", "bid", "ask_volume_usdt", "order_limit_usdt", "fee", "slip"):
+        for key in ("ask", "bid", "quantity", "ask_volume_usdt", "order_limit_usdt", "fee", "slip"):
             value = d[key]
             if not isinstance(value, str) or len(value) > 72:
                 return None
@@ -58,7 +59,9 @@ def _quote(raw, signal, market, fee, slip):
             if not amount.is_finite() or not isfinite(float(amount)):
                 return None
             prices[key] = amount
-        if (not 0 < prices["bid"] <= prices["ask"] or prices["ask_volume_usdt"] <= 0
+        notional = prices["quantity"] * prices["ask"]
+        if (not 0 < prices["bid"] <= prices["ask"] or not 0 < notional <= prices["ask_volume_usdt"]
+                or notional * (1 + FEE_RESERVE) > 8
                 or prices["order_limit_usdt"] != 8 or prices["fee"] != fee or prices["slip"] != slip
                 or not 0 <= fee < 1 or not 0 <= slip < 1
                 or not _number(d["cost_bps"]) or d["cost_bps"] <= 0):

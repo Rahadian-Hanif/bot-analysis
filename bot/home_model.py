@@ -16,6 +16,7 @@ from .scanner_activity import ActivityCandle
 from .training_strategy import BAR_MS
 
 
+EVIDENCE_MAX_AGE_MS = 12 * MINUTE
 _BASE = ("change", "volume", "momentum", "acceleration", "growth", "volatility")
 _EXTRA = ("momentum15", "high_gap", "volume_accel", "persistence")
 
@@ -208,7 +209,7 @@ class Model:
     def predict(self, market, features, cost_bps):
         matches = self._matches(market, features, cost_bps)
         aligned = [r for r in matches if r["aligned"]]
-        ready = self.cutoff - 12 * MINUTE <= self.latest < self.cutoff and _diverse(aligned)
+        ready = self.cutoff - EVIDENCE_MAX_AGE_MS <= self.latest < self.cutoff and _diverse(aligned)
         rows = aligned if ready else matches
         a, b, p = _estimate(rows, market, cost_bps) if len(rows) >= 8 else (None, None, None)
         n, recovery, adverse = _recovery(aligned, market)
@@ -220,7 +221,7 @@ class Model:
 
     def priority(self, market, change, volume):
         """Minute-only ordering before local price verification. No admission decision."""
-        if self.aligned and not self.cutoff - 12 * MINUTE <= self.latest < self.cutoff:
+        if self.aligned and not self.cutoff - EVIDENCE_MAX_AGE_MS <= self.latest < self.cutoff:
             return 0.
         if not _market(market) or not _finite(change, volume) or change < .2 or volume < 2:
             return 0.

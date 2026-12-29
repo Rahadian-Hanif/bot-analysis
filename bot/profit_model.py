@@ -1,5 +1,6 @@
 """Time-ordered probability and net return estimates for USDT spot candidates."""
 
+import json
 from bisect import bisect_right
 from collections import defaultdict
 from decimal import Decimal, ROUND_CEILING
@@ -8,12 +9,40 @@ from statistics import median
 from typing import NamedTuple
 
 from .live_entry_cost import estimate_entry_cost
+from .live_worker import FEE_RESERVE
 
 
 MINUTE = 60_000
 WINDOW = 7 * 86400_000
 MIN_TRAIN = 300
 MIN_TEST = 200
+
+
+def buy_terms(entry):
+    """Read the frozen BUY. Only a subsequent SELL can use the exit lot rules."""
+    values = [entry[k] for k in ("ask", "quantity", "order_limit_usdt")]
+    if any(not isinstance(v, str) or len(v) > 72 for v in values):
+        raise ValueError("Invalid BUY amounts")
+    ask, qty, budget = map(Decimal, values)
+    depth = Decimal(str(entry["ask_volume_usdt"]))
+    if not all(v.is_finite() and isfinite(float(v)) and v > 0 for v in (ask, qty, budget, depth)):
+        raise ValueError("Invalid BUY amounts")
+    notional = qty * ask
+    if not 0 < notional <= depth or not notional * (1 + FEE_RESERVE) <= budget <= 8:
+        raise ValueError("Invalid BUY quantity or depth")
+    return ask, qty, budget
+
+
+def valid_entry(raw, fee, slip):
+    """Only fixed 8 USDT scanner observations with the active cost basis may vote."""
+    try:
+        entry = json.loads(raw)
+        _, _, budget = buy_terms(entry)
+        return (budget == 8 and 0 <= fee < 1 and 0 <= slip < 1
+                and all(isinstance(entry[k], str) and Decimal(entry[k]) == value
+                        for k, value in (("fee", fee), ("slip", slip))))
+    except (KeyError, ArithmeticError, TypeError, ValueError, RecursionError):
+        return False
 
 
 def entry_cost(book, fee, slip):

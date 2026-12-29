@@ -126,6 +126,7 @@ async def submit_stop(
 async def find_stop(
     client: httpx.AsyncClient, credentials: venue.Credentials, *, pair: str, kind: int, client_id: str,
     order_id: str | None, quantity: Decimal, price: Decimal, stop_price: Decimal, created_ms: int,
+    on_match: Callable[[], None] | None = None,
 ) -> venue.OrderReport | None:
     """Look up only our stop. None means unresolved and is never permission for another order."""
     instrument = venue._Instrument(pair, kind)
@@ -139,8 +140,7 @@ async def find_stop(
         start = max(0, created_ms - venue._SUBMISSION_CLOCK_SKEW_MS)
         history = await venue._signed_get(client, credentials, "/orders", dict(
             symbol=instrument.signed, type=-1, limit=venue._RECONCILIATION_LIMIT, startTime=start))
-        matches = [r for r in venue._history_rows(history, complete=True)
-                   if venue._matches_client_id(r.get("clientId"), client_id)]
+        matches = venue._matching_history(history, client_id, on_match=on_match, complete=True)
         if not matches:
             return None
         if len(matches) != 1:

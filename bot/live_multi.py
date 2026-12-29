@@ -132,14 +132,57 @@ class MultiWorker(LiveWorker):
             client, credentials, client_id=order.client_id, created_ms=order.created_ms,
             order_id=order.order_id, expected_side=order.side, expected_quantity=order.quantity,
             expected_limit=order.price, pair=order.market, kind=order.kind, fill_or_kill=order.side == "BUY",
+            on_match=(lambda: self.ledger.block_sell_recovery(order.client_id)) if order.side == "SELL" else None,
         )
+
+    async def _unconfirmed_sell(self, client, credentials, order, lookup):
+        from .live_worker import MISSING_ORDER_GRACE_MS
+
+        started = now_ms()
+        grace = order.submitted_ms is None or started - order.submitted_ms < MISSING_ORDER_GRACE_MS
+        try:
+            report = await lookup
+            if report is not None:
+                return report
+            if grace:
+                if order.reason == native_stops.REASON:
+                    raise venue.VenueError("Status stop-limit belum terverifikasi.")
+                self.wait_until = time.monotonic() + 15
+                self.activity("pending", f"Status SELL {order.market} belum pasti. Pengiriman ulang diblokir.")
+                return None
+            check = self.ledger.sell_check(order)
+            if check and await venue.probe_unknown_submission(
+                    client, credentials, client_id=order.client_id, created_ms=order.created_ms,
+                    pair=order.market, kind=order.kind, sell=check):
+                if self.ledger.confirm_missing_sell(order, check, started, now_ms()):
+                    self.activity("watching", f"Reservasi SELL {order.market} ditutup setelah dua pemeriksaan bursa.")
+                else:
+                    self.activity("pending", f"SELL {order.market} belum ditemukan. Menunggu pemeriksaan kedua.")
+                return None
+        except venue.UnexplainedActivity:
+            self.ledger.block_sell_recovery(order.client_id)
+        except venue.VenueError as error:
+            if grace:
+                raise
+            self.wait_until = max(self.wait_until, time.monotonic() + (error.retry_after or 0))
+        self.ledger.clear_sell_check(order.client_id)
+        self.wait_until = max(self.wait_until, time.monotonic() + 15)
+        self.activity("pending", f"SELL {order.market} diblokir karena bukti belum lengkap. "
+                      "Periksa order, transaksi dan saldo Tokocrypto secara manual.")
+        return None
 
     async def _reconcile(self, client, credentials, order: Order):
         if order.submitted_ms is None and order.order_id is None:
             if self.ledger.cancel_unsent(order.client_id, now_ms()):
                 self.activity("waiting", "Reservasi kedaluwarsa sebelum dikirim. Menunggu pemeriksaan baru.")
             return
-        report = await self._lookup(client, credentials, order)
+        lookup = self._lookup(client, credentials, order)
+        if order.side == "SELL" and order.order_id is None:
+            report = await self._unconfirmed_sell(client, credentials, order, lookup)
+            if report is None:
+                return
+        else:
+            report = await lookup
         if report is None:
             self.wait_until = time.monotonic() + 15
             self.activity("pending", f"Status {order.market} belum pasti. Pengiriman ulang diblokir.")
@@ -160,7 +203,7 @@ class MultiWorker(LiveWorker):
         elif report and report.fees_retry_after:
             self.fee_check = time.monotonic() + max(45, report.fees_retry_after)
 
-    async def _send(self, client, credentials, order: Order, until: int):
+    async def _send(self, client, credentials, order: Order, until: int, *, recheck=None, check=None):
         authorized_ms = None
 
         def authorize():
@@ -174,6 +217,13 @@ class MultiWorker(LiveWorker):
             if outcome != "allowed":
                 raise SubmissionInFlight
             authorized_ms = now
+            if recheck is not None:
+                try:
+                    current = recheck()
+                except (sqlite3.Error, OSError, ArithmeticError, ValueError, TypeError, KeyError, IndexError) as exc:
+                    raise venue.OrderNotSent("Scanner tidak dapat diverifikasi sebelum BUY.") from exc
+                if not current:
+                    raise venue.OrderNotSent("Pilihan scanner berubah sebelum pengiriman BUY.")
             if order.side == "BUY" and now_ms() >= until:
                 raise venue.OrderNotSent("Harga atau prediksi kedaluwarsa saat reservasi BUY.")
 
@@ -190,12 +240,16 @@ class MultiWorker(LiveWorker):
             if order.side == "BUY" and isinstance(error, venue.OrderNotSent):
                 if not self.ledger.reject_unsent_buy(order.client_id, str(error), authorized_ms):
                     return
+                if check:
+                    check.reject("Verifikasi ulang", str(error), stop=True)
             else:
                 self.ledger.rejected(order.client_id, str(error))
             self.wait_until = time.monotonic() + max(10, error.retry_after or 0)
             self.activity("error", f"{order.side} {order.market}. {error}")
             return
         except venue.VenueError:
+            if order.side == "SELL":
+                self.ledger.block_sell_recovery(order.client_id)
             self.activity("pending", f"{order.market} menunggu verifikasi. Order tidak dikirim ulang.")
             raise
         self._receipt(order, report)
@@ -421,17 +475,27 @@ class MultiWorker(LiveWorker):
         trade = await venue.read_market(client, credentials, pair=name, kind=lot.kind)
         if not trade.account_can_trade or not _valid_quote(trade):
             raise venue.VenueError(f"{name} belum bisa dijual pada harga terverifikasi.")
+
+        def verified_exit(quote):
+            stamp = now_ms()
+            bids = {n: b.bid for n, b in books.items() if _valid_quote(b)}
+            bids[name] = quote.bid
+            mark = self.ledger.mark_partial if state.holdings.keys() - bids.keys() else self.ledger.mark
+            latest = mark(stamp, bids, limits(control, self.settings)[1])
+            protective = exit_reason(latest, quote, self.settings, stamp, [], check_time=False)
+            if not protective and plan.trigger in live_turbo.TRIGGERS:
+                value, _ = estimated_exit(lot, quote, self.settings)
+                protective = live_turbo.protective_exit(latest, quote.bid, stamp, value)
+            if not protective and stamp >= self.exit_due:
+                protective = deadline_reason
+            if protective:
+                self.ledger.latch_exit(name, protective)
+                return protective
+            return FAST_EXIT if _fast_target(lot, quote, self.settings) else None
+
         if not reason:
-            # A fast target can disappear between public signal and authenticated
-            # quote. Never make it sticky or sell below target on a stale estimate.
-            reason = exit_reason(state, trade, self.settings, now_ms(), [], check_time=False)
-            if not reason and now_ms() >= self.exit_due:
-                reason = deadline_reason
-            if reason:
-                self.ledger.latch_exit(name, reason)
-            elif _fast_target(lot, trade, self.settings):
-                reason = FAST_EXIT
-            else:
+            reason = verified_exit(trade)
+            if not reason:
                 self.activity("watching", f"{name} belum mencapai target bersih pada bid terverifikasi.")
                 return
         if state.pending:
@@ -447,9 +511,11 @@ class MultiWorker(LiveWorker):
             trade = await venue.read_market(client, credentials, pair=name, kind=lot.kind)
             if not trade.account_can_trade or not _valid_quote(trade):
                 raise venue.VenueError(f"{name} menunggu harga baru setelah pembatalan stop-limit.")
-            if reason == FAST_EXIT and not _fast_target(lot, trade, self.settings):
-                self.activity("watching", f"{name} target laba berubah setelah pembatalan stop-limit.")
-                return
+            if reason == FAST_EXIT:
+                reason = verified_exit(trade)
+                if not reason:
+                    self.activity("watching", f"{name} target laba berubah setelah pembatalan stop-limit.")
+                    return
         quantity = _size(lot.quantity / (1 + FEE_RESERVE), trade.bid, trade)
         if not quantity:
             self.ledger.close_dust(name, trade)
@@ -661,13 +727,20 @@ class MultiWorker(LiveWorker):
         if (not all(_valid_quote(b) for b in books.values()) or not _valid_quote(book)
                 or horizon_entries() and select(report, now_ms()) != row):
             return skip("Verifikasi ulang", "Harga kedaluwarsa atau kandidat berubah.")
-        until = min(book.quote_expires_ms, stamp + SIGNAL_MAX_MS)
-        if combined_enabled():
-            # A newer scan may have vetoed this entry while the worker was
-            # rechecking the exchange. Never submit against a superseded row.
-            latest = opportunity_report(self.directory, now_ms())
-            latest = profit_live.ranked(latest, frame, now_ms())
+        until = min(book.quote_expires_ms, stamp + SIGNAL_MAX_MS, *(b.quote_expires_ms for b in books.values()))
+
+        def scanner_current():
+            at = now_ms()
+            latest = opportunity_report(self.directory, at)
+            latest = profit_live.ranked(latest, frame, at)
             if select(latest, now_ms()) != row:
+                return False
+            settings = self.store.snapshot(multi=True)
+            return settings.enabled and not settings.buy_paused and settings.revision == control.revision
+
+        recheck = scanner_current if combined_enabled() else None
+        if recheck:
+            if not recheck():
                 return skip("Verifikasi ulang", "Pilihan scanner berubah saat verifikasi.")
             until = min(until, report["last_observed_ms"] + 25_000,
                         report["ends_ms"] - row["horizon_minutes"] * 60_000)
@@ -691,8 +764,11 @@ class MultiWorker(LiveWorker):
                 if paired:
                     reason = f"BUY {trigger} · prediksi 3 dan 5 menit lolos, keluar maksimal 5 menit."
                     if prediction["paired"].get("route") == "home":
-                        reason = f"BUY {trigger} · AI kelanjutan HOME 3/5 menit, keluar maksimal 5 menit."
-                        until = min(until, prediction["paired"]["latest"] + home_model.EVIDENCE_MAX_AGE_MS + 1)
+                        reason = f"BUY {trigger} · AI Momentum Lanjutan 3/5 menit, keluar maksimal 5 menit."
+                    latest = prediction["paired"].get("latest")
+                    if type(latest) is not int or not 0 < latest < stamp:
+                        return skip("Turbo", "Waktu hasil pembanding tidak terverifikasi.")
+                    until = min(until, latest + home_model.EVIDENCE_MAX_AGE_MS + 1)
                 until = min(until, report["ends_ms"] - prediction["horizon_minutes"] * 60_000)
             if now >= until or now - prediction["observed_ms"] > 25_000:
                 return skip("Waktu", "Sinyal atau prediksi kedaluwarsa.")
@@ -749,7 +825,7 @@ class MultiWorker(LiveWorker):
         )
         if check:
             check.status, check.reason = "passed", "Lolos verifikasi dan reservasi BUY."
-        await self._send(client, credentials, order, until)
+        await self._send(client, credentials, order, until, recheck=recheck, check=check)
         await self.stops.arm(client, credentials)
 
     async def tick(self, client):

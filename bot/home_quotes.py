@@ -27,7 +27,7 @@ def _prediction(raw, phase):
     out = {"phase": phase}
     if not isinstance(raw, dict):
         return out
-    for k in ("n", "aligned", "local", "legacy", "recovery_n"):
+    for k in ("n", "aligned", "local", "legacy", "markets", "hours", "latest", "recovery_n", "recovery_latest"):
         if type(raw.get(k)) is int and raw[k] >= 0:
             out[k] = raw[k]
     for k in ("net3", "net5", "probability", "recovery", "rank"):

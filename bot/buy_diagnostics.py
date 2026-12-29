@@ -9,6 +9,7 @@ from pathlib import Path
 from statistics import median
 
 from .live_worker import FEE_RESERVE, _size
+from .profit_model import buy_terms
 
 MINUTE = 60_000
 HORIZONS = (15, 30, 60, 120, 180, 240)
@@ -73,11 +74,7 @@ def _positive(value):
 def _outcome(candidate, book, fee, slip):
     """Fixed-time exit on the sellable portion, without valuing leftover dust as profit."""
     try:
-        ask = _positive(candidate["ask"])
-        cap = min(Decimal(8), _positive(candidate["order_limit_usdt"]))
-        qty = _size(cap / (ask * (1 + FEE_RESERVE)), ask, book)
-        if not qty or qty * ask > _positive(candidate["ask_volume_usdt"]):
-            return None, "Volume ask atau ukuran lot saat sinyal tidak cukup."
+        ask, qty, _ = buy_terms(candidate)
         bid = _positive(book.bid)
         sell = _size(qty * (1 - fee) / (1 + FEE_RESERVE), bid, book)
         if not sell or sell > _positive(book.bid_quantity):

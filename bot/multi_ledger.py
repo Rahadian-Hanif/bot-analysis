@@ -14,15 +14,15 @@ from decimal import Decimal, InvalidOperation
 from math import isfinite
 from pathlib import Path
 
-from . import dahono, home_live, multi_risk, native_stops, profit_live, settled_risk, turbo_exit
+from . import dahono, home_live, home_model, multi_risk, native_stops, profit_live, settled_risk, turbo_exit
 from .horizon_rules import enabled as opportunities_enabled
-from .live_exchange import MarketSnapshot, OrderReport
+from .live_exchange import MarketSnapshot, OrderReport, SellCheck, SettledOrder
 from .live_store import (
     SCALPING_DUST_FRACTION, SCALPING_DUST_MAX_USDT,
     SCALPING_PILOT_MAX_DAILY_LOSS, SCALPING_PILOT_MAX_ORDER, LiveStore,
     _apply_fill, _daily_buy_orders, _read_state, _with_fill,
 )
-from .live_worker import FEE_RESERVE, JAKARTA, TERMINAL, _size
+from .live_worker import FEE_RESERVE, JAKARTA, MISSING_ORDER_GRACE_MS, MISSING_ORDER_RECHECK_MS, TERMINAL, _size
 from .multi_hold import (
     COMBINED_SCHEMA, COMBINED_STAGES, FAST_EXIT, HOLD_SCHEMA, LONG_HOLD_SCHEMA, MINUTE, RECOVERY_SCHEMA, REVIEW_GRACE_MS,
     TARGET, Hold, adaptive_enabled, combined_enabled, read_hold,
@@ -62,13 +62,17 @@ _SCHEMA = (
         client_id TEXT PRIMARY KEY REFERENCES multi_orders(client_id),
         confirmed_ms INTEGER NOT NULL CHECK(confirmed_ms > 0)
     )""",
+    """CREATE TABLE IF NOT EXISTS multi_sell_recovery (
+        client_id TEXT PRIMARY KEY REFERENCES multi_orders(client_id),
+        first_missing_ms INTEGER, closed_ms INTEGER, manual INTEGER NOT NULL DEFAULT 0
+    )""",
     """CREATE TABLE IF NOT EXISTS multi_entry_predictions (
         signal_ms INTEGER PRIMARY KEY REFERENCES multi_orders(signal_ms),
         horizon_minutes INTEGER NOT NULL, wins INTEGER NOT NULL,
         median_net_usdt REAL NOT NULL, estimated_net_usdt REAL NOT NULL, observed_ms INTEGER NOT NULL
     )""",
     turbo_exit.SCHEMA,
-    home_live.SCHEMA,
+    home_live.SCHEMA, home_live.EVIDENCE_SCHEMA,
     """CREATE TABLE IF NOT EXISTS multi_deferred (
         client_id TEXT PRIMARY KEY REFERENCES multi_orders(client_id),
         quantity TEXT NOT NULL, cost TEXT NOT NULL, realized TEXT NOT NULL,
@@ -159,6 +163,35 @@ def _find(db, client_id):
 def _deferred(db):
     return db.execute("""SELECT multi_orders.* FROM multi_orders JOIN multi_deferred USING(client_id)
                        WHERE active=1""").fetchone()
+
+
+def _sell_check(db, order: Order) -> SellCheck | None:
+    row = _find(db, order.client_id)
+    if (row["status"] != "pending" or _order(row) != order or order.side != "SELL"
+            or order.order_id is not None or order.submitted_ms is None
+            or not 0 <= order.submitted_ms - order.created_ms < 10_000
+            or any(Decimal(row[key]) for key in _FILL) or row["filled_day"] or row["realized_usdt"] is not None):
+        return None
+    if db.execute("""SELECT 1 FROM multi_sell_recovery WHERE client_id=? AND manual=1
+                      UNION ALL SELECT 1 FROM multi_sell_confirmations WHERE client_id=?""",
+                  (order.client_id, order.client_id)).fetchone():
+        return None
+    stop = db.execute("SELECT * FROM multi_native_stops WHERE client_id=?", (order.client_id,)).fetchone()
+    if (order.reason == native_stops.REASON) != bool(stop) or (stop and (
+            stop["mode"] != "submitting" or stop["cancel_ms"] is not None or Decimal(stop["executed"]))):
+        return None
+    state = _read(db)
+    lot = state.holdings.get(order.market)
+    if (state.market != order.market or not lot or lot.kind != order.kind
+            or order.quantity * (1 + FEE_RESERVE) > lot.quantity):
+        return None
+    rows = db.execute("""SELECT * FROM multi_orders WHERE market=? AND kind=? AND order_id IS NOT NULL
+                         AND status!='pending' AND created_ms BETWEEN ? AND ?""",
+                      (order.market, order.kind, state.opened_ms, order.created_ms))
+    return SellCheck(lot.quantity, {
+        r["order_id"]: SettledOrder(r["client_id"], r["side"], r["status"], Decimal(r["executed_qty"]),
+                                    Decimal(r["executed_quote"])) for r in rows
+    })
 
 
 def _dust(db, quantity, price):
@@ -553,13 +586,16 @@ class Ledger:
                     raise ValueError("Prediksi hanya berlaku untuk BUY gabungan.")
                 _record_prediction(db, signal_ms, now, pilot_end_ms, prediction, burst=burst,
                                    trigger=trigger, market=market, cost=cost)
-                if _paired_turbo(trigger) and turbo_exit.enabled():
-                    db.execute("INSERT INTO multi_turbo_exits(signal_ms) VALUES(?)", (signal_ms,))
-                    home_live.register(db, signal_ms, prediction)
+                if _paired_turbo(trigger):
+                    home_live.register(db, signal_ms, prediction, now)
+                    if turbo_exit.enabled():
+                        db.execute("INSERT INTO multi_turbo_exits(signal_ms) VALUES(?)", (signal_ms,))
             return _order(_find(db, client_id))
 
     def authorize(self, client_id: str, now: int) -> str:
         """The only transition to sent. A crash after this commit must never cause another POST."""
+        from . import live_turbo
+
         with self.store._write() as db:
             row = _find(db, client_id)
             if row["status"] != "pending" or row["order_id"] is not None or row["submitted_ms"] is not None:
@@ -573,11 +609,15 @@ class Ledger:
                                         (row["signal_ms"],)).fetchone()
                     _check_buy(db, _read(db, now), live, now, row["signal_ms"], row["market"],
                                trigger=origin[0] if origin else None)
-                    if origin and _paired_turbo(origin[0]):
+                    if origin and origin[0] in live_turbo.TRIGGERS:
                         # Never send a pre-upgrade reservation or a stale paired BUY.
-                        prediction = db.execute("""SELECT horizon_minutes,observed_ms FROM multi_entry_predictions
+                        prediction = db.execute("""SELECT horizon_minutes,observed_ms,latest_ms FROM multi_entry_predictions
+                                                LEFT JOIN multi_turbo_evidence USING(signal_ms)
                                                 WHERE signal_ms=?""", (row["signal_ms"],)).fetchone()
-                        if not prediction or prediction[0] != 5 or not 0 <= now - prediction[1] <= 25_000:
+                        if not prediction or (prediction[0] == 5) != _paired_turbo(origin[0]):
+                            return "blocked"
+                        if prediction[0] == 5 and (not 0 <= now - prediction[1] <= 25_000
+                                                  or not home_model.fresh(prediction[2], row["signal_ms"], now)):
                             return "blocked"
                     if db.execute("SELECT 1 FROM multi_home_entries WHERE signal_ms=? AND extra=1",
                                   (row["signal_ms"],)).fetchone() and not home_live.configured():
@@ -599,6 +639,45 @@ class Ledger:
             if row["order_id"] is not None or row["status"] != "pending":
                 raise ValueError("Conflicting order ID")
             db.execute("UPDATE multi_orders SET order_id=? WHERE client_id=?", (order_id, client_id))
+
+    def block_sell_recovery(self, client_id: str) -> None:
+        """A known POST attempt or an exchange match requires an actual receipt."""
+        with self.store._write() as db:
+            db.execute("""INSERT INTO multi_sell_recovery(client_id,manual)
+                          SELECT client_id,1 FROM multi_orders WHERE client_id=? AND status='pending'
+                          AND side='SELL' AND order_id IS NULL AND submitted_ms IS NOT NULL
+                          ON CONFLICT(client_id) DO UPDATE SET manual=1, first_missing_ms=NULL""", (client_id,))
+
+    def sell_check(self, order: Order) -> SellCheck | None:
+        with closing(self.store._connect(read_only=True)) as db:
+            db.execute("BEGIN")
+            return _sell_check(db, order)
+
+    def clear_sell_check(self, client_id: str) -> None:
+        with self.store._write() as db:
+            db.execute("""UPDATE multi_sell_recovery SET first_missing_ms=NULL
+                          WHERE client_id=? AND closed_ms IS NULL""", (client_id,))
+
+    def confirm_missing_sell(self, order: Order, check: SellCheck, started: int, now: int) -> bool:
+        """Close only the local reservation. Never synthesize a fill or touch the exit latch."""
+        with self.store._write() as db:
+            if (check is None or _sell_check(db, order) != check or started > now
+                    or started - order.submitted_ms < MISSING_ORDER_GRACE_MS):
+                return False
+            row = db.execute("SELECT first_missing_ms FROM multi_sell_recovery WHERE client_id=?",
+                             (order.client_id,)).fetchone()
+            if not row or row[0] is None:
+                db.execute("""INSERT INTO multi_sell_recovery(client_id,first_missing_ms) VALUES(?,?)
+                              ON CONFLICT(client_id) DO UPDATE SET first_missing_ms=excluded.first_missing_ms""",
+                           (order.client_id, now))
+                return False
+            if started - row[0] < MISSING_ORDER_RECHECK_MS:
+                return False
+            db.execute("UPDATE multi_sell_recovery SET closed_ms=? WHERE client_id=?", (now, order.client_id))
+            db.execute("UPDATE multi_orders SET status='canceled' WHERE client_id=?", (order.client_id,))
+            db.execute("UPDATE multi_native_stops SET mode='ended',updated_ms=? WHERE client_id=?",
+                       (now, order.client_id))
+            return True
 
     def cancel_unsent(self, client_id: str, now: int) -> bool:
         with self.store._write() as db:

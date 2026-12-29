@@ -11,13 +11,13 @@ from functools import cached_property
 from math import isfinite, log1p
 from statistics import fmean, median
 
-from . import adaptive_aggressive_model, combined_strategy, home_live, live_turbo, profit_live
+from . import adaptive_aggressive_model, combined_strategy, home_live, home_model, live_turbo, profit_live
 from .buy_diagnostics import _ro
 from .candle_cache import _valid as valid_window
 from .full_universe import eligible
 from .horizon_rules import safe_size
 from .missed_features import _describe, signal_dynamics
-from .profit_model import MINUTE, WINDOW, bucket, entry_cost
+from .profit_model import MINUTE, WINDOW, bucket, entry_cost, valid_entry
 from .scanner_activity import ActivityCandle
 from .scanner_strategy import _fresh
 from .training_strategy import BAR_MS
@@ -102,7 +102,9 @@ def _history(store, path, cutoff, settings):
         if (Decimal(fee), Decimal(slip)) != (settings.live_fee_rate, settings.slippage):
             return None
         rows = db.execute(_PAIRS, (start, cutoff, cutoff, cutoff)).fetchall()
-    if not rows or rows[0][1] < cutoff - 12 * MINUTE:
+    if not rows:
+        return PairModel(cutoff, ())
+    if rows[0][1] < cutoff - home_model.EVIDENCE_MAX_AGE_MS:
         return None
     with closing(store._connect(read_only=True)) as db:
         checks = db.execute("""
@@ -119,19 +121,17 @@ def _history(store, path, cutoff, settings):
     for market, signal, cell, cost, net3, net5, entry, observed, measured in rows:
         key = (signal, market)
         if (key not in labels or type(signal) is not int or (signal+1) % MINUTE
-                or type(observed) is not int or not isinstance(cell, str) or not _numbers((cost, net3, net5))
+                or type(observed) is not int or type(measured) is not int
+                or not isinstance(cell, str) or not _numbers((cost, net3, net5))
                 or not 0 < cost <= 120 or min(net3, net5) < -8):
             continue
         trigger, status, raw, worker_cell = labels[key]
         # The spread may change between two quotes, the closed candle must match.
         if worker_cell is not None and (not isinstance(worker_cell, str) or worker_cell[:4] != cell[:4]):
             continue
+        if not valid_entry(entry, settings.live_fee_rate, settings.slippage):
+            continue
         try:
-            quote = json.loads(entry)
-            if (Decimal(quote["order_limit_usdt"]) != 8
-                    or not all(Decimal(quote[k]).is_finite() and Decimal(quote[k]) > 0
-                               for k in ("ask", "ask_volume_usdt"))):
-                continue
             features = tuple(json.loads(raw)) if raw is not None else None
             if features is not None and (len(features) != len(_SCALES) or not _numbers(features)
                                          or min(features[1], features[4], features[5]) < 0):
@@ -145,7 +145,7 @@ def _history(store, path, cutoff, settings):
         samples.append(Sample(market, signal, trigger, cell, cost, net3, net5, status == "rejected",
                               features, observed, measured))
     # Still verify the next minute's trigger to let the paired history recover.
-    if not samples or samples[0].signal < cutoff - 12 * MINUTE:
+    if not samples or samples[0].signal < cutoff - home_model.EVIDENCE_MAX_AGE_MS:
         return PairModel(cutoff, ())
     return PairModel(cutoff, tuple(samples))
 
@@ -211,14 +211,15 @@ class PairModel:
                 break
         return selected
 
-    def predict(self, market, trigger, cell, cost, features, cap):
+    def predict(self, market, trigger, cell, cost, features, cap, *, now=None):
         rows = self.neighbors(trigger, cell, cost, features)
-        return self.assess(market, cell, cost, cap, rows)
+        return self.assess(market, cell, cost, cap, rows, now=now)
 
-    def assess(self, market, cell, cost, cap, rows):
+    def assess(self, market, cell, cost, cap, rows, *, now=None):
+        latest = max((s.measured for s in rows if type(s.measured) is int), default=0)
         result = dict(market=market, signal=self.cutoff, cutoff=self.cutoff, n=len(rows),
                       rich=sum(s.features is not None for s in rows), cost_bps=cost, cell=cell,
-                      neighbor_ids=[(s.market, s.signal) for s in rows],
+                      neighbor_ids=[(s.market, s.signal) for s in rows], latest=latest,
                       wins3=0, wins5=0, net3=None, net5=None, path_net=None, budget=None,
                       passed=False, reason="Belum ada 15 pembanding lengkap di kedua durasi.", **_missed(rows))
         # Historical P&L is net of fees. Penalize only additional current friction.
@@ -236,8 +237,11 @@ class PairModel:
         downside = max(three[3], five[3], exit_plan[3])
         edge = min(three[2], five[2], exit_plan[2])
         budget = 8 if min(wins3, wins5) >= 8 and downside <= .015 and cap >= 8 else 6
-        passed = min(wins3, wins5) >= 3 and edge > 0 and downside <= .03
-        if min(wins3, wins5) < 3:
+        fresh = home_model.fresh(latest, self.cutoff, self.cutoff if now is None else now)
+        passed = fresh and min(wins3, wins5) >= 3 and edge > 0 and downside <= .03
+        if not fresh:
+            reason = "Hasil terbaru dari 15 pembanding sudah kedaluwarsa atau belum tersedia."
+        elif min(wins3, wins5) < 3:
             reason = "Perlu minimal 3 dari 15 pembanding untung di tiap durasi."
         elif downside > .03:
             reason = "Rata-rata tiga kerugian terburuk melebihi 3%."
@@ -293,7 +297,7 @@ def confirm(fitted, row, pair, book, history, cap, now, prediction, *, minute_tr
                                                         spread_pct=float(100 * (1 - book.bid/book.ask)))):
             return reject("Turbo", "Konteks harga atau volume belum lengkap.")
         cell = bucket(change, volume, quote["spread"])
-        verdict = fitted.predict(pair.market, minute_trigger, cell, quote["cost"], features, cap)
+        verdict = fitted.predict(pair.market, minute_trigger, cell, quote["cost"], features, cap, now=now)
     except (KeyError, TypeError, ArithmeticError, ValueError):
         return reject("Turbo", "Bukti 3 dan 5 menit tidak valid.")
     verdict.update(change_pct=change, volume_ratio=volume, observed_ms=now)
@@ -338,8 +342,10 @@ def report(db, start, now):
     summary = latest("$.pair_training") or {}
     summary.setdefault("pattern", {})["captured"] = captured
     cutoff = summary.get("cutoff")
+    verdict = latest("$.paired")
     status = "waiting"
-    if cutoff and summary["trained"] >= _K:
-        status = "running" if 0 <= now-cutoff <= 12*MINUTE else "stale"
+    if cutoff and summary["trained"] >= _K and verdict and verdict.get("n") == _K:
+        fresh = verdict.get("cutoff") == cutoff and home_model.fresh(verdict.get("latest"), cutoff, now)
+        status = "running" if fresh else "stale"
     return dict(enabled=True, status=status, evaluated=count, qualified=passed, blocked=count-passed,
-                latest=latest("$.paired"), **summary)
+                latest=verdict, **summary)

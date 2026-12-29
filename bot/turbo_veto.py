@@ -9,10 +9,12 @@ import json
 import sqlite3
 from contextlib import closing
 from copy import deepcopy
+from decimal import Decimal
 from math import isfinite
 
 from .buy_diagnostics import _ro
 from .profit_live import directory
+from .profit_model import valid_entry
 
 
 _GROUPS = ("paired", "additional", "both", "neither", "unknown")
@@ -39,10 +41,6 @@ WHERE s.source IN ('3m','1m') AND s.signal=json_extract(k.value,'$[0]')
   AND s.kind IN (1,3) AND s.observed BETWEEN s.signal+1 AND s.signal+60000
   AND s.due=s.observed+CASE s.source WHEN '3m' THEN 180000 ELSE 300000 END
   AND s.measured BETWEEN s.due AND s.due+30000 AND s.measured<=?
-  AND CASE WHEN json_valid(s.entry) THEN
-        CAST(json_extract(s.entry,'$.order_limit_usdt') AS NUMERIC)=8
-        AND CAST(json_extract(s.entry,'$.ask') AS REAL)>0
-        AND CAST(json_extract(s.entry,'$.ask_volume_usdt') AS REAL)>0 END
   AND s.cell IS NOT NULL AND s.cost IS NOT NULL
 """
 
@@ -75,12 +73,16 @@ def _record(group, outcomes):
 
 def _aggregate(prices, checks, groups, now):
     with closing(_ro(prices)) as db:
+        settings = db.execute("SELECT fee,slip FROM run WHERE id=1").fetchone()
+        if not settings:
+            return
+        fee, slip = map(Decimal, settings)
         for start in range(0, len(checks), 128):
             batch = checks[start:start+128]
             labels = {}
             keys = json.dumps([(t, m) for t, m, *_ in batch])
             for t, m, source, net, *identity in db.execute(_SAMPLES, (keys, now)).fetchall():
-                if type(net) in (int, float) and isfinite(net) and net >= -8:
+                if type(net) in (int, float) and isfinite(net) and net >= -8 and valid_entry(identity[2], fee, slip):
                     labels.setdefault((t, m), {})[source] = (net, *identity)
             for t, m, *flags in batch:
                 _record(groups[_group(*flags)], labels.get((t, m), {}))
@@ -101,7 +103,7 @@ def _read(path, prices, day, now):
             measured = deepcopy(groups)
             _aggregate(prices, checks, measured, now)
             groups, status = measured, "running"
-    except (sqlite3.Error, OSError, ValueError):
+    except (sqlite3.Error, OSError, ValueError, ArithmeticError, TypeError):
         # Preserve live decision counts but never present partial batch totals.
         status = "unavailable"
     return dict(status=status, day=day, total=sum(g["count"] for g in groups.values()),

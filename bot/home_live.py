@@ -19,6 +19,10 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS multi_home_entries(
     extra INTEGER NOT NULL, adverse INTEGER NOT NULL, recovery_n INTEGER NOT NULL,
     recovery REAL, shortened_ms INTEGER
 )"""
+EVIDENCE_SCHEMA = """CREATE TABLE IF NOT EXISTS multi_turbo_evidence(
+    signal_ms INTEGER PRIMARY KEY REFERENCES multi_entry_predictions(signal_ms),
+    latest_ms INTEGER NOT NULL, recovery_latest_ms INTEGER
+)"""
 SHORT = "Adaptive Exit Turbo · peluang pulih rendah berdasarkan hasil setelah biaya."
 ERRORS = (sqlite3.Error, OSError, KeyError, TypeError, ValueError, ArithmeticError, AttributeError)
 
@@ -77,7 +81,7 @@ def capture(model, pair, book, history, minute, check, settings, now):
         cost = quote["cost"]
         if not isfinite(cost) or cost <= 0:
             return
-        prediction = model.predict(pair.market, x, cost)
+        prediction = model.predict(pair.market, x, cost, now=now)
         check.forecasts["home"] = dict(
             signal=check.signal, market=pair.market, observed_ms=now, kind=pair.kind,
             ask=str(book.ask), bid=str(book.bid), ask_volume_usdt=str(book.ask_quantity * book.ask),
@@ -116,7 +120,6 @@ def alternate(fitted, check, old, cell, cap):
         scores = check.forecasts
         record = scores.get("home")
         if (not record or not fitted.home or not fitted.samples or old.get("passed") is not False
-                or record["observed_ms"] - fitted.home.latest > home_model.EVIDENCE_MAX_AGE_MS
                 or old.get("downside", 0) > .03 or not _independent(scores)
                 or not configured() or not _strong(record["prediction"])):
             return None
@@ -124,9 +127,8 @@ def alternate(fitted, check, old, cell, cap):
         if not (x["volume"] >= 3 and x["acceleration"] > 0 and 0 < cost <= 120):
             return None
         rows = fitted.home.evidence(check.market, x, cost)
-        markets = len({r["market"] for r in rows})
-        hours = len({r["observed"] // 3_600_000 for r in rows})
-        if (len(rows) != record["prediction"]["aligned"] or markets < 8 or hours < 6
+        stats = home_model.coverage(rows)
+        if (not home_model.diverse(stats) or any(record["prediction"].get(k) != v for k, v in stats.items())
                 or any(r["aligned"] is not True or r["features"]["phase"] != "continuation"
                        or not r["signal"] < r["observed"] < r["measured"] < check.signal for r in rows)):
             return None
@@ -139,13 +141,14 @@ def alternate(fitted, check, old, cell, cap):
                 continue
             counts[name] += 1
             selected.append(turbo_pair.Sample(name, r["signal"], check.trigger, cell, r["cost_bps"],
-                                              r["net3"], r["net5"], False))
+                                              r["net3"], r["net5"], False,
+                                              observed=r["observed"], measured=r["measured"]))
             if len(selected) == 15:
                 break
-        candidate = fitted.assess(check.market, cell, cost, cap, selected)
+        candidate = fitted.assess(check.market, cell, cost, cap, selected, now=record["observed_ms"])
         if not candidate["passed"]:
             return None
-        candidate.update(route="home", aligned=len(rows), markets=markets, hours=hours, latest=fitted.home.latest,
+        candidate.update(route="home", aligned=len(rows), markets=stats["markets"], hours=stats["hours"],
                          rich=len(selected), phase=x["phase"], volume=x["volume"], cost_bps=cost,
                          independent=True)
         record["extra"] = True
@@ -156,37 +159,52 @@ def alternate(fitted, check, old, cell, cap):
 
 
 def validate(pair, prediction, signal, market, now):
-    """Validate alternate evidence again at the reservation boundary."""
+    """Bind the latest measured outcome to the selected 15 before reservation."""
+    ids, latest = pair.get("neighbor_ids"), pair.get("latest")
+    if (not home_model.fresh(latest, pair["cutoff"], now)
+            or not isinstance(ids, list) or len(ids) != 15
+            or any(not isinstance(row, (tuple, list)) or len(row) != 2
+                   or not isinstance(row[0], str) or not row[0].endswith("/USDT")
+                   or type(row[1]) is not int or not signal-WINDOW <= row[1] < signal-5*MINUTE for row in ids)
+            or len(set(map(tuple, ids))) != 15 or max(Counter(name for name, _ in ids).values()) > 3
+            or not 5*MINUTE < latest - max(t for _, t in ids) <= 6*MINUTE + 30_000):
+        raise ValueError("Pembanding Turbo tidak valid atau kedaluwarsa.")
     if "route" not in pair:
         return
     evidence = prediction.get("home")
     if (pair["route"] != "home" or not configured() or pair.get("cutoff") != signal
-            or pair.get("market") != market or not now - home_model.EVIDENCE_MAX_AGE_MS <= pair.get("latest", 0) < signal
+            or pair.get("market") != market
             or pair.get("independent") is not True or not isinstance(evidence, dict)
             or not _strong(evidence) or pair.get("phase") != "continuation"
+            or not home_model.fresh(evidence.get("latest"), signal, now) or latest > evidence["latest"]
+            or any(pair.get(k) != evidence.get(k) for k in ("markets", "hours"))
             or pair.get("aligned") != evidence["aligned"] or pair.get("rich") != 15
             or not all(type(pair.get(k)) is int and pair[k] >= v for k, v in (("markets", 8), ("hours", 6)))
             or not 0 < pair.get("cost_bps", 0) <= 120 or not pair.get("volume", 0) >= 3):
         raise ValueError("Bukti kelanjutan belum cukup untuk BUY tambahan.")
-    ids = pair.get("neighbor_ids") or []
-    if (len(ids) != 15 or len(set(map(tuple, ids))) != 15
-            or any(not name.endswith("/USDT") or type(t) is not int or not signal-WINDOW <= t < signal-5*MINUTE
-                   for name, t in ids) or max(Counter(name for name, _ in ids).values()) > 3):
-        raise ValueError("Pembanding kelanjutan tidak valid.")
 
 
-def register(db, signal, prediction):
+def register(db, signal, prediction, now):
     p = prediction.get("home")
+    recovery_latest = p.get("recovery_latest") if p else None
+    if not home_model.fresh(recovery_latest, signal, now):
+        recovery_latest = None
+    db.execute("INSERT INTO multi_turbo_evidence(signal_ms,latest_ms,recovery_latest_ms) VALUES(?,?,?)",
+               (signal, prediction["paired"]["latest"], recovery_latest))
     if not enabled() or not p:
         return
     n, prob = p.get("recovery_n", 0), p.get("recovery")
-    adverse = (tighten() and p.get("adverse") is True and p.get("ready") is True and n >= 30
+    adverse = (tighten() and recovery_latest is not None
+               and p.get("adverse") is True and p.get("ready") is True and n >= 30
                and prob is not None and 0 <= prob < .20)
     db.execute("""INSERT INTO multi_home_entries(signal_ms,extra,adverse,recovery_n,recovery)
                   VALUES(?,?,?,?,?)""", (signal, prediction["paired"].get("route") == "home", adverse, n, prob))
 
 
-def avoid_wait(db, signal):
-    return tighten() and bool(db.execute("""SELECT 1 FROM multi_home_entries
+def avoid_wait(db, signal, now):
+    if not tighten():
+        return False
+    evidence = db.execute("""SELECT recovery_latest_ms FROM multi_home_entries JOIN multi_turbo_evidence USING(signal_ms)
             WHERE signal_ms=? AND adverse=1 AND recovery_n>=30 AND recovery>=0 AND recovery<0.20""",
-                                         (signal,)).fetchone())
+                          (signal,)).fetchone()
+    return evidence is not None and home_model.fresh(evidence[0], signal, now)

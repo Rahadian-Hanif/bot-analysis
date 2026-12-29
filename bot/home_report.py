@@ -7,10 +7,10 @@ from copy import deepcopy
 from decimal import Decimal
 from math import isfinite
 
-from . import home_live, home_quotes, profit_live
+from . import home_live, home_model, home_quotes, profit_live
 from .buy_diagnostics import _ro
 from .home_model import EVIDENCE_MAX_AGE_MS
-from .profit_model import MINUTE
+from .profit_model import MINUTE, valid_entry
 
 
 _cache = None
@@ -35,7 +35,7 @@ WHERE s.source IN ('decision3','decision5','3m','1m')
 
 def _latest(q):
     f, p = q["features"], q["prediction"]
-    return dict(market=q["market"], observed_ms=q["observed_ms"],
+    return dict(market=q["market"], signal=q["signal"], observed_ms=q["observed_ms"],
                 latency_ms=q["observed_ms"] - (q["signal"]+1), extra=q.get("extra", False),
                 volume=f["volume"], change=f["change"], **p)
 
@@ -76,20 +76,18 @@ def _checks(db, result, start, now):
                 or now - cutoff > EVIDENCE_MAX_AGE_MS
                 or result["aligned"] and now - training.get("latest", cutoff) > EVIDENCE_MAX_AGE_MS):
             result["status"] = "unavailable"
-        elif result["aligned"] >= 30:
-            result["status"] = "running"
     return checks
 
 
 def _valid(raw, source, key, observed, check):
     try:
+        if source in ("3m", "1m"):
+            return observed <= check[0] and valid_entry(raw, Decimal(check[4]), Decimal(check[5]))
         entry = json.loads(raw)
         if (Decimal(entry["order_limit_usdt"]) != 8
                 or not all(Decimal(entry[k]).is_finite() and Decimal(entry[k]) > 0
                            for k in ("ask", "ask_volume_usdt"))):
             return False
-        if source in ("3m", "1m"):
-            return observed <= check[0]
         return (observed == check[0] == entry["observed_ms"] and (entry["signal"], entry["market"]) == key
                 and entry["kind"] == check[1] and tuple(entry[k] for k in
                 ("ask", "ask_volume_usdt", "fee", "slip", "quantity")) == check[2:])
@@ -163,7 +161,18 @@ def report(store, now):
     key = store.path, prices, day, mode
     previous = _cache
     if previous and previous[0] == key and 0 <= now - previous[1] < _CACHE_MS:
-        return deepcopy(previous[2])
-    result = _read(store.path, prices, now, day, mode)
-    _cache = key, now, deepcopy(result)
+        result = deepcopy(previous[2])
+    else:
+        result = _read(store.path, prices, now, day, mode)
+        _cache = key, now, deepcopy(result)
+    last = result["latest"]
+    if last:
+        last["fresh"] = home_model.fresh(last.get("latest"), last["signal"], now)
+        last["ready"] = (last.get("ready") is True and last["fresh"] and home_model.diverse(last)
+                         and last["aligned"] == last.get("n") and last["aligned"] <= result["aligned"]
+                         and result["status"] != "unavailable")
+        last["adverse"] = (last["ready"] and last.get("adverse") is True
+                           and home_model.fresh(last.get("recovery_latest"), last["signal"], now))
+        if last["ready"]:
+            result["status"] = "running"
     return result

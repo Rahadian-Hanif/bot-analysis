@@ -11,6 +11,7 @@ from .scanner_activity import _ratio
 from . import turbo_forecast
 
 
+SCORE_VERSION = 2
 SCHEMA = """CREATE TABLE IF NOT EXISTS multi_profit_review(
  signal INTEGER NOT NULL, market TEXT NOT NULL, kind INTEGER NOT NULL,
  observed INTEGER NOT NULL, horizon INTEGER NOT NULL, payload TEXT NOT NULL,
@@ -30,7 +31,7 @@ def load(now):
         return None
     try:
         data = json.loads((directory() / "scores.json").read_bytes())
-        if (data["version"] == 1 and 0 <= now - data["observed"] <= 15_000
+        if (data["version"] == SCORE_VERSION and 0 <= now - data["observed"] <= 15_000
                 and 0 < now - data["fitted"] < 12 * MINUTE):
             return data
     except (OSError, ValueError, KeyError, TypeError):

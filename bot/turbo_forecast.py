@@ -2,27 +2,28 @@
 
 from math import isfinite
 
-from .profit_model import MINUTE, WINDOW, Example, bucket, estimate, fit
+from .profit_model import MINUTE, WINDOW, Example, bucket, estimate, fit, valid_entry
 
 
-def attach_exit_profile(db, model):
+def attach_exit_profile(db, model, settings):
     """Rank using a 3m exit on losses, else 5m. Both labels must already exist.
 
     This fixed-checkpoint simulation cannot price an intrabar trail or live fills.
     The profile is used only to sort candidates. It cannot approve or veto an order.
     """
     cutoff = model["cutoff"]
-    rows = db.execute("""SELECT a.signal,a.market,a.observed,b.measured,a.cell,
+    rows = db.execute("""SELECT a.entry,a.signal,a.market,a.observed,b.measured,a.cell,
                           (CASE WHEN a.net<=0 THEN a.net ELSE b.net END)/8.0
         FROM samples a JOIN samples b ON b.source='1m' AND b.signal=a.signal AND b.market=a.market
         WHERE a.source='3m' AND a.signal>=? AND b.measured<?
           AND a.kind=b.kind AND a.entry=b.entry AND a.cell=b.cell AND a.observed=b.observed
-          AND a.state='measured' AND b.state='measured'
+          AND a.state='measured' AND b.state='measured' AND a.net>=-8 AND b.net>=-8
           AND a.observed BETWEEN a.signal+1 AND a.signal+60000
           AND a.due=a.observed+180000 AND b.due=b.observed+300000
           AND a.measured BETWEEN a.due AND a.due+30000
           AND b.measured BETWEEN b.due AND b.due+30000""", (cutoff-WINDOW, cutoff))
-    profile = fit((Example(*row) for row in rows), cutoff)
+    profile = fit((Example(*row) for entry, *row in rows
+                   if valid_entry(entry, settings.live_fee_rate, settings.slippage)), cutoff)
     model["exit_training"] = profile["count"]
     for key, cell in model["cells"].items():
         result = estimate(profile, key)

@@ -73,7 +73,7 @@ def _verify(ledger, state, plan, revision, now, book, net, basis, active):
                          (state.pending.client_id, state.last_signal_ms)).fetchone()
         if not row or not 0 <= now - row[2] <= MAX_GAP_MS:
             return False
-        if home_live.avoid_wait(db, state.last_signal_ms):
+        if home_live.avoid_wait(db, state.last_signal_ms, now):
             return home_live.SHORT
         deadline = plan.deadline(state.opened_ms)
         if active:

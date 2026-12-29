@@ -56,6 +56,10 @@ class OrderNotSent(VenueError):
     """The submission failed before the POST could be sent."""
 
 
+class UnexplainedActivity(VenueError):
+    """A later empty history cannot disprove a previously observed order or fill."""
+
+
 class OrderRejected(VenueError):
     """Tokocrypto definitively refused this request."""
 
@@ -147,6 +151,21 @@ class OrderReport:
     details_confirmed: bool = False
     fees_retry_after: int | None = None
     last_fill_ms: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SettledOrder:
+    client_id: str
+    side: str
+    status: str
+    quantity: Decimal
+    quote: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class SellCheck:
+    minimum_free: Decimal
+    settled: dict[str, SettledOrder]
 
 
 def _amount(value: object) -> Decimal:
@@ -636,12 +655,22 @@ def _history_rows(data: dict, *, complete: bool = False) -> list[dict]:
     return rows
 
 
+def _matching_history(data, client_id, *, on_match=None, complete=False):
+    rows = data.get("list")
+    if on_match and isinstance(rows, list) and any(
+            isinstance(row, dict) and _matches_client_id(row.get("clientId"), client_id) for row in rows):
+        on_match()
+    return [row for row in _history_rows(data, complete=complete or on_match is not None)
+            if _matches_client_id(row.get("clientId"), client_id)]
+
+
 async def find_order(
     client: httpx.AsyncClient, credentials: Credentials, *, client_id: str,
     created_ms: int, order_id: str | None = None,
     expected_side: str | None = None, expected_quantity: Decimal | None = None,
     expected_limit: Decimal | None = None,
     pair: str = _DEFAULT_PAIR, kind: int = 1, fill_or_kill: bool = False,
+    on_match: Callable[[], None] | None = None,
 ) -> OrderReport | None:
     """Read the receipt for the exact client ID; never resend a missing order."""
     instrument = _Instrument(pair, kind)
@@ -652,10 +681,10 @@ async def find_order(
         history = await _signed_get(client, credentials, "/orders", {
             **query, "startTime": max(0, created_ms - _SUBMISSION_CLOCK_SKEW_MS),
         })
-        matched = [row for row in _history_rows(history) if _matches_client_id(row.get("clientId"), client_id)]
+        matched = _matching_history(history, client_id, on_match=on_match)
         if not matched:
             recent = await _signed_get(client, credentials, "/orders", query)
-            matched = [row for row in _history_rows(recent) if _matches_client_id(row.get("clientId"), client_id)]
+            matched = _matching_history(recent, client_id, on_match=on_match)
         if not matched:
             return None
         if len(matched) != 1:
@@ -685,11 +714,52 @@ async def find_order(
     return report
 
 
+def _settled_activity(rows, instrument, sell: SellCheck, *, trade_orders=None):
+    """A just-settled entry or canceled stop can overlap the clock-skew allowance."""
+    trades = trade_orders is not None
+    seen = set()
+    totals = {}
+    for row in rows:
+        oid = str(row.get("orderId"))
+        prior = sell.settled.get(oid)
+        if not prior:
+            return False
+        if trades and "symbol" not in row:
+            if oid not in trade_orders or str(row.get("symbolType", instrument.kind)) != str(instrument.kind):
+                return False
+        elif not instrument.matches(row):
+            return False
+        if (not trades or "side" in row) and str(row.get("side")) != ("0" if prior.side == "BUY" else "1"):
+            return False
+        if "clientId" in row and not _matches_client_id(row["clientId"], prior.client_id):
+            return False
+        if trades:
+            key = str(row.get("tradeId"))
+            if not re.fullmatch(r"[0-9]{1,30}", key):
+                return False
+            qty, quote = _amount(row.get("qty")), _amount(row.get("quoteQty"))
+            if not qty or not quote:
+                return False
+            base, cost = totals.get(oid, (_ZERO, _ZERO))
+            totals[oid] = base + qty, cost + quote
+        else:
+            key = oid
+            report = _order_report(row, prior.client_id, instrument)
+            if (report.status != prior.status or report.executed_qty != prior.quantity
+                    or report.executed_quote != prior.quote):
+                return False
+        if key in seen:
+            return False
+        seen.add(key)
+    return all(amounts == (sell.settled[oid].quantity, sell.settled[oid].quote)
+               for oid, amounts in totals.items())
+
+
 async def probe_unknown_submission(
     client: httpx.AsyncClient, credentials: Credentials, *, client_id: str, created_ms: int,
-    pair: str = _DEFAULT_PAIR, kind: int = 1,
+    pair: str = _DEFAULT_PAIR, kind: int = 1, sell: SellCheck | None = None,
 ) -> bool:
-    """Look for a complete absence of exchange activity after the IOC submission window."""
+    """Check independent authenticated views before clearing an unacknowledged order."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", client_id) or type(created_ms) is not int or created_ms <= 0:
         raise ValueError("Invalid pending order reference or creation time")
     instrument = _Instrument(pair, kind)
@@ -698,23 +768,38 @@ async def probe_unknown_submission(
     now = await _exchange_timestamp(client)
     if now <= window_end:
         return False
+    if sell:
+        # A resting stop may execute well after the short IOC submission window.
+        window_end = now
     query = {"symbol": instrument.signed, "limit": _RECONCILIATION_LIMIT}
     interval = {"startTime": window_start, "endTime": window_end}
 
     # Distinct authenticated views detect an open order, historical order, or execution.
+    verified_orders = set()
     for path, parameters in (
         ("/orders", {**query, "type": 1}),
         ("/orders", {**query, **interval, "type": 2}),
         ("/orders/trades", {**query, **interval}),
     ):
         data = await _signed_get(client, credentials, path, parameters)
-        if _history_rows(data, complete=True):
+        rows = _history_rows(data, complete=True)
+        if not rows:
+            continue
+        if not sell:
             return False
+        if parameters.get("type") == 1 or not _settled_activity(
+                rows, instrument, sell, trade_orders=verified_orders if path == "/orders/trades" else None):
+            raise UnexplainedActivity(_UNKNOWN)
+        if parameters.get("type") == 2:
+            verified_orders = {str(r["orderId"]) for r in rows}
 
     # A second historical query catches exact IDs and any time-filter omissions.
     recent = await _signed_get(client, credentials, "/orders", {**query, "type": -1})
+    overlapping = []
     for row in _history_rows(recent, complete=True):
         if _matches_client_id(row.get("clientId"), client_id):
+            if sell:
+                raise UnexplainedActivity(_UNKNOWN)
             return False
         created = str(row.get("createTime"))
         if not instrument.matches(row) or not re.fullmatch(r"[0-9]{1,20}", created):
@@ -723,10 +808,16 @@ async def probe_unknown_submission(
         if not 0 < exchange_created_ms <= now:
             raise VenueError(_INVALID)
         if window_start <= exchange_created_ms <= window_end:
-            return False
+            if not sell:
+                return False
+            overlapping.append(row)
+    if overlapping and not _settled_activity(overlapping, instrument, sell):
+        raise UnexplainedActivity(_UNKNOWN)
 
     account = await _signed_get(client, credentials, "/account/spot", {})
-    _balances(account, instrument)
+    free, _, can_trade = _balances(account, instrument)
+    if sell and (not can_trade or not 0 < sell.minimum_free <= free):
+        return False
     for row in account["accountAssets"]:
         asset = row.get("asset")
         if not isinstance(asset, str) or not asset:

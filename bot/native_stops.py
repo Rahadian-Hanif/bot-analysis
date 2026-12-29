@@ -138,14 +138,22 @@ class NativeStops:
     async def _inspect(self, client, credentials, order):
         data = self._data(order)
         try:
-            report = await api.find_stop(client, credentials, pair=order.market, kind=order.kind,
-                                         client_id=order.client_id, order_id=order.order_id,
-                                         quantity=order.quantity, price=order.price,
-                                         stop_price=Decimal(data["stop_price"]), created_ms=order.created_ms)
+            lookup = api.find_stop(client, credentials, pair=order.market, kind=order.kind,
+                                   client_id=order.client_id, order_id=order.order_id,
+                                   quantity=order.quantity, price=order.price,
+                                   stop_price=Decimal(data["stop_price"]), created_ms=order.created_ms,
+                                   on_match=lambda: self.ledger.block_sell_recovery(order.client_id))
+            if order.order_id is None:
+                report = await self.worker._unconfirmed_sell(client, credentials, order, lookup)
+                if report is None:
+                    return None
+            else:
+                report = await lookup
             if report is None or not report.details_confirmed or report.executed_qty < Decimal(data["executed"]):
                 raise venue.VenueError("Status atau volume stop-limit belum terverifikasi.")
         except venue.VenueError:
-            self._note(order, "unknown")
+            if order.order_id is not None:
+                self._note(order, "unknown")
             raise
         self.ledger.remember(order.client_id, report.order_id)
         if report.status in TERMINAL:
@@ -159,6 +167,7 @@ class NativeStops:
             return report
         if report.status not in ("new", "partial"):
             self._note(order, "unknown", report.executed_qty)
+            self.worker.activity("pending", f"Menunggu status stop-limit {order.market}.")
             return None
         mode = "canceling" if data["cancel_ms"] else "partial" if report.executed_qty else "open"
         self._note(order, mode, report.executed_qty)
@@ -172,8 +181,6 @@ class NativeStops:
             return False
         report = await self._inspect(client, credentials, order)
         if report is None or report.status in TERMINAL:
-            if report is None:
-                self.worker.activity("pending", f"Menunggu status stop-limit {order.market}.")
             return False
         data = self._data(order)
         if report.executed_qty or report.status == "partial":

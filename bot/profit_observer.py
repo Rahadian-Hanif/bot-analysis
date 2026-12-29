@@ -19,7 +19,7 @@ from .full_feed import Public, _next_book
 from .horizon_rules import safe_size
 from .live_exchange import VenueError
 from .missed_features import candle_features
-from .profit_live import directory
+from .profit_live import SCORE_VERSION, directory
 from .profit_model import MINUTE, bucket, entry_cost, estimate
 from .quote_paper import _now_ms
 from .research import research_directory
@@ -61,7 +61,7 @@ def candidates(now):
 
 def observe(start, models, groups, books, settings, now):
     quotes = {"1m": {}, "5m": {}}
-    frame = dict(version=1, observed=now, fitted=models["5m"]["cutoff"], models=models, quotes=quotes)
+    frame = dict(version=SCORE_VERSION, observed=now, fitted=models["5m"]["cutoff"], models=models, quotes=quotes)
     live = evaluation.reviews(start, now-20*MINUTE)
     try:
         decisions = home_quotes.decisions(start, now, settings)
@@ -94,13 +94,16 @@ def observe(start, models, groups, books, settings, now):
                         score, short = forecasts.get("m5"), forecasts.get("m3")
                     else:
                         score = estimate(models[source], key)
-                    if not safe_size(book, Decimal(8), settings.stop_loss):
+                    quantity = safe_size(book, Decimal(8), settings.stop_loss)
+                    if not quantity:
                         continue
                 except ERRORS:
                     continue
                 quotes[source][name] = dict(**friction, score=score, m3=short, signal=signal, stamp=stamp,
                                             expires=book.quote_expires_ms)
-                entry = dict(ask=str(book.ask), ask_volume_usdt=str(book.ask * book.ask_quantity), order_limit_usdt="8")
+                entry = dict(ask=str(book.ask), ask_volume_usdt=str(book.ask * book.ask_quantity),
+                             order_limit_usdt="8", quantity=str(quantity),
+                             fee=str(settings.live_fee_rate), slip=str(settings.slippage))
                 entries.append(dict(**friction, key=key, market=name, kind=kind, cap=cap,
                                     score=score, m3=short, entry=entry))
             evaluation.capture(db, source, signal, now, entries)

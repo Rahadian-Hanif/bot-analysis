@@ -137,9 +137,19 @@ def _balanced(rows, market, limit=60):
     return result
 
 
-def _diverse(rows, minimum=30, markets=8):
-    return (len(rows) >= minimum and len({r["market"] for r in rows}) >= markets
-            and len({r["observed"] // 3600000 for r in rows}) >= 6)
+def fresh(latest, cutoff, now):
+    return type(latest) is int and 0 < latest < cutoff <= now and now - latest <= EVIDENCE_MAX_AGE_MS
+
+
+def coverage(rows):
+    return dict(aligned=len(rows), markets=len({r["market"] for r in rows}),
+                hours=len({r["observed"] // 3600000 for r in rows}),
+                latest=max((r["measured"] for r in rows), default=0))
+
+
+def diverse(stats, minimum=30, markets=8):
+    return (stats.get("aligned", 0) >= minimum and stats.get("markets", 0) >= markets
+            and stats.get("hours", 0) >= 6)
 
 
 def _estimate(rows, market, cost):
@@ -158,19 +168,20 @@ def _estimate(rows, market, cost):
     return pool(early), pool(late), pool([x > 0 for x in late])
 
 
-def _recovery(rows, market):
+def _recovery(rows, market, cutoff, now):
     # Conditional on a loss no greater than 0.5% of the 8 USDT benchmark at 3m.
     subset = [r for r in rows if -.04 <= r["net3"] <= 0]
     n = len(subset)
+    stats = coverage(subset)
     if n < 8:
-        return n, None, False
+        return n, None, False, stats["latest"]
     p = sum(r["net5"] > 0 for r in subset) / n
     # Conservative Wilson upper bound (z=2), plus deterioration in actual net.
     upper = (p + 2/n + 2*sqrt(p*(1-p)/n + 1/n**2)) / (1 + 4/n)
-    adverse = (_diverse(subset) and upper < .20
+    adverse = (diverse(stats) and fresh(stats["latest"], cutoff, now) and upper < .20
                and sum(r["net5"]-r["net3"] for r in subset) < 0
                and not any(r["market"] == market and r["net5"] > 0 for r in subset))
-    return n, p, adverse
+    return n, p, adverse, stats["latest"]
 
 
 class Model:
@@ -206,31 +217,34 @@ class Model:
         return [dict(r, features=r["features"].copy()) for r in self._matches(market, features, cost_bps)
                 if r["aligned"]]
 
-    def predict(self, market, features, cost_bps):
+    def predict(self, market, features, cost_bps, *, now=None):
+        now = self.cutoff if now is None else now
         matches = self._matches(market, features, cost_bps)
         aligned = [r for r in matches if r["aligned"]]
-        ready = self.cutoff - EVIDENCE_MAX_AGE_MS <= self.latest < self.cutoff and _diverse(aligned)
+        stats = coverage(aligned)
+        ready = diverse(stats) and fresh(stats["latest"], self.cutoff, now)
         rows = aligned if ready else matches
         a, b, p = _estimate(rows, market, cost_bps) if len(rows) >= 8 else (None, None, None)
-        n, recovery, adverse = _recovery(aligned, market)
+        n, recovery, adverse, recovery_latest = _recovery(aligned, market, self.cutoff, now)
         phase = features.get("phase") if isinstance(features, dict) else None
-        return dict(phase=phase, n=len(rows), aligned=len(aligned), legacy=len(rows)-len(aligned),
+        return dict(phase=phase, n=len(rows), **stats, legacy=len(rows)-len(aligned),
                     local=sum(r["market"] == market for r in rows), probability=p, net3=a, net5=b,
-                    recovery_n=n, recovery=recovery, adverse=ready and adverse, ready=ready,
+                    recovery_n=n, recovery=recovery, recovery_latest=recovery_latest, adverse=adverse, ready=ready,
                     rank=min(a, b) if ready else 0.)
 
     def priority(self, market, change, volume):
         """Minute-only ordering before local price verification. No admission decision."""
-        if self.aligned and not self.cutoff - EVIDENCE_MAX_AGE_MS <= self.latest < self.cutoff:
-            return 0.
         if not _market(market) or not _finite(change, volume) or change < .2 or volume < 2:
             return 0.
         group = self._radar.get(bucket(change, volume, 0), ())
         rows = _balanced((r for r in group if r["aligned"]), market)
+        stats = coverage(rows)
+        if self.aligned and not fresh(stats["latest"], self.cutoff, self.cutoff):
+            return 0.
         limit = 1.
-        if not _diverse(rows):
+        if not diverse(stats):
             rows = _balanced(group, market, 90)
-            if not _diverse(rows, 60, 12):
+            if not diverse(coverage(rows), 60, 12):
                 return 0.
             limit = .05
         a, b, p = _estimate(rows, market, 0)

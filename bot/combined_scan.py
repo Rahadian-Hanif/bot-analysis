@@ -5,9 +5,11 @@ import json
 import logging
 import sqlite3
 from contextlib import closing
+from decimal import Decimal
 
 from . import combined_models, continuation, exit_learning, momentum_priority
 from .combined_strategy import evaluate
+from .horizon_rules import safe_size
 from .paper180_bank import PaperBank, save_model
 from .scalping_paper import _expected_close
 from .scanner_readiness import Readiness
@@ -126,6 +128,9 @@ def rank(scanner, extra, long_models, names, pairs, books, candles, now, *, path
                               scanner.config, fresh[name], market=name, now=now, exit_models=paths.get(name, {}),
                               continuation_model=learner)
             row.update(result)
+            if result["signal"] == "BUY" and not result["admitted"]:
+                limit = Decimal(result["order_limit_usdt"])
+                row["quantity"] = str(safe_size(fresh[name], limit, scanner.config.stop_loss))
         except (ArithmeticError, ValueError, KeyError, TypeError):
             row.update(admitted=False, status="invalid", reason="Model atau data strategi tidak valid.")
     return sorted(rows, key=_rank)

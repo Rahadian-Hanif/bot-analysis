@@ -262,7 +262,7 @@
     if (section.hidden) return;
     const key = JSON.stringify(home);
     if (key === homeKey) return;
-    const state = {running: "Aktif", warming: "Mengumpulkan bukti", unavailable: "Data belum tersedia"};
+    const state = {running: "Bukti fase terakhir cukup", warming: "Mengumpulkan bukti", unavailable: "Data belum tersedia"};
     const phase = {early: "Fase awal", continuation: "Lanjutan", exhaustion: "Mulai melemah", neutral: "Netral"};
     const rate = value => Number.isFinite(value) && value >= 0 && value <= 1 ? percent.format(value) : "—";
     const status = field("home-status");
@@ -291,9 +291,13 @@
       pnl("home-net3", last.net3);
       pnl("home-net5", last.net5);
       text("home-probability", rate(last.probability));
-      const verdict = last.extra ? "Lolos model tambahan. Order memerlukan verifikasi."
+      const freshness = !last.latest ? "Belum ada waktu hasil terverifikasi"
+        : last.fresh ? "Hasil terbaru dalam 12 menit" : "Hasil terbaru sudah kedaluwarsa";
+      const verdict = last.extra ? "Lolos model tambahan saat dinilai. Order memerlukan verifikasi."
         : !last.ready ? "Bukti belum cukup." : additional ? "Tidak melalui jalur tambahan." : "Untuk prioritas BUY.";
-      text("home-neighbors", `${n(last.n)} pembanding · ${n(last.local)} dari pair ini · ${n(last.aligned)} memakai harga saat keputusan. ${verdict}`);
+      text("home-neighbors", `${n(last.n)} pembanding · ${n(last.local)} dari pair ini. `
+        + `Bukti fase ini dengan harga saat keputusan · ${n(last.aligned)}/30 pembanding · ${n(last.markets)}/8 pair · `
+        + `${n(last.hours)}/6 jam berbeda. ${freshness}. ${verdict}`);
     }
     const recovery = rate(last?.recovery);
     const forecast = recovery === "—" ? "Menunggu data pemulihan" : `Peluang pulih ${recovery}`;
@@ -580,7 +584,10 @@
       line("p", v.count ? `Brier ${num(v.error, 6)} · acuan ${num(v.base, 6)}` : "Belum ada skor yang bisa dibandingkan.", true);
       if (x) line("p", `Contoh simulasi · ${x.market} · peluang untung ${percent.format(x.p)} · estimasi ${num(8*x.expected)} USDT · ${date(x.observed)} WIB`);
       line("p", `24 jam · ${m.over}/${m.total} di atas 120 bp, termasuk ${m.rounded} akibat pembulatan · ${m.missing} hasil tidak terukur`, true);
-      line("p", p.count ? `Pilihan awal → baru · ${p.count} kelompok terukur, ${p.different} berubah` : "Menunggu hasil pemeringkatan berpasangan.");
+      line("p", p.count ? `Kandidat pertama yang layak → pilihan AI · ${p.count} kelompok terukur, ${p.different} berubah` : "Menunggu dua pilihan yang layak dan terukur.");
+      if (Number.isInteger(m.legacy_excluded)) {
+        line("p", `Dikecualikan · ${num(m.legacy_excluded)} sampel lama tanpa bukti ukuran BUY · ${num(p.overlap)} kelompok bertumpuk · ${num(p.unmatched)} kelompok tanpa dua hasil lengkap`, true);
+      }
       if (p.count) {
         line("p", `Rata-rata impas ${bp(p.original.cost)} → ${bp(p.chosen.cost)} · neto ${num(p.original.net)} → ${num(p.chosen.net)} USDT per sinyal`);
       }

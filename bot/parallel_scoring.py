@@ -83,6 +83,7 @@ def _candidate(row, observed, cap):
         status=_text(row.get("status")), signal=_text(row.get("signal")), trigger=_text(row.get("trigger")),
         signal_ms=_time(row.get("signal_ms")), observed_ms=observed, admitted=row.get("admitted") is True,
         reason=_text(row.get("reason")), order_limit_usdt=str(min(cap, limit)) if limit is not None and limit >= 0 else None,
+        quantity=_text(row.get("quantity")),
         bid=str(bid) if bid is not None and bid > 0 else None, ask=str(ask) if ask is not None and ask > 0 else None,
         bid_volume_usdt=_number(row.get("bid_volume_usdt")), ask_volume_usdt=_number(row.get("ask_volume_usdt")),
         horizons=_horizons(row),

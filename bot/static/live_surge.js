@@ -36,8 +36,8 @@
   function renderReference(row) {
     el("reference").hidden = !row;
     if (!row) return;
-    text("example", join(row.market, "Contoh historis", time(row.observed_ms)));
-    text("features", join(features(row), row.reason));
+    text("example", join("Contoh historis", time(row.observed_ms)));
+    text("features", join(row.market, features(row), row.reason));
     pnl(el("reference-net"), row.net_usdt);
   }
 

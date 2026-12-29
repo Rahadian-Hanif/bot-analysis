@@ -20,7 +20,7 @@
   <script src="/static/adaptive_aggressive.js?v=1" defer></script>
   <script src="/static/scanner_readiness.js?v=1" defer></script>
   <script src="/static/full_scanner.js?v=3" defer></script>
-  <script src="/static/market_scanner.js?v=3" defer></script>
+  <script src="/static/market_scanner.js?v=4" defer></script>
   <script src="/static/loss_exit.js?v=1" defer></script>
   <script src="/static/exit_trial.js?v=1" defer></script>
   <script src="/static/hold_trial.js?v=1" defer></script>
@@ -31,7 +31,7 @@
   <script src="/static/break_even_filter.js?v=2" defer></script>
   <script src="/static/policy_paper.js?v=1" defer></script>
   <script src="/static/scalping_paper.js?v=1" defer></script>
-  <script src="/static/scalping_ai.js?v=1" defer></script>
+  <script src="/static/scalping_ai.js?v=2" defer></script>
   <script src="/static/live_learning_paper.js?v=1" defer></script>
   <script src="/static/quote_paper.js?v=1" defer></script>
   <script src="/static/timed_exit_paper.js?v=1" defer></script>
@@ -42,13 +42,13 @@
   <script src="/static/signal_quality.js?v=1" defer></script>
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
-  <script src="/static/live.js?v=27" defer></script>
+  <script src="/static/live.js?v=28" defer></script>
   <script src="/static/live_risk.js?v=1" defer></script>
-  <script src="/static/live_surge.js?v=1" defer></script>
+  <script src="/static/live_surge.js?v=2" defer></script>
   <script src="/static/live_radar.js?v=1" defer></script>
   <script src="/static/live_continuation.js?v=1" defer></script>
   <script src="/static/live_momentum.js?v=1" defer></script>
-  <script src="/static/live_diagnostics.js?v=3" defer></script>
+  <script src="/static/live_diagnostics.js?v=4" defer></script>
   <script src="/static/live_insights.js?v=2" defer></script>
   <script src="/static/live_watch.js?v=2" defer></script>
   <script src="/static/live_reconciliation.js?v=2" defer></script>
@@ -230,10 +230,10 @@
         <button type="button" data-dashboard-jump="market-scanner">AI Market Scanner</button>
         <button type="button" data-dashboard-jump="loss-exit">Exit BTC 30 dan 45 menit</button>
         <button type="button" data-dashboard-jump="exit-trial">Adaptive SELL &amp; Shadow BUY</button>
-        <button type="button" data-dashboard-jump="hold-trial">Durasi &amp; volatilitas BTC</button>
+        <button type="button" data-dashboard-jump="hold-trial">Durasi &amp; AI Volatilitas</button>
         <button type="button" data-dashboard-jump="adaptive-paper">AI Adaptive Scalping</button>
         <button type="button" data-dashboard-jump="aggressive-paper">Varian agresif</button>
-        <button type="button" data-dashboard-jump="scalping-ai">Pilot dan AI</button>
+        <button type="button" data-dashboard-jump="scalping-ai">Pilot dan AI Scalping</button>
         <button type="button" data-dashboard-jump="scalping-paper">Scalping BTC</button>
         <button type="button" data-dashboard-jump="buy-filter-evaluation">Penyaring BUY</button>
         <button type="button" data-dashboard-jump="meme-paper">DOGE dan PEPE</button>
@@ -435,7 +435,7 @@
         <div class="segmented" id="market-scanner-trials" role="group" aria-label="Perbandingan strategi scanner" hidden>
           <button type="button" data-trial="exits" aria-pressed="true" hidden>Uji SELL cepat</button>
           <button type="button" data-trial="surge" aria-pressed="false">Uji lonjakan</button>
-          <button type="button" data-trial="original" aria-pressed="false">Scanner vs BTC</button>
+          <button type="button" data-trial="original" aria-pressed="false">Scanner vs AI Adaptive Scalping</button>
         </div>
         <p id="market-scanner-status" class="health signal-context" role="status">Menunggu laporan…</p>
         <div id="market-scanner-report" hidden>
@@ -654,10 +654,11 @@
       <section id="hold-trial" class="panel history-panel historical-backtest featured-panel" aria-labelledby="hold-trial-title" aria-busy="false">
         <div class="panel-heading">
           <div>
-            <h2 id="hold-trial-title">Durasi, tren dan AI volatilitas BTC/USDT · Paper</h2>
+            <h2 id="hold-trial-title">Durasi, tren dan AI Volatilitas · Paper</h2>
+            <p class="subtle">Pasangan uji BTC/USDT</p>
             <p class="subtle" id="hold-trial-period"></p>
           </div>
-          <button id="hold-trial-refresh" class="button" type="button" aria-label="Segarkan uji durasi dan volatilitas BTC">Segarkan</button>
+          <button id="hold-trial-refresh" class="button" type="button" aria-label="Segarkan uji durasi, tren dan AI Volatilitas">Segarkan</button>
         </div>
         <p id="hold-trial-status" class="health signal-context" role="status">Menunggu laporan…</p>
         <div id="hold-trial-report" hidden>
@@ -723,7 +724,8 @@
       <section id="adaptive-paper" class="panel history-panel historical-backtest featured-panel" aria-labelledby="adaptive-paper-title" aria-busy="false">
         <div class="panel-heading">
           <div>
-            <h2 id="adaptive-paper-title">AI Adaptive Scalping BTC/USDT · Paper</h2>
+            <h2 id="adaptive-paper-title">AI Adaptive Scalping · Paper</h2>
+            <p class="subtle">Pasangan uji BTC/USDT</p>
             <p class="subtle" id="adaptive-paper-period"></p>
           </div>
           <button id="adaptive-paper-refresh" class="button" type="button" aria-label="Segarkan uji paper AI Adaptive Scalping">Segarkan</button>
@@ -815,10 +817,10 @@
       <section id="scalping-ai" class="panel history-panel historical-backtest featured-panel" aria-labelledby="scalping-ai-title" aria-busy="false">
         <div class="panel-heading">
           <div>
-            <h2 id="scalping-ai-title">Pilot live dan AI scalping BTC/USDT</h2>
-            <p class="subtle">Model lokal belajar dari posisi scalping yang sudah ditutup dan biaya aktualnya sudah tercatat.</p>
+            <h2 id="scalping-ai-title">Pilot live dan AI Scalping</h2>
+            <p class="subtle">Model lokal belajar dari hasil dan biaya aktual posisi scalping BTC/USDT yang sudah ditutup.</p>
           </div>
-          <button id="scalping-ai-refresh" class="button" type="button" aria-label="Segarkan laporan AI scalping BTC">Segarkan</button>
+          <button id="scalping-ai-refresh" class="button" type="button" aria-label="Segarkan laporan AI Scalping">Segarkan</button>
         </div>
         <p id="scalping-ai-message" class="subtle signal-context" role="status" hidden></p>
         <div id="scalping-ai-report" hidden>
@@ -1587,10 +1589,10 @@
         </dl>
         <section id="trading-home" aria-labelledby="trading-home-title" hidden>
           <div class="panel-heading">
-            <h3 id="trading-home-title">AI pola HOME · Momentum lanjutan di semua pair USDT</h3>
+            <h3 id="trading-home-title">AI Momentum Lanjutan · 3 dan 5 menit</h3>
             <span class="subtle" id="trading-home-status"></span>
           </div>
-          <p id="trading-home-policy"></p>
+          <p>Model belajar dari pola serupa di seluruh pair USDT. <span id="trading-home-policy"></span></p>
           <dl class="home-phases" aria-label="Sinyal per fase pasar hari ini">
             <div><dt>Fase awal</dt><dd id="trading-home-early"></dd></div>
             <div><dt>Lanjutan</dt><dd id="trading-home-continuation"></dd></div>
@@ -1965,7 +1967,7 @@
 
       <section id="live-continuation" class="panel history-panel live-report" aria-labelledby="live-continuation-title" hidden>
         <div class="panel-heading">
-          <h2 id="live-continuation-title">AI Momentum Lanjutan</h2>
+          <h2 id="live-continuation-title">AI Momentum Lanjutan · 30, 60 dan 120 menit</h2>
           <span id="live-continuation-status" class="health" role="status">Memuat model</span>
         </div>
         <p class="subtle" id="live-continuation-time"></p>
@@ -2101,7 +2103,7 @@
                 </section>
                 <section aria-labelledby="diag-momentum-recent-title">
                   <h4 id="diag-momentum-recent-title">Perbandingan terbaru · USDT bersih</h4>
-                  <p class="diag-note">Model baru memberi bobot pada 7 sinyal terdekat dari minimal 15 hasil. “Mirip FLOKI” berarti FLOKI termasuk di antara 7 pembanding. Kemiripan belum menjamin untung.</p>
+                  <p class="diag-note">Model membandingkan minimal 15 hasil dan memberi bobot pada 7 sinyal terdekat. Label “Mirip contoh historis” muncul jika contoh di atas termasuk dalam 7 pembanding. Kemiripan belum menjamin untung.</p>
                   <table id="diag-momentum-recent" aria-labelledby="diag-momentum-recent-title" hidden>
                     <thead>
                       <tr><th scope="col">Sinyal · WIB</th><th scope="col">Momentum</th><th scope="col">kNN awal</th><th scope="col">Simulasi</th></tr>

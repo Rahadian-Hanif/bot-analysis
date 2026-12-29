@@ -25,7 +25,7 @@
     no_quote: "Menunggu bid/ask", no_candles: "Menunggu candle", insufficient_samples: "Sampel belum cukup",
   };
   const names = {
-    scanner: "Scanner", btc: "AI Adaptive BTC", baseline: "Scanner awal", surge: "Scanner + lonjakan",
+    scanner: "Scanner", btc: "AI Adaptive Scalping", baseline: "Scanner awal", surge: "Scanner + lonjakan",
   };
   const regimes = { bullish: "Naik", bearish: "Turun", sideways: "Mendatar" };
   const columns = {
@@ -273,7 +273,8 @@
     const action = cell(row, item.action, "");
     if (item.price != null) note(action, format(item.price, price, " USDT"));
     if (item.assessment?.early) note(action, "Sinyal dini");
-    cell(row, item.reason, "reason-cell");
+    const reason = item.reason === "Filter AI Adaptive BTC lolos." ? `Filter ${names.btc} lolos.` : item.reason;
+    cell(row, reason, "reason-cell");
     cell(row, probability(item.probability));
     pnl(cell(row, ""), item.estimated_net_usdt);
     pnl(cell(row, ""), item.realized_usdt);
@@ -310,7 +311,7 @@
     field("equity").textContent = `Neto mencakup biaya dan nilai sisa aset pada bid. Drawdown dihitung dari puncak ekuitas dengan saldo awal ${format(report.initial_cash_usdt)} USDT. Kedua strategi diuji pada periode yang sama.`;
     field("policy").textContent = surge
       ? "Scanner awal menunggu sinyal SMA 9/21. Varian lonjakan juga menilai sinyal dini dengan filter AI, biaya, dan risiko yang sama. Volatilitas diukur dari selisih harga tertinggi dan terendah dibagi harga penutupan sebelumnya."
-      : "Scanner menyaring sinyal SMA 9/21 pada candle 5 menit dengan tren 15 menit. Urutan kandidat mempertimbangkan estimasi laba bersih, peluang untung, likuiditas, dan spread.";
+      : `Scanner menyaring sinyal SMA 9/21 pada candle 5 menit dengan tren 15 menit. Urutan kandidat mempertimbangkan estimasi laba bersih, peluang untung, likuiditas, dan spread. ${names.btc} diuji pada pasangan BTC/USDT.`;
     comparison(data, surge);
     renderMarkets(data, surge);
     const decisions = data.decisions ?? [];

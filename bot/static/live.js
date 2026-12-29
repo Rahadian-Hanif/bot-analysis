@@ -164,7 +164,7 @@
       action.dataset.action = order.side;
       action.textContent = order.side === "BUY" ? "Beli" : "Jual";
       const status = addCell(row, orderLabels[order.status] || "Status belum tersedia");
-      if (multi && order.reason) detail(status, order.reason);
+      if (multi && order.reason) detail(status, order.reason.replace("AI kelanjutan HOME", "AI Momentum Lanjutan"));
       const prediction = multi && order.side === "BUY" ? order.prediction : null;
       const score = comparison(prediction);
       if (score && Number.isFinite(prediction.observed_ms) && Number.isInteger(prediction.horizon_minutes)
@@ -271,7 +271,7 @@
       `${n(home.recorded)} sinyal`].filter(Boolean).join(" · "));
     const additional = home.mode === "additional";
     text("home-policy", additional
-      ? `Jalur tambahan setelah veto AI Turbo · ${n(home.extra)} lolos AI lanjutan · ${n(home.filled)} BUY terisi. BUY perlu bukti cukup dan tetap melalui pemeriksaan risiko.`
+      ? `Setelah veto AI Turbo, ${n(home.extra)} sinyal lolos jalur tambahan dan ${n(home.filled)} BUY terisi. BUY perlu bukti cukup dan tetap melalui pemeriksaan risiko.`
       : "Model membantu mengurutkan kandidat. Semua syarat BUY tetap berlaku.");
     const last = home.latest;
     for (const id of Object.keys(phase)) {

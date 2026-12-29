@@ -259,7 +259,7 @@
     if (!ref) return;
     const short = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 3 });
     const value = (v, unit) => numeric(v) ? fmt(v, short) + unit : "—";
-    el("momentum-example").replaceChildren("Pola " + ref.market + " · " + stamp(ref.observed_ms) +
+    el("momentum-example").replaceChildren("Contoh historis · " + ref.market + " · " + stamp(ref.observed_ms) +
       " WIB · Volume " + value(ref.volume_growth_ratio, "×") + " candle sebelumnya · Simulasi ",
       pnl(ref.net_usdt), " USDT");
     const values = [
@@ -280,7 +280,7 @@
   function momentumEvidence(item) {
     const evidence = numeric(item.wins) && numeric(item.neighbors)
       ? fmt(item.wins) + "/" + fmt(item.neighbors) + " pembanding untung" : "";
-    return [item.similar === true && "Mirip FLOKI", evidence].filter(Boolean).join(" · ");
+    return [item.similar === true && "Mirip contoh historis", evidence].filter(Boolean).join(" · ");
   }
 
   function momentumCandidate(item) {

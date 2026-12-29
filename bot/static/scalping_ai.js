@@ -73,7 +73,7 @@
   function render(report) {
     field("report").hidden = !report;
     if (!report) {
-      notice("Laporan AI scalping BTC belum tersedia.");
+      notice("Laporan AI Scalping belum tersedia.");
       return;
     }
     notice("");
@@ -109,7 +109,7 @@
     request = controller;
     refresh.disabled = true;
     section.setAttribute("aria-busy", "true");
-    if (field("report").hidden) notice("Memuat laporan AI scalping BTC…");
+    if (field("report").hidden) notice("Memuat laporan AI Scalping…");
     try {
       const response = await fetch("/api/research/scalping-ai", {
         cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),

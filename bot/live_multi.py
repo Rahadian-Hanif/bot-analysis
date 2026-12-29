@@ -10,7 +10,7 @@ from decimal import Decimal
 import httpx
 
 from . import live_exchange as venue
-from . import buy_selection, turbo_exit, turbo_forecast, turbo_pair
+from . import buy_selection, home_live, turbo_exit, turbo_forecast, turbo_pair
 from . import dahono, live_aggressive, live_turbo, multi_risk, native_stops, profit_live, settled_risk
 from .combined_exit import MOMENTUM_EXIT, defer_momentum
 from .config import Settings
@@ -170,6 +170,8 @@ class MultiWorker(LiveWorker):
                 raise venue.OrderNotSent("Izin transaksi atau batas risiko berubah.")
             if outcome != "allowed":
                 raise SubmissionInFlight
+            if order.side == "BUY" and now_ms() >= until:
+                raise venue.OrderNotSent("Harga atau prediksi kedaluwarsa saat reservasi BUY.")
 
         self.busy = True
         try:
@@ -494,6 +496,15 @@ class MultiWorker(LiveWorker):
                     or live_turbo.candidate(self.directory, snapshot, stamp, cooldowns, self.ledger, frame=frame))
 
         row = select(report, now)
+        if (row and row.get("trigger") in live_turbo.TRIGGERS and frame and multiple
+                and turbo_pair.enabled() and home_live.enabled()):
+            if self.turbo_model is None or self.turbo_model.cutoff != signal:
+                self.turbo_model = await asyncio.to_thread(turbo_pair.fit, self.store, self.settings, signal)
+            model = getattr(self.turbo_model, "home", None)
+            if model and model.cutoff == signal:
+                # Same frozen ranker for initial selection, final review and all rechecks.
+                frame = dict(frame, home_ranker=model)
+                row = select(report, now)
         if reviewed and row != reviewed[0]:
             if check:
                 check.reject("Verifikasi ulang", "Kandidat berubah setelah penilaian DeepSeek.")
@@ -671,6 +682,8 @@ class MultiWorker(LiveWorker):
                 reason = f"BUY {trigger} · 1m terverifikasi, konfirmasi AI 5m, keluar maksimal 5 menit."
                 if paired:
                     reason = f"BUY {trigger} · prediksi 3 dan 5 menit lolos, keluar maksimal 5 menit."
+                    if prediction["paired"].get("route") == "home":
+                        reason = f"BUY {trigger} · AI kelanjutan HOME 3/5 menit, keluar maksimal 5 menit."
                 until = min(until, report["ends_ms"] - prediction["horizon_minutes"] * 60_000)
             if now >= until or now - prediction["observed_ms"] > 25_000:
                 return skip("Waktu", "Sinyal atau prediksi kedaluwarsa.")
@@ -680,6 +693,9 @@ class MultiWorker(LiveWorker):
                            or not all(now - 720_000 < (frame["models"].get(key) or {}).get("cutoff", 0) <= stamp
                                       for key in ("3m", "1m"))):
                 return skip("Turbo", "Menunggu konfirmasi model biaya terbaru.")
+            if paired:
+                until = min(until, frame["observed"] + 15_001,
+                            *(frame["models"][k]["cutoff"] + 720_000 for k in ("3m", "1m")))
             if now >= until:
                 return skip("Waktu", "Harga atau sinyal kedaluwarsa sebelum penilaian biaya.")
             gate = profit_live.inspect(self.store, frame, row, pair, book, history, minute_features,
@@ -688,6 +704,7 @@ class MultiWorker(LiveWorker):
                 why = "biaya impas melewati batas" if gate == "cost" else "pola hasil bersih negatif terkonfirmasi"
                 return skip("Biaya" if gate == "cost" else "Prediksi", why + ".")
         if dahono.enabled():
+            via_home = (prediction or {}).get("paired", {}).get("route") == "home"
             if not trigger or not prediction or not combined_enabled():
                 return skip("DeepSeek", "Prediksi lokal tidak tersedia.", stop=True)
             if reviewed is None:
@@ -706,11 +723,12 @@ class MultiWorker(LiveWorker):
                         return skip("Verifikasi ulang", "Status akun atau waktu sinyal berubah.", stop=True)
                     fresh_books = await self._prices(client, fresh_state)
                     return await self._entry(client, credentials, fresh_state, fresh_control, fresh_books,
-                                             reviewed=(row, trigger, result, qty, prediction["horizon_minutes"]),
+                                             reviewed=(row, trigger, result, qty, prediction["horizon_minutes"], via_home),
                                              check=check)
             else:
-                _, source_trigger, result, prior_qty, prior_horizon = reviewed
-                if trigger != source_trigger or prediction["horizon_minutes"] != prior_horizon or qty > prior_qty:
+                _, source_trigger, result, prior_qty, prior_horizon, prior_home = reviewed
+                if (trigger != source_trigger or prediction["horizon_minutes"] != prior_horizon
+                        or qty > prior_qty or via_home != prior_home):
                     return skip("Verifikasi ulang", "Parameter BUY berubah setelah DeepSeek.")
             reason += " DeepSeek setuju." if result == "approved" else " Cadangan AI lokal."
         if check:

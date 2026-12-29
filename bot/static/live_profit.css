@@ -24,41 +24,55 @@
 #trading-selection .order-preview-values { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 #trading-selection dd:not(.subtle) { font-weight: 660; font-size: 1.1rem; }
 #trading-selection dd.subtle { font-size: .78rem; }
-#trading-turbo-pair {
+#trading-turbo-pair, #trading-home {
   margin-top: 18px;
   padding: 16px;
   background: var(--surface-inset);
   border: 1px solid var(--border);
   border-radius: 10px;
 }
-#trading-turbo-pair .panel-heading { gap: 6px 12px; }
-#trading-turbo-pair-status { color: var(--fast); }
-#trading-turbo-pair-status[data-state="running"] { color: var(--accent); }
-#trading-turbo-pair h4 { margin: 0; font-size: .86rem; }
-#trading-turbo-pair .turbo-pair-grid {
+:is(#trading-turbo-pair, #trading-home) .panel-heading { gap: 6px 12px; }
+#trading-turbo-pair-status, #trading-home-status { color: var(--fast); }
+:is(#trading-turbo-pair-status, #trading-home-status)[data-state="running"] { color: var(--accent); }
+:is(#trading-turbo-pair, #trading-home) h4 { margin: 0; font-size: .86rem; }
+#trading-turbo-pair .turbo-pair-grid, #trading-home .home-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px 24px;
 }
-#trading-turbo-pair :is(.turbo-pair-grid, .turbo-review) {
+#trading-turbo-pair :is(.turbo-pair-grid, .turbo-review), #trading-home .home-evaluation {
   margin-top: 14px;
   padding-top: 14px;
   border-top: 1px solid var(--border);
 }
-#trading-turbo-veto .table-scroll { margin-top: 10px; max-width: 100%; overflow-x: auto; }
-#trading-turbo-veto table { width: 100%; min-width: 690px; font-size: .82rem; }
-#trading-turbo-veto th[scope="row"] { color: inherit; font-weight: 600; text-align: left; }
-#trading-turbo-veto :is(td, th):not(:first-child) { text-align: right; }
+:is(#trading-turbo-veto, #trading-home) .table-scroll { margin: 10px 0 0; max-width: 100%; overflow-x: auto; }
+:is(#trading-turbo-veto, #trading-home) table { width: 100%; min-width: 690px; font-size: .82rem; }
+:is(#trading-turbo-veto, #trading-home) th[scope="row"] { color: inherit; font-weight: 600; text-align: left; }
+:is(#trading-turbo-veto, #trading-home) :is(td, th):not(:first-child) { text-align: right; }
 #trading-turbo-veto small { display: block; color: var(--muted); font-size: .75rem; }
-#trading-turbo-pair .turbo-pair-values {
+#trading-home td { white-space: nowrap; }
+#trading-home .home-phases {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 14px 0 16px;
+  gap: 8px;
+}
+#trading-home .home-phases div {
+  padding: 10px 12px;
+  border-radius: 7px;
+  background: var(--surface-raised);
+}
+#trading-home .home-phases div:has([data-current="true"]) { box-shadow: inset 0 0 0 1px var(--slow); }
+#trading-home-latest, #trading-home-recovery { font-weight: 600; color: var(--slow); }
+#trading-turbo-pair .turbo-pair-values, #trading-home .home-values {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
   gap: 10px;
   margin: 12px 0;
 }
-#trading-turbo-pair dt { color: var(--muted); font-size: .8rem; }
-#trading-turbo-pair dd { margin: 4px 0 0; }
-#trading-turbo-pair dd[data-pnl] { font-size: 1rem; }
+:is(#trading-turbo-pair, #trading-home) dt { color: var(--muted); font-size: .8rem; }
+:is(#trading-turbo-pair, #trading-home) dd { margin: 4px 0 0; }
+:is(#trading-turbo-pair, #trading-home) dd[data-pnl], #trading-home-probability { font-size: 1rem; }
 #trading-turbo-pair-examples li {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -96,7 +110,7 @@
   #trading-profit-models:has(article:nth-child(3)) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @container (max-width: 820px) {
-  #trading-turbo-pair .turbo-pair-grid { grid-template-columns: 1fr; }
+  #trading-turbo-pair .turbo-pair-grid, #trading-home .home-grid { grid-template-columns: 1fr; }
   #trading-selection .order-preview-values { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   #trading-selection-recent li { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #trading-selection-recent li > div:nth-child(n+3) { text-align: left; }
@@ -105,6 +119,7 @@
   #trading-profit .profit-grid { grid-template-columns: 1fr; }
 }
 @container (max-width: 490px) {
+  #trading-home .home-phases { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #trading-turbo-pair-examples li { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #trading-turbo-pair-examples strong { grid-column: 1 / -1; }
   #trading-turbo-pair-examples span { text-align: left; }

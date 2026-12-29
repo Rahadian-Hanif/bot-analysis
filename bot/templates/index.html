@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/static/dashboard.css?v=25">
   <link rel="stylesheet" href="/static/live_diagnostics.css?v=3">
   <link rel="stylesheet" href="/static/live_risk.css?v=1">
-  <link rel="stylesheet" href="/static/live_profit.css?v=4">
+  <link rel="stylesheet" href="/static/live_profit.css?v=5">
   <link rel="stylesheet" href="/static/live_surge.css?v=1">
   <link rel="stylesheet" href="/static/live_radar.css?v=1">
   <link rel="stylesheet" href="/static/live_continuation.css?v=1">
@@ -42,7 +42,7 @@
   <script src="/static/signal_quality.js?v=1" defer></script>
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
-  <script src="/static/live.js?v=26" defer></script>
+  <script src="/static/live.js?v=27" defer></script>
   <script src="/static/live_risk.js?v=1" defer></script>
   <script src="/static/live_surge.js?v=1" defer></script>
   <script src="/static/live_radar.js?v=1" defer></script>
@@ -1585,6 +1585,56 @@
           <div><dt>Lolos verifikasi</dt><dd id="trading-selection-passed"></dd></div>
           <div><dt>Order dikirim</dt><dd id="trading-selection-orders"></dd><dd class="subtle">Belum tentu terisi</dd></div>
         </dl>
+        <section id="trading-home" aria-labelledby="trading-home-title" hidden>
+          <div class="panel-heading">
+            <h3 id="trading-home-title">AI pola HOME · Momentum lanjutan di semua pair USDT</h3>
+            <span class="subtle" id="trading-home-status"></span>
+          </div>
+          <p id="trading-home-policy"></p>
+          <dl class="home-phases" aria-label="Sinyal per fase pasar hari ini">
+            <div><dt>Fase awal</dt><dd id="trading-home-early"></dd></div>
+            <div><dt>Lanjutan</dt><dd id="trading-home-continuation"></dd></div>
+            <div><dt>Mulai melemah</dt><dd id="trading-home-exhaustion"></dd></div>
+            <div><dt>Netral</dt><dd id="trading-home-neutral"></dd></div>
+          </dl>
+          <div class="home-grid">
+            <div>
+              <h4>Penilaian terakhir</h4>
+              <p id="trading-home-latest"></p>
+              <div id="trading-home-forecast" hidden>
+                <p class="subtle" id="trading-home-motion"></p>
+                <dl class="home-values" aria-label="Prediksi untuk simulasi 8 USDT setelah biaya">
+                  <div><dt>Neto 3 menit</dt><dd id="trading-home-net3"></dd></div>
+                  <div><dt>Neto 5 menit</dt><dd id="trading-home-net5"></dd></div>
+                  <div><dt>Peluang untung 5 menit</dt><dd id="trading-home-probability"></dd></div>
+                </dl>
+                <p class="subtle" id="trading-home-neighbors"></p>
+              </div>
+            </div>
+            <div>
+              <h4>Prediksi Adaptive Exit</h4>
+              <p id="trading-home-recovery"></p>
+              <p class="subtle">Peluang kembali untung pada menit ke-5 jika hasil bersih di menit ke-3 masih impas atau rugi hingga 0,5%.</p>
+              <p id="trading-home-exit"></p>
+              <p class="subtle" id="trading-home-learning"></p>
+            </div>
+          </div>
+          <div class="home-evaluation">
+            <h4>Simulasi setelah biaya · 8 USDT per BUY</h4>
+            <p class="subtle">Simulasi memakai harga jual terendah (ask) saat bot mengambil keputusan. Dua kolom terakhir membandingkan sinyal yang sama saat keputusan dan saat pemindaian awal. Semua nilai neto dalam USDT.</p>
+            <p id="trading-home-waiting" hidden></p>
+            <div class="table-scroll" id="trading-home-results" tabindex="0" role="region" aria-label="Hasil simulasi per waktu keluar" hidden>
+              <table>
+                <thead><tr>
+                  <th scope="col">Durasi</th><th scope="col">Untung / terukur</th><th scope="col">Neto total</th>
+                  <th scope="col">Menunggu</th><th scope="col">Tanpa data</th><th scope="col">Sinyal sepadan</th>
+                  <th scope="col">Neto keputusan</th><th scope="col">Neto awal</th>
+                </tr></thead>
+                <tbody id="trading-home-rows"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
         <section id="trading-turbo-pair" aria-labelledby="trading-turbo-pair-title" hidden>
           <div class="panel-heading">
             <h3 id="trading-turbo-pair-title">AI Turbo · Prediksi 3 dan 5 menit</h3>

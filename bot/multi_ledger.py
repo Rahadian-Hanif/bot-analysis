@@ -14,7 +14,7 @@ from decimal import Decimal, InvalidOperation
 from math import isfinite
 from pathlib import Path
 
-from . import dahono, multi_risk, native_stops, profit_live, settled_risk, turbo_exit
+from . import dahono, home_live, multi_risk, native_stops, profit_live, settled_risk, turbo_exit
 from .horizon_rules import enabled as opportunities_enabled
 from .live_exchange import MarketSnapshot, OrderReport
 from .live_store import (
@@ -68,6 +68,7 @@ _SCHEMA = (
         median_net_usdt REAL NOT NULL, estimated_net_usdt REAL NOT NULL, observed_ms INTEGER NOT NULL
     )""",
     turbo_exit.SCHEMA,
+    home_live.SCHEMA,
     """CREATE TABLE IF NOT EXISTS multi_deferred (
         client_id TEXT PRIMARY KEY REFERENCES multi_orders(client_id),
         quantity TEXT NOT NULL, cost TEXT NOT NULL, realized TEXT NOT NULL,
@@ -260,6 +261,7 @@ def _check_paired_prediction(prediction, signal_ms, market, cost):
             or not 0 <= pair["downside"] <= .03):
         raise ValueError("Prediksi laba atau risiko Turbo 3 dan 5 menit tidak memenuhi syarat.")
     low_risk = min(pair["wins3"], pair["wins5"]) >= 8 and pair["downside"] <= .015
+    home_live.validate(pair, prediction, signal_ms, market)
     if (type(pair.get("budget")) is not int or pair["budget"] not in (6, 8)
             or (pair["budget"] == 8 and not low_risk) or not 0 < cost <= pair["budget"]):
         raise ValueError("Nominal BUY melebihi batas bukti Turbo.")
@@ -553,6 +555,7 @@ class Ledger:
                                    trigger=trigger, market=market, cost=cost)
                 if _paired_turbo(trigger) and turbo_exit.enabled():
                     db.execute("INSERT INTO multi_turbo_exits(signal_ms) VALUES(?)", (signal_ms,))
+                    home_live.register(db, signal_ms, prediction)
             return _order(_find(db, client_id))
 
     def authorize(self, client_id: str, now: int) -> str:
@@ -576,6 +579,9 @@ class Ledger:
                                                 WHERE signal_ms=?""", (row["signal_ms"],)).fetchone()
                         if not prediction or prediction[0] != 5 or not 0 <= now - prediction[1] <= 25_000:
                             return "blocked"
+                    if db.execute("SELECT 1 FROM multi_home_entries WHERE signal_ms=? AND extra=1",
+                                  (row["signal_ms"],)).fetchone() and not home_live.configured():
+                        return "blocked"
                     multi_risk.check_cap(db, row["signal_ms"], row["market"], row["revision"], now,
                                          Decimal(row["price"]) * Decimal(row["quantity"]) * (1 + FEE_RESERVE))
             except ValueError:
@@ -613,6 +619,11 @@ class Ledger:
             if not reason or _read(db).market != market:
                 raise ValueError("Unknown active position")
             db.execute("UPDATE multi_state SET exit_reason=coalesce(exit_reason,?) WHERE id=1", (reason,))
+            if reason == home_live.SHORT:
+                db.execute("""UPDATE multi_home_entries SET shortened_ms=coalesce(shortened_ms,
+                        (SELECT marked_ms FROM multi_state WHERE id=1))
+                        WHERE signal_ms=(SELECT last_signal_ms FROM multi_state WHERE id=1 AND exit_reason=?)""",
+                           (reason,))
 
     def close_dust(self, market: str, book: MarketSnapshot) -> None:
         with self.store._write() as db:

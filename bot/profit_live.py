@@ -68,7 +68,13 @@ def order(rows, frame, width, signal, now):
     def rank(item):
         _, row, mark = item
         cap = row["allowed_bps"] if row.get("adaptive_cost") is True else 120
-        return priority(mark, forecast(row, mark) if use_model else None, cap)
+        base = priority(mark, forecast(row, mark) if use_model else None, cap)
+        model = frame.get("home_ranker")
+        if width == "1m" and model and model.cutoff == signal and not any(base[:2]):
+            # A bounded priority adjustment cannot outrank a lower risk tier or bypass a veto.
+            boost = model.priority(row["market"], row.get("change_1m_pct"), row.get("volume_1m_ratio"))
+            return (*base[:2], base[2] - 5 * max(0., min(1., boost)), base[3])
+        return base
     result = list(rows)
     for (index, _, _), (_, row, _) in zip(eligible, sorted(eligible, key=rank)):
         result[index] = row

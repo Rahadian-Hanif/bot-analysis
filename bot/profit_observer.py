@@ -10,7 +10,7 @@ from decimal import Decimal
 
 import httpx
 
-from . import combined_scan, live_turbo, market_radar, turbo_forecast
+from . import combined_scan, home_quotes, live_turbo, market_radar, turbo_forecast
 from . import profit_evaluation as evaluation
 from .aggressive_paper_market import _MAX_BOOK_AGE_MS
 from .config import Settings
@@ -63,8 +63,14 @@ def observe(start, models, groups, books, settings, now):
     quotes = {"1m": {}, "5m": {}}
     frame = dict(version=1, observed=now, fitted=models["5m"]["cutoff"], models=models, quotes=quotes)
     live = evaluation.reviews(start, now-20*MINUTE)
+    try:
+        decisions = home_quotes.decisions(start, now, settings)
+    except ERRORS as error:
+        logger.warning("Turbo decision observations delayed: %s", type(error).__name__)
+        decisions = []
     with closing(evaluation.connect()) as db, db:
         evaluation.import_reviews(db, live)
+        home_quotes.capture(db, decisions)
         evaluation.settle(db, books, now, settings)
         by_name = {name: (kind, *item) for (name, kind), item in books.items()}
         for source, minutes in (("1m", 1), ("5m", 5)):

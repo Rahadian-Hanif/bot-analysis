@@ -5,7 +5,7 @@ import sqlite3
 from contextlib import closing
 from decimal import Decimal
 
-from . import live_turbo, native_stops
+from . import home_live, live_turbo, native_stops
 
 MINUTE = 60_000
 MAX_GAP_MS = 12_000
@@ -73,6 +73,8 @@ def _verify(ledger, state, plan, revision, now, book, net, basis, active):
                          (state.pending.client_id, state.last_signal_ms)).fetchone()
         if not row or not 0 <= now - row[2] <= MAX_GAP_MS:
             return False
+        if home_live.avoid_wait(db, state.last_signal_ms):
+            return home_live.SHORT
         deadline = plan.deadline(state.opened_ms)
         if active:
             return row[0] is not None and row[0] <= now and row[1] == deadline
@@ -126,7 +128,10 @@ class Recovery:
             self.previous = None
             return failure
         try:
-            if not _verify(ledger, state, plan, revision, now, book, net, basis, active):
+            result = _verify(ledger, state, plan, revision, now, book, net, basis, active)
+            if result == home_live.SHORT:
+                return result
+            if not result:
                 return failure
         except (sqlite3.Error, ValueError, ArithmeticError):
             return failure

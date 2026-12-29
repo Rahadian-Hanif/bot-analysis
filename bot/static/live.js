@@ -63,6 +63,7 @@
   let decisionKey;
   let selectionKey;
   let turboPairKey;
+  let homeKey;
 
   function text(name, value) {
     const node = field(name);
@@ -254,6 +255,85 @@
       : btcBuyNote);
   }
 
+  function renderHome(home, n) {
+    const section = field("home");
+    if (!section) return;
+    section.hidden = !home?.enabled;
+    if (section.hidden) return;
+    const key = JSON.stringify(home);
+    if (key === homeKey) return;
+    const state = {running: "Aktif", warming: "Mengumpulkan bukti", unavailable: "Data belum tersedia"};
+    const phase = {early: "Fase awal", continuation: "Lanjutan", exhaustion: "Mulai melemah", neutral: "Netral"};
+    const rate = value => Number.isFinite(value) && value >= 0 && value <= 1 ? percent.format(value) : "—";
+    const status = field("home-status");
+    status.dataset.state = home.status;
+    text("home-status", [state[home.status] || "Menunggu data", home.day && `${home.day} WIB`,
+      `${n(home.recorded)} sinyal`].filter(Boolean).join(" · "));
+    const additional = home.mode === "additional";
+    text("home-policy", additional
+      ? `Jalur tambahan setelah veto AI Turbo · ${n(home.extra)} lolos AI lanjutan · ${n(home.filled)} BUY terisi. BUY perlu bukti cukup dan tetap melalui pemeriksaan risiko.`
+      : "Model membantu mengurutkan kandidat. Semua syarat BUY tetap berlaku.");
+    const last = home.latest;
+    for (const id of Object.keys(phase)) {
+      text("home-" + id, n(home.phases?.[id]));
+      field("home-" + id).dataset.current = String(last?.phase === id);
+    }
+    field("home-forecast").hidden = !last;
+    text("home-latest", last
+      ? `${last.market} · ${phase[last.phase] || "Fase belum diketahui"} · ${date(last.observed_ms)} WIB`
+      : "Menunggu kandidat pertama.");
+    if (last) {
+      const motion = [];
+      if (Number.isFinite(last.change)) motion.push(`Harga 1 menit ${n(last.change)}%`);
+      if (Number.isFinite(last.volume)) motion.push(`volume ${n(last.volume)}×`);
+      if (Number.isFinite(last.latency_ms)) motion.push(`jeda sejak candle tutup ${n(last.latency_ms / 1000)} detik`);
+      text("home-motion", motion.join(" · "));
+      pnl("home-net3", last.net3);
+      pnl("home-net5", last.net5);
+      text("home-probability", rate(last.probability));
+      const verdict = last.extra ? "Lolos model tambahan. Order memerlukan verifikasi."
+        : !last.ready ? "Bukti belum cukup." : additional ? "Tidak melalui jalur tambahan." : "Untuk prioritas BUY.";
+      text("home-neighbors", `${n(last.n)} pembanding · ${n(last.local)} dari pair ini · ${n(last.aligned)} memakai harga saat keputusan. ${verdict}`);
+    }
+    const recovery = rate(last?.recovery);
+    const forecast = recovery === "—" ? "Menunggu data pemulihan" : `Peluang pulih ${recovery}`;
+    text("home-recovery", [forecast, last && `${n(last.recovery_n)} pembanding`,
+      last?.adverse && "Peluang pemulihan rendah"].filter(Boolean).join(" · "));
+    text("home-exit", home.exit_mode === "tighten"
+      ? `AI dapat memperpendek penantian jika peluang pulih rendah dan bukti cukup. Hari ini ${n(home.shortened)} kali dipersingkat.`
+      : "Prediksi hanya untuk pemantauan. Aturan SELL tetap berlaku.");
+    text("home-learning", `Latihan 7 hari · ${n(home.trained)} contoh dari ${n(home.markets)} pair, termasuk ${n(home.aligned)} dengan harga saat keputusan.`);
+    const results = (home.results || []).filter(row => row.minutes === 3 || row.minutes === 5);
+    const hasData = results.some(row => row.count || row.pending || row.missing);
+    field("home-waiting").hidden = hasData;
+    field("home-results").hidden = !hasData;
+    text("home-waiting", home.status === "unavailable" ? "Data simulasi belum tersedia." : "Menunggu hasil 3 dan 5 menit.");
+    field("home-rows").replaceChildren(...results.map(row => {
+      const tr = document.createElement("tr");
+      const cell = (value, tag = "td") => {
+        const el = document.createElement(tag);
+        el.textContent = value;
+        tr.append(el);
+        return el;
+      };
+      const net = (value, count) => {
+        const available = count > 0 && Number.isFinite(value);
+        const el = cell(available ? netFormat.format(value) : "—");
+        if (available) el.dataset.pnl = value > 0 ? "gain" : value < 0 ? "loss" : "flat";
+      };
+      cell(`${row.minutes} menit`, "th").scope = "row";
+      cell(row.count ? `${n(row.wins)} / ${n(row.count)}` : "—");
+      net(row.net, row.count);
+      cell(n(row.pending));
+      cell(n(row.missing));
+      cell(n(row.scanner_count));
+      net(row.matched_net, row.scanner_count);
+      net(row.scanner_net, row.scanner_count);
+      return tr;
+    }));
+    homeKey = key;
+  }
+
   function renderTurboExit(exit, n) {
     field("turbo-exit").hidden = !exit;
     if (!exit) return;
@@ -381,11 +461,12 @@
       return label + (Number.isFinite(latency) ? ` · ${n(latency)} ms` : "");
     };
     text("selection-day", `${data.day} · WIB`);
-    text("selection-policy", `Turbo memeriksa hingga ${n(data.limit)} kandidat per menit. Semua syarat BUY tetap berlaku dan hanya satu posisi boleh terbuka.`);
+    text("selection-policy", `Turbo memeriksa hingga ${n(data.limit)} kandidat per menit. Semua batas risiko tetap berlaku dan hanya satu posisi boleh terbuka.`);
     for (const key of ["checked", "extra", "rejected", "passed", "orders"]) {
       text("selection-" + key, n(data[key]));
     }
     text("selection-minutes", `${n(data.minutes)} menit dengan pemeriksaan`);
+    renderHome(data.home, n);
     renderTurboPair(data.turbo_pair, n, data.adaptive_exit, data.veto);
     const near = dahono?.near;
     field("selection-near").hidden = !near;

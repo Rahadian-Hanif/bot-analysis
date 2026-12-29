@@ -11,7 +11,7 @@ from functools import cached_property
 from math import isfinite, log1p
 from statistics import fmean, median
 
-from . import adaptive_aggressive_model, combined_strategy, live_turbo, profit_live
+from . import adaptive_aggressive_model, combined_strategy, home_live, live_turbo, profit_live
 from .buy_diagnostics import _ro
 from .candle_cache import _valid as valid_window
 from .full_universe import eligible
@@ -31,7 +31,7 @@ _SCALES = (.50, .70, 1., 1., .70, .50)
 _WEIGHTS = (2, 2, 1, 2, 2, 1)
 # Same entry, venue, features, fees and notional. No proxy candles or unpriced exits.
 _PAIRS = """
-SELECT a.market,a.signal,a.cell,a.cost,a.net,b.net,a.entry,a.observed
+SELECT a.market,a.signal,a.cell,a.cost,a.net,b.net,a.entry,a.observed,b.measured
 FROM samples a JOIN samples b
  ON b.source='1m' AND a.market=b.market AND a.signal=b.signal
 WHERE a.source='3m' AND a.signal>=? AND a.signal<? AND a.kind=b.kind AND a.kind IN (1,3)
@@ -83,6 +83,8 @@ class Sample:
     net5: float
     missed: bool
     features: tuple | None = None
+    observed: int | None = None
+    measured: int | None = None
 
 
 def _missed(rows):
@@ -114,7 +116,7 @@ def _history(store, path, cutoff, settings):
     labels = {(t, m): (k, status, raw, cell) for t, m, k, status, raw, cell in checks
               if k in live_turbo.TRIGGERS}
     samples, last = [], {}
-    for market, signal, cell, cost, net3, net5, entry, observed in rows:
+    for market, signal, cell, cost, net3, net5, entry, observed, measured in rows:
         key = (signal, market)
         if (key not in labels or type(signal) is not int or (signal+1) % MINUTE
                 or type(observed) is not int or not isinstance(cell, str) or not _numbers((cost, net3, net5))
@@ -140,7 +142,8 @@ def _history(store, path, cutoff, settings):
         if market in last and last[market] - observed <= 5 * MINUTE + 30_000:
             continue
         last[market] = observed
-        samples.append(Sample(market, signal, trigger, cell, cost, net3, net5, status == "rejected", features))
+        samples.append(Sample(market, signal, trigger, cell, cost, net3, net5, status == "rejected",
+                              features, observed, measured))
     # Still verify the next minute's trigger to let the paired history recover.
     if not samples or samples[0].signal < cutoff - 12 * MINUTE:
         return PairModel(cutoff, ())
@@ -150,7 +153,10 @@ def _history(store, path, cutoff, settings):
 def fit(store, settings, signal_ms):
     """One immutable snapshot per closed minute, also used during the final recheck."""
     try:
-        return _history(store, profit_live.directory() / "performance.db", signal_ms, settings)
+        paired = _history(store, profit_live.directory() / "performance.db", signal_ms, settings)
+        if paired is not None and home_live.enabled():
+            return PairModel(signal_ms, paired.samples, home_live.fit(paired, settings))
+        return paired
     except (sqlite3.Error, OSError, KeyError, TypeError, ValueError, ArithmeticError):
         return None
 
@@ -168,6 +174,7 @@ def _metrics(values):
 class PairModel:
     cutoff: int
     samples: tuple
+    home: object | None = None
 
     @cached_property
     def summary(self):
@@ -206,6 +213,9 @@ class PairModel:
 
     def predict(self, market, trigger, cell, cost, features, cap):
         rows = self.neighbors(trigger, cell, cost, features)
+        return self.assess(market, cell, cost, cap, rows)
+
+    def assess(self, market, cell, cost, cap, rows):
         result = dict(market=market, signal=self.cutoff, cutoff=self.cutoff, n=len(rows),
                       rich=sum(s.features is not None for s in rows), cost_bps=cost, cell=cell,
                       neighbor_ids=[(s.market, s.signal) for s in rows],
@@ -265,6 +275,8 @@ def confirm(fitted, row, pair, book, history, cap, now, prediction, *, minute_tr
         # Keep invalid candles out of the training set, even as legacy samples.
         return reject("Turbo", "Pola lonjakan belum lengkap atau candle tidak valid.")
     check.forecasts = dict(check.forecasts or {}, pair_features=features)
+    check.forecasts.pop("home", None)
+    home_live.capture(fitted.home, pair, book, history, minute_features, check, settings, now)
     if (not 0 < cap <= 8 or not eligible(pair, cap) or not _fresh(book, now)
             or not book.account_can_trade):
         return reject("Pasar", "Harga, izin spot atau nominal tidak valid.")
@@ -287,6 +299,8 @@ def confirm(fitted, row, pair, book, history, cap, now, prediction, *, minute_tr
     verdict.update(change_pct=change, volume_ratio=volume, observed_ms=now)
     check.forecasts["paired"] = verdict
     if not verdict["passed"]:
+        verdict = home_live.alternate(fitted, check, verdict, cell, cap) or verdict
+    if not verdict["passed"]:
         near = None
         if verdict["n"] == _K:
             near = dict(wins=verdict["wins5"], neighbors=_K, estimate=verdict["net5"], minutes=5)
@@ -300,6 +314,8 @@ def confirm(fitted, row, pair, book, history, cap, now, prediction, *, minute_tr
     prediction.update(wins=verdict["wins5"], neighbors=_K, horizon_minutes=5, observed_ms=now,
                       volatility_bps=x["volatility_pct"] * 100, estimated_net_usdt=verdict["net5"],
                       median_net_usdt=verdict["median5"], paired=verdict)
+    if check.forecasts.get("home"):
+        prediction["home"] = check.forecasts["home"]["prediction"]
     return qty
 
 

@@ -106,6 +106,19 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(report["rejected_count"], 1)
         self.assertEqual([r["minutes"] for r in report["rejected"][0]["results"]], list(HORIZONS))
 
+    def test_scanner_read_across_two_poll_cycles_preserves_the_original_quote(self):
+        self.reject()
+        with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)) as scanner:
+            with ThreadPoolExecutor(1) as pool:
+                scanner.execute("BEGIN")
+                scanner.execute("SELECT * FROM monitor").fetchone()
+                pending = pool.submit(self.store.mark, _DUE, _bid(_DUE))
+                time.sleep(4)
+                scanner.rollback()
+                pending.result(timeout=4)
+        result = self.report()["rejected"][0]["results"][0]
+        self.assertEqual((result["observed_ms"], result["bid"]), (_DUE, "103"))
+
     def test_permanent_sql_error_is_not_retried_or_partially_committed(self):
         self.reject()
         calls = []

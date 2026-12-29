@@ -1,6 +1,7 @@
 """Read-only API and independent observation ledger for scanner diagnostics."""
 
 import json
+import logging
 import os
 import sqlite3
 import time
@@ -13,6 +14,7 @@ from .live_worker import FEE_RESERVE, _size
 from .profit_model import buy_terms
 
 MINUTE = 60_000
+logger = logging.getLogger(__name__)
 HORIZONS = (15, 30, 60, 120, 180, 240)
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS monitor (
@@ -105,8 +107,11 @@ class Observations:
 
     def write(self, save):
         """Retry a whole local transaction without holding a pending lock during backoff."""
-        deadline = time.monotonic() + 2
+        # A scanner read can span two 2s polls. Limit retries to 10% of the 60s observation window.
+        started = time.monotonic()
+        deadline = started + 6
         delay = .025
+        retries = 0
         while True:
             try:
                 with closing(self.connect()) as db, db:
@@ -114,11 +119,14 @@ class Observations:
                     db.execute("PRAGMA busy_timeout=10")
                     db.execute("BEGIN IMMEDIATE")
                     save(db)
+                if retries:
+                    logger.info("Diagnostic write committed after %d retries in %.2fs", retries, time.monotonic() - started)
                 return
             except sqlite3.OperationalError as exc:
                 remaining = deadline - time.monotonic()
                 if getattr(exc, "sqlite_errorcode", 0) & 255 != sqlite3.SQLITE_BUSY or remaining <= 0:
                     raise
+                retries += 1
                 time.sleep(min(delay, remaining))
                 delay = min(2 * delay, .2)
 

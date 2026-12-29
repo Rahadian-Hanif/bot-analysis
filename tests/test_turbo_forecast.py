@@ -55,6 +55,9 @@ class TurboForecastTests(unittest.TestCase):
         report = evaluation.summary(self.start, due+100, models)
         self.assertEqual(report["3m"]["paired"]["chosen"]["wins"], 0)
         self.assertEqual(report["1m"]["paired"]["chosen"]["wins"], 1)
+        combined = report["turbo_exit"]
+        self.assertEqual((combined["count"], combined["different"]), (1, 0))
+        self.assertEqual(combined["chosen"]["net"], nets[0])
         self.assertFalse(report["3m"]["ready"])
         self.assertFalse(report["3m"]["validation"]["validated"])
 
@@ -72,6 +75,33 @@ class TurboForecastTests(unittest.TestCase):
         self.assertEqual(models["1m"]["count"], 1)
         self.assertEqual(models["3m"]["count"], 0)
         self.assertEqual(models["3m"]["exit_training"], 0)
+        combined = evaluation.summary(self.start, due, models)["turbo_exit"]
+        self.assertEqual((combined["count"], combined["unmatched"]), (0, 1))
+
+    def test_paired_exit_requires_two_matching_timely_labels_and_nonoverlapping_windows(self):
+        entry = dict(ask="1", quantity="7.92", order_limit_usdt="8", ask_volume_usdt="20",
+                     fee=str(self.settings.live_fee_rate), slip=str(self.settings.slippage))
+        row = dict(kind=1, entry=entry, key="cell", tick=.1, cap=120, feasible=True, score=None)
+        picks = [dict(row, market="A", cost=118.), dict(row, market="B", cost=105.)]
+        with closing(evaluation.connect()) as db, db:
+            for index in (0, 4, 6, 12, 18, 24):
+                signal = base.SIGNAL + index*MINUTE
+                evaluation.capture(db, "1m", signal, signal+2001, picks)
+                db.execute("""UPDATE samples SET state='measured',measured=due,
+                           net=CASE WHEN source='1m' THEN .2 WHEN market='A' THEN 0 ELSE .1 END
+                           WHERE signal=?""", (signal,))
+                if index == 6:
+                    db.execute("UPDATE samples SET measured=due+30001 WHERE source='3m' AND signal=?", (signal,))
+                if index == 12:
+                    db.execute("UPDATE samples SET entry=? WHERE source='3m' AND signal=? AND chosen=1",
+                               (json.dumps(dict(entry, quantity="7")), signal))
+                if index == 18:
+                    db.execute("UPDATE samples SET due=due+1, measured=due+1 WHERE source='1m' AND signal=?", (signal,))
+        now = base.NOW+29*MINUTE-1
+        models = evaluation.train(now, self.settings)
+        p = evaluation.summary(self.start, now, models)["turbo_exit"]
+        self.assertEqual((p["count"], p["different"], p["overlap"], p["unmatched"]), (1, 1, 1, 4))
+        self.assertEqual((p["original"]["net"], p["chosen"]["net"]), (0., .2))
 
     def populate(self, *, frozen):
         entry = json.dumps(dict(ask="1", quantity="7.92", order_limit_usdt="8", ask_volume_usdt="20",

@@ -13,7 +13,18 @@ from bot import profit_evaluation as evaluation, profit_live as live, profit_mod
 from bot.buy_diagnostics import Observations
 from bot.config import Settings
 from bot.live_store import LiveStore
-from bot.profit_observer import observe, publish
+from bot.profit_observer import candidates, observe, publish
+
+
+def scan_report(rows, signal=base.SIGNAL):
+    return dict(mode="combined", status="running", last_observed_ms=signal+1,
+                started_ms=signal-300000, ends_ms=signal+86400000,
+                coverage=dict(ticker_ms=signal+1, ready=True), markets=[
+                    dict(market=name, signal_ms=signal, kind=1, trigger="SMA 9/21",
+                         admitted=admit, status="ready", signal="BUY", horizon_minutes=minutes,
+                         trend_up=True, regime="bullish", volatility_ok=True, neighbors=25,
+                         wins=16, probability=.64, estimated_net_usdt=.1, median_net_usdt=.1, exit_trained=True)
+                    for name, minutes, admit in rows])
 
 
 class ProfitModelTests(unittest.TestCase):
@@ -89,6 +100,58 @@ class MeasurementTests(unittest.TestCase):
         self.start = evaluation.initialize(base.NOW-60000,self.settings)
         with patch.object(evaluation, "history", return_value=[]):
             self.models = evaluation.train(base.NOW,self.settings)
+
+    @patch.dict(os.environ, LIVE_MULTI_COMBINED="on")
+    def test_scan_comparison_keeps_rejections_for_learning_and_times_each_pick(self):
+        report = scan_report([("REJECT", 15, False), ("FIRST", 15, True), ("CHEAP", 30, True)])
+        features = {r["market"]: dict(momentum_5_pct=.4, volume_ratio=3.) for r in report["markets"]}
+        with (patch("bot.market_radar.read_report", return_value={}),
+              patch("bot.combined_scan.read_report", return_value=report),
+              patch("bot.profit_observer.candle_features", return_value=features)):
+            groups = candidates(base.NOW)
+        books = {(name, 1): (base.NOW, replace(base.BOOK, bid=D(bid)))
+                 for name, bid in zip(features, ("1", ".999", ".9995"))}
+        observe(self.start, self.models, groups, books, self.settings, base.NOW)
+        due = base.NOW + 15*model.MINUTE
+        with closing(evaluation.connect()) as db, db:
+            self.assertEqual(db.execute("SELECT count(*) FROM samples WHERE source='5m'").fetchone()[0], 3)
+            for minutes in (15, 30):
+                at = base.NOW + minutes*model.MINUTE
+                exits = {(name, 1): (at, replace(base.BOOK, ask=D("1.03"), bid=D("1.02") if minutes == 15 else D(".99"),
+                                                quote_expires_ms=at+9000)) for name in features}
+                evaluation.settle(db, exits, at, self.settings)
+        self.assertEqual(evaluation.summary(self.start, due, self.models)["5m"]["paired"]["count"], 0)
+        p = evaluation.summary(self.start, at, self.models)["5m"]["paired"]
+        self.assertEqual((p["count"], p["different"]), (1, 1))
+        self.assertGreater(p["original"]["net"], 0)
+        self.assertLess(p["chosen"]["net"], 0)
+
+    def test_legacy_scan_ranks_are_incomparable_but_training_is_preserved(self):
+        with closing(evaluation.connect()) as db, db:
+            due = base.NOW+15*model.MINUTE
+            db.execute("""INSERT INTO samples(source,market,signal,observed,due,measured,entry,cell,state,
+                           cost,tick,net,p,prior,original,chosen)
+                           VALUES ('5m','X',?,?,?,?,?,'cell','measured',101,0,.1,.9,.5,1,1)""",
+                       (base.SIGNAL,base.NOW,due,due,self.entry))
+        result = evaluation.summary(self.start, due, self.models)["5m"]
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["paired"]["count"], 0)
+        self.assertEqual(result["paired"]["legacy"], 1)
+
+    @patch.dict(os.environ, LIVE_MULTI_COMBINED="on")
+    def test_rejected_snapshot_does_not_claim_the_first_admitted_pick(self):
+        settings = replace(self.settings, live_max_entry_rise_bps=D("110"))
+        report = scan_report([("COST", 15, False), ("OK", 15, False)])
+        groups = {"1m": [], "5m": [(m, .4, 3., 120) for m in ("COST", "OK")], "scan": report}
+        books = {("COST", 1): (base.NOW, replace(base.BOOK, bid=D(".999"))),
+                 ("OK", 1): (base.NOW, base.BOOK)}
+        observe(self.start, self.models, groups, books, settings, base.NOW)
+        for row in report["markets"]:
+            row["admitted"] = True
+        observe(self.start, self.models, groups, books, settings, base.NOW+1)
+        with closing(evaluation.connect()) as db:
+            picks = db.execute("SELECT market,observed FROM samples WHERE source='pick5m'").fetchall()
+            self.assertEqual(list(map(tuple, picks)), [("OK", base.NOW+1)])
 
     def test_exit_lot_change_only_sizes_the_sale(self):
         groups = {"1m": [(base.NAME, .4, 3., 120)], "5m": [(base.NAME, .4, 3., 120)]}
@@ -184,6 +247,23 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual((fitted["count"], fitted["wins"]), (3, 3))
         self.assertEqual((fitted["test"]["count"], fitted["test"]["wins"]), (2, 1))
 
+    def capture_cohort(self, db, width, signal, now, entries):
+        scan = scan_report([(e["market"], e.get("horizon", 15), True) for e in entries], signal)
+        marks = {e["market"]: dict(e, signal=signal, stamp=now, expires=now+9000) for e in entries}
+        frame = dict(observed=now, fitted=signal, quotes={width: marks})
+        with patch.dict(os.environ, LIVE_MULTI_COMBINED="on"):
+            evaluation.capture(db, width, signal, now, entries, scan=scan, frame=frame)
+        return "pick5m" if width == "5m" else width
+
+    def test_long_horizon_skips_15m_veto_and_forces_cost_order(self):
+        entry = dict(kind=1, entry=json.loads(self.entry), key="cell", tick=.1, cap=120, feasible=True)
+        entries = [dict(entry, market="HIGH", cost=120., score=dict(net=.04, veto=False)),
+                   dict(entry, market="LOW", cost=105., horizon=60, score=dict(net=-.02, veto=True))]
+        with closing(evaluation.connect()) as db, db:
+            source = self.capture_cohort(db, "5m", base.SIGNAL, base.NOW, entries)
+            row = db.execute("SELECT market,due FROM samples WHERE source=? AND chosen=1", (source,)).fetchone()
+            self.assertEqual(tuple(row), ("LOW", base.NOW+60*model.MINUTE))
+
     def test_cost_ranking_preserves_known_veto_when_another_score_is_missing(self):
         entry = dict(kind=1, entry={}, key="cell", tick=.1, cap=120, feasible=True, score=None)
         veto = dict(net=-.02, veto=True)
@@ -192,8 +272,8 @@ class MeasurementTests(unittest.TestCase):
                 entries = [dict(entry, market="A", cost=101., **{field: veto}),
                            dict(entry, market="B", cost=105.),
                            dict(entry, market="C", cost=110., score=dict(net=.04, veto=False))]
-                evaluation.capture(db, width, base.SIGNAL, base.NOW, entries)
-                chosen = db.execute("SELECT market FROM samples WHERE source=? AND chosen=1", (width,)).fetchone()
+                source = self.capture_cohort(db, width, base.SIGNAL, base.NOW, entries)
+                chosen = db.execute("SELECT market FROM samples WHERE source=? AND chosen=1", (source,)).fetchone()
                 self.assertEqual(chosen[0], "B")
 
     def test_both_picks_require_the_same_cost_feasibility_and_veto_checks(self):
@@ -205,15 +285,15 @@ class MeasurementTests(unittest.TestCase):
                            dict(entry, market="VETO", cost=95., **{field: dict(net=.1, veto=True)}),
                            dict(entry, market="FIRST", cost=120.),
                            dict(entry, market="CHEAP", cost=105.)]
-                evaluation.capture(db, width, base.SIGNAL, base.NOW, entries)
-                evaluation.capture(db, width, base.SIGNAL, base.NOW+1, [dict(entry, market="LATE", cost=80.)])
-                rows = db.execute("SELECT market,original,chosen FROM samples WHERE source=?", (width,)).fetchall()
+                source = self.capture_cohort(db, width, base.SIGNAL, base.NOW, entries)
+                self.capture_cohort(db, width, base.SIGNAL, base.NOW+1, [dict(entry, market="LATE", cost=80.)])
+                rows = db.execute("SELECT market,original,chosen FROM samples WHERE source=?", (source,)).fetchall()
                 self.assertEqual([r[0] for r in rows if r[1]], ["FIRST"])
                 self.assertEqual([r[0] for r in rows if r[2]], ["CHEAP"])
                 next_signal = base.SIGNAL + 300000
-                evaluation.capture(db, width, next_signal, next_signal+1, entries[:3])
+                self.capture_cohort(db, width, next_signal, next_signal+1, entries[:3])
                 self.assertEqual(db.execute("SELECT count(*) FROM samples WHERE source=? AND signal=? "
-                                            "AND (original OR chosen)", (width, next_signal)).fetchone()[0], 0)
+                                            "AND (original OR chosen)", (source, next_signal)).fetchone()[0], 0)
 
     def test_matched_returns_wait_for_both_exits_and_exclude_missing_counterparts(self):
         entry = dict(kind=1, entry=json.loads(self.entry), key="cell", tick=.1, cap=120, feasible=True, score=None)

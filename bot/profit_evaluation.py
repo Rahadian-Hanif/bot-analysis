@@ -13,7 +13,8 @@ from . import turbo_forecast
 from .buy_diagnostics import _outcome, _ro, database
 from .live_store import live_database_path
 from .live_worker import FEE_RESERVE, _size
-from .profit_live import directory, priority, ranking
+from .multi_signals import pick
+from .profit_live import directory, priority, ranked, ranking
 from .profit_model import MINUTE, WINDOW, Example, bucket, buy_terms, fit, non_overlapping, valid_entry, validate
 
 
@@ -110,15 +111,44 @@ def train(now, settings):
     return models
 
 
-def capture(db, source, signal, now, entries):
+def _capture_scan(db, signal, now, entries, scan, frame, max_bps):
+    if not scan or scan.get("mode") != "combined" or not frame or not 0 < now - frame["fitted"] < 12 * MINUTE:
+        return
+    quotes = {e["market"]: e for e in entries}
+
+    def eligible(row):
+        e = quotes.get(row["market"])
+        if (not e or row.get("admitted") is not True or e["kind"] != row.get("kind")
+                or not e["feasible"] or "horizon_minutes" not in row):
+            return False
+        cap = min(row["allowed_bps"], 135) if row.get("adaptive_cost") is True else min(120, max_bps)
+        return e["cost"] <= cap and not ranking(e, "5m", row["horizon_minutes"])[1]
+
+    original, chosen = (pick(dict(view, markets=[r for r in view["markets"] if eligible(r)]), now)
+                        for view in (scan, ranked(scan, frame, now)))
+    if not original or not chosen:
+        return
+    for row in (original,) if original is chosen else (original, chosen):
+        e = quotes[row["market"]]
+        db.execute("""INSERT INTO samples
+            (source,signal,market,kind,observed,due,entry,cost,tick,original,chosen)
+            VALUES ('pick5m',?,?,?,?,?,?,?,?,?,?)""",
+                   (signal, e["market"], e["kind"], now, now+row["horizon_minutes"]*MINUTE,
+                    json.dumps(e["entry"]), e["cost"], e["tick"], int(row is original), int(row is chosen)))
+
+
+def capture(db, source, signal, now, entries, *, scan=None, frame=None, max_bps=120):
     """Freeze both ranking decisions before any output is known. One matched pick per cohort."""
     if not entries or not signal < now <= signal + MINUTE:
         return
+    cohort = "pick5m" if source == "5m" else source
     first = not db.execute("SELECT 1 FROM samples WHERE source=? AND signal=? LIMIT 1",
-                           (source, signal)).fetchone()
+                           (cohort, signal)).fetchone()
     # Compare orders of arrival on the same pool. Later hints are scored but cannot rewrite the picks.
     eligible = []
-    if first:
+    if first and source == "5m":
+        _capture_scan(db, signal, now, entries, scan, frame, max_bps)
+    elif first:
         for entry in entries:
             forecast = ranking(entry, source)
             if entry["feasible"] and entry["cost"] <= entry["cap"] and not forecast[1]:
@@ -160,7 +190,7 @@ def import_reviews(db, rows):
 
 
 def close_result(row, book, settings):
-    if row["source"] in ("1m", "3m", "5m"):
+    if row["source"] in ("1m", "3m", "5m", "pick5m"):
         fee, slip = settings.live_fee_rate, settings.slippage
         if not valid_entry(row["entry"], fee, slip):
             return None
@@ -197,6 +227,27 @@ def settle(db, books, now, settings):
                        (now, float(net), row["source"], row["signal"], row["market"]))
 
 
+def _measured(row, now):
+    return (row["state"] == "measured" and row["measured"] is not None
+            and row["due"] <= row["measured"] <= min(now, row["due"]+30_000)
+            and row["net"] is not None and isfinite(row["net"]) and row["net"] >= -8)
+
+
+def _turbo_exits(long, short, now):
+    early = {(r["signal"], r["market"]): r for r in short}
+    identity = ("kind", "observed", "entry", "cell", "cost", "tick", "original", "chosen")
+    for row in long:
+        check = early.get((row["signal"], row["market"]))
+        net = None
+        if (check and all(check[key] == row[key] for key in identity)
+                and row["signal"] < row["observed"] <= row["signal"] + MINUTE
+                and check["due"] == row["observed"] + 3*MINUTE
+                and row["due"] == row["observed"] + 5*MINUTE
+                and _measured(check, now) and _measured(row, now)):
+            net = check["net"] if check["net"] <= 0 else row["net"]
+        yield dict(row, net=net)
+
+
 def paired(rows, now=float("inf")):
     """Compare one position per strategy. Both must be closed before the next entry."""
     groups = defaultdict(dict)
@@ -209,9 +260,7 @@ def paired(rows, now=float("inf")):
     overlap = unmatched = 0
     for signal in sorted(groups):
         pair = groups[signal]
-        if len(pair) != 2 or any(r["state"] != "measured" or r["measured"] is None
-                                 or not r["due"] <= r["measured"] <= min(now, r["due"]+30_000)
-                                 or r["net"] is None or not isfinite(r["net"]) for r in pair.values()):
+        if len(pair) != 2 or not all(_measured(r, now) for r in pair.values()):
             unmatched += 1
             continue
         if min(r["observed"] for r in pair.values()) <= last_exit:
@@ -225,7 +274,7 @@ def paired(rows, now=float("inf")):
         return dict(net=fmean(r["net"] for r in selected) if selected else None,
                     cost=fmean(r["cost"] for r in selected) if selected else None,
                     wins=sum(r["net"]>0 for r in selected))
-    return dict(count=len(matched), overlap=overlap, unmatched=unmatched,
+    return dict(count=len(matched), total=len(groups), overlap=overlap, unmatched=unmatched,
                 different=sum(g["original"]["market"]!=g["chosen"]["market"] for g in matched),
                 original=metrics("original"), chosen=metrics("chosen"))
 
@@ -256,10 +305,11 @@ def summary(start, now, models):
     result = dict(start=start, observed=now)
     with closing(connect()) as db:
         fee, slip = map(Decimal, db.execute("SELECT fee,slip FROM run WHERE id=1").fetchone())
+        turbo = {}
         for source in ("1m", "3m", "5m"):
             model = models[source]
             recent = db.execute("""SELECT signal,market,state,net,cost,tick,original,chosen,observed,due,measured,
-                                          entry,p,expected FROM samples
+                                          entry,p,expected,kind,cell FROM samples
                                   WHERE source=? AND observed BETWEEN ? AND ?""", (source, now-86400_000, now))
             rows, excluded = [], 0
             for row in recent:
@@ -269,8 +319,16 @@ def summary(start, now, models):
                     excluded += 1
             example = max((r for r in rows if r["p"] is not None),
                           key=lambda r: (r["signal"], r["expected"] or 0), default=None)
+            if source == "5m":
+                picks = db.execute("""SELECT * FROM samples WHERE source='pick5m'
+                                      AND observed BETWEEN ? AND ?""", (now-86400_000, now))
+                comparison = paired((r for r in picks if valid_entry(r["entry"], fee, slip)), now)
+                comparison["legacy"] = len({r["signal"] for r in rows if r["original"] or r["chosen"]})
+            else:
+                turbo[source] = [r for r in rows if r["original"] or r["chosen"]]
+                comparison = paired(turbo[source], now)
             result[source] = dict(training=model["count"], positives=model["wins"], ready=model["ready"],
-                                  validation=model["test"], paired=paired(rows, now), total=len(rows),
+                                  validation=model["test"], paired=comparison, total=len(rows),
                                   legacy_excluded=excluded,
                                   example={k: example[k] for k in ("market", "observed", "p", "expected", "cost")}
                                   if example else None,
@@ -279,6 +337,7 @@ def summary(start, now, models):
                                   missing=sum(r["state"]=="missing" for r in rows))
             if source == "3m":
                 result[source]["exit_training"] = model.get("exit_training", 0)
+        result["turbo_exit"] = paired(_turbo_exits(turbo["1m"], turbo["3m"], now), now)
         rows = db.execute("SELECT * FROM samples WHERE source='review'").fetchall()
         result["comparison"] = comparisons(rows, reviews(start, start))
     return result

@@ -566,8 +566,16 @@
     text("profit-gates", `${g.pass || 0} lolos · ${g.cost || 0} veto biaya · ${g.model || 0} veto model`);
     const r = data.review;
     text("profit-review", r ? `${r.market} · impas ${bp(r.cost)} · ${date(r.observed)} WIB` : "Menunggu kandidat final.");
+    const exit = data.turbo_exit;
+    field("profit-turbo-exit").hidden = !exit;
+    if (exit) {
+      text("profit-turbo-result", exit.count
+        ? `Rata-rata neto per sinyal · kandidat pertama ${num(exit.original.net)} USDT · pilihan AI ${num(exit.chosen.net)} USDT`
+        : "Menunggu hasil lengkap menit ke-3 dan ke-5 untuk kedua pilihan.");
+      text("profit-turbo-coverage", `24 jam · ${num(exit.count)}/${num(exit.total)} kelompok dibandingkan · ${num(exit.different)} pilihan berbeda · ${num(exit.overlap)} bertumpuk · ${num(exit.unmatched)} belum lengkap`);
+    }
     const models = {"3m": "Turbo 1 menit · hasil 3 menit", "1m": "Turbo 1 menit · hasil 5 menit",
-      "5m": "Prediksi 5 menit · hasil 15 menit"};
+      "5m": "Sinyal 5 menit · model 15 menit"};
     field("profit-models").replaceChildren(...Object.keys(models).filter(key => data[key]).map(key => {
       const card = document.createElement("article");
       const line = (tag, value, muted = false) => {
@@ -584,7 +592,11 @@
       line("p", v.count ? `Brier ${num(v.error, 6)} · acuan ${num(v.base, 6)}` : "Belum ada skor yang bisa dibandingkan.", true);
       if (x) line("p", `Contoh simulasi · ${x.market} · peluang untung ${percent.format(x.p)} · estimasi ${num(8*x.expected)} USDT · ${date(x.observed)} WIB`);
       line("p", `24 jam · ${m.over}/${m.total} di atas 120 bp, termasuk ${m.rounded} akibat pembulatan · ${m.missing} hasil tidak terukur`, true);
-      line("p", p.count ? `Kandidat pertama yang layak → pilihan AI · ${p.count} kelompok terukur, ${p.different} berubah` : "Menunggu dua pilihan yang layak dan terukur.");
+      if (key === "5m") {
+        if (!Number.isInteger(p.legacy)) return card;
+        line("p", `Simulasi BUY yang lolos scanner mengikuti durasi tiap pilihan, 15 hingga 240 menit. ${num(p.legacy)} kelompok lama dikecualikan.`, true);
+      }
+      line("p", p.count ? `Simulasi kandidat pertama yang layak → pilihan AI · ${p.count} kelompok terukur, ${p.different} berubah` : "Menunggu dua pilihan yang layak dan terukur.");
       if (Number.isInteger(m.legacy_excluded)) {
         line("p", `Dikecualikan · ${num(m.legacy_excluded)} sampel lama tanpa bukti ukuran BUY · ${num(p.overlap)} kelompok bertumpuk · ${num(p.unmatched)} kelompok tanpa dua hasil lengkap`, true);
       }

@@ -47,6 +47,7 @@ def candidates(now):
     report = combined_scan.read_report(source, now)
     if not report or report["status"] not in ("running", "partial"):
         return groups
+    groups["scan"] = report
     rows = [r for r in report["markets"] if r.get("signal_ms") == signal and r.get("signal") == "BUY"
             and r.get("status") == "ready" and not r.get("tracking_only")]
     inputs = [dict(id=r["market"], signal=signal, observed=now, market=r["market"], kind=r["kind"]) for r in rows]
@@ -106,7 +107,8 @@ def observe(start, models, groups, books, settings, now):
                              fee=str(settings.live_fee_rate), slip=str(settings.slippage))
                 entries.append(dict(**friction, key=key, market=name, kind=kind, cap=cap,
                                     score=score, m3=short, entry=entry))
-            evaluation.capture(db, source, signal, now, entries)
+            evaluation.capture(db, source, signal, now, entries, scan=groups.get("scan"), frame=frame,
+                               max_bps=float(settings.live_max_entry_rise_bps))
     publish("scores.json", frame)
 
 
@@ -142,7 +144,7 @@ async def run():
                 if models:
                     groups = await asyncio.to_thread(candidates, now)
                     names = set(await asyncio.to_thread(wanted, now))
-                    names.update(item[0] for rows in groups.values() for item in rows)
+                    names.update(item[0] for key in ("1m", "5m") for item in groups[key])
                     other = [feed._pairs[n] for n in names if feed.rules(n, 3)]
                     extra = await asyncio.gather(*(_next_book(api, p) for p in other), return_exceptions=True)
                     current = _now_ms()

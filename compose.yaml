@@ -278,6 +278,12 @@ services:
       LIVE_FEE_BPS: "${LIVE_FEE_BPS:-40.44}"
       SLIPPAGE_BPS: "${SLIPPAGE_BPS:-10}"
       STOP_LOSS_PCT: "${STOP_LOSS_PCT:-3}"
+      LIVE_MAX_ENTRY_RISE_BPS: "${LIVE_MAX_ENTRY_RISE_BPS:-120}"
+      LIVE_MULTI_COMBINED: "${LIVE_MULTI_COMBINED:-off}"
+      LIVE_MARKET_RADAR: "${LIVE_MARKET_RADAR:-off}"
+      LIVE_CONTINUATION: "${LIVE_CONTINUATION:-off}"
+      LIVE_EARLY_MOMENTUM: "${LIVE_EARLY_MOMENTUM:-off}"
+      LIVE_SURGE_MAX_RISE_BPS: "${LIVE_SURGE_MAX_RISE_BPS:-120}"
     volumes:
       - research-data:/app/research:ro
       - diagnostic-data:/app/diagnostics:ro

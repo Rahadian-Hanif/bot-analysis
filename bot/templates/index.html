@@ -42,7 +42,7 @@
   <script src="/static/signal_quality.js?v=1" defer></script>
   <script src="/static/account.js?v=2" defer></script>
   <script src="/static/order_preview.js?v=1" defer></script>
-  <script src="/static/live.js?v=29" defer></script>
+  <script src="/static/live.js?v=30" defer></script>
   <script src="/static/live_risk.js?v=1" defer></script>
   <script src="/static/live_surge.js?v=2" defer></script>
   <script src="/static/live_radar.js?v=1" defer></script>
@@ -1828,6 +1828,12 @@
               <p class="subtle">Hanya kandidat yang lolos aturan lama. SELL tetap independen.</p>
             </article>
           </div>
+          <article id="trading-profit-turbo-exit" hidden>
+            <h3>Simulasi Turbo · keluar pada menit ke-3 atau ke-5</h3>
+            <strong id="trading-profit-turbo-result"></strong>
+            <p id="trading-profit-turbo-coverage"></p>
+            <p class="subtle">Jika laba setelah biaya dan slippage belum positif pada menit ke-3, simulasi keluar saat itu. Jika sudah positif, simulasi keluar pada menit ke-5. Dua pengamatan ini tidak menunjukkan trailing stop, pemulihan Adaptive Exit, atau harga eksekusi riil.</p>
+          </article>
           <div class="profit-grid" id="trading-profit-models"></div>
           <h3>Evaluasi DeepSeek · simulasi kandidat final</h3>
           <p id="trading-profit-ai"></p>
@@ -1841,8 +1847,8 @@
             <summary>Dasar perhitungan dan batas evaluasi</summary>
             <p>Hasil live memakai SELL terkonfirmasi setelah biaya. Drawdown dihitung dari akumulasi posisi selesai dalam USDT. Profit factor membagi total laba dengan total rugi absolut.</p>
             <p>Model mengelompokkan momentum, volume relatif, dan spread. Skor Brier yang lebih kecil berarti kesalahan probabilitas lebih rendah. Acuan memakai frekuensi untung saat prediksi dibuat. Veto model perlu minimal 200 hasil baru, 10 untung, skor lebih baik dari acuan, dan bukti rugi pada pola sejenis.</p>
-            <p>Jika data kedua durasi cukup, simulasi untuk mengurutkan kandidat Turbo memakai hasil menit ke-3 jika belum untung dan hasil menit ke-5 jika sudah untung. Pergerakan trailing stop di antara kedua waktu itu tidak tercakup.</p>
-            <p>Dalam 24 jam terakhir, setiap model membandingkan kandidat pertama yang memenuhi syarat dengan pilihan AI dari kelompok yang sama. Keduanya harus lolos batas biaya dan punya hasil terukur. Perbandingan berikutnya dimulai setelah kedua simulasi sebelumnya selesai.</p>
+            <p>Dalam 24 jam terakhir, simulasi membandingkan kandidat pertama yang layak dengan pilihan AI dari kelompok yang sama. Keduanya harus lolos batas biaya dan veto model. Simulasi Turbo gabungan memerlukan dua hasil tepat waktu untuk setiap BUY dan menunggu kedua hasil menit ke-5 sebelum menghitung sinyal berikutnya.</p>
+            <p>Model 15 menit tetap menilai BUY yang ditolak untuk menguji prediksinya. Perbandingan urutan hanya memakai BUY yang lolos scanner. Simulasi tidak memeriksa saldo, jeda akun, atau persetujuan akhir worker.</p>
             <p>Simulasi memakai batas 8 USDT, jumlah aset saat BUY, harga bid dan ask, volume, biaya, serta slippage. Hasil per sinyal dihitung terpisah dari laba rugi akun live.</p>
             <p>Perbandingan DeepSeek memakai ukuran BUY yang diusulkan sebelum panggilan API. Bid diukur setelah 5 menit untuk Turbo dan 15 menit untuk jalur lain. Hasil veto adalah simulasi. Total setelah filter menganggap kandidat diveto tetap tunai. Biaya layanan API tidak termasuk.</p>
           </details>

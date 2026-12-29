@@ -83,6 +83,47 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([s[k] for k in ("checked","extra","orders","passed","rejected")], [2,1,1,1,1])
         self.assertIsNone(buy_selection.exclusions(self.store, self.signal))
 
+    async def test_new_scanner_veto_during_signing_blocks_post(self):
+        post = self.submit.side_effect
+
+        async def sign(*args, **order):
+            self.report["markets"] = [dict(market=self.names[0], signal="SELL")]
+            return await post(*args, **order)
+
+        self.submit.side_effect = sign
+        await self.worker.tick(None)
+        self.submit.assert_awaited_once()
+        self.assertEqual(self.summary()["orders"], 0)
+        self.assertIsNone(self.worker.ledger.snapshot().market)
+        self.assertIsNone(self.worker.ledger.snapshot().pending)
+
+    async def test_veto_during_authorization_counts_as_blocked_without_a_post(self):
+        authorize = self.worker.ledger.authorize
+
+        def change(*args):
+            result = authorize(*args)
+            self.report["markets"] = [dict(market=self.names[0], signal="SELL")]
+            return result
+
+        with patch.object(self.worker.ledger, "authorize", side_effect=change):
+            await self.worker.tick(None)
+        summary = self.summary()
+        self.assertEqual([summary[k] for k in ("orders", "passed", "rejected")], [0, 0, 1])
+        self.assertIsNone(self.worker.ledger.snapshot().pending)
+
+    async def test_buy_pause_while_rechecking_scanner_blocks_post(self):
+        def latest(*args):
+            order = self.worker.ledger.snapshot().pending
+            if order and order.submitted_ms is not None:
+                self.store.set_settings(True, D(8), self.now, buy_paused=True, multi=True)
+            return self.report
+
+        with patch("bot.live_multi.opportunity_report", side_effect=latest):
+            await self.worker.tick(None)
+        self.assertTrue(self.store.snapshot(multi=True).buy_paused)
+        self.assertEqual(self.summary()["orders"], 0)
+        self.assertIsNone(self.worker.ledger.snapshot().pending)
+
     async def test_at_most_five_distinct_markets_preserving_sell_veto(self):
         self.minutes.return_value = []
         self.report["markets"] = [dict(market=self.names[0], signal="SELL")]

@@ -11,7 +11,8 @@ from unittest.mock import patch
 import test_adaptive_aggressive_model as fixtures
 import test_turbo_exit as exits
 import test_turbo_paired_worker as base
-from bot import home_live, home_model, home_quotes, live_exchange, profit_live
+from bot import home_live, home_model, home_quotes, live_exchange, profit_evaluation, profit_live
+from bot.turbo_pair import fit as fit_paired
 
 
 class HomeLiveTests(unittest.IsolatedAsyncioTestCase):
@@ -80,6 +81,18 @@ class HomeLiveTests(unittest.IsolatedAsyncioTestCase):
         self.submit.assert_awaited_once()
         self.assertFalse(self.record()["home"]["extra"])
 
+    async def test_empty_history_collects_quotes_without_buying(self):
+        profit_evaluation.initialize(self.signal, self.worker.settings)
+        self.fit.side_effect = fit_paired
+        await self.worker.tick(None)
+        self.ask.assert_not_awaited()
+        self.submit.assert_not_awaited()
+        with patch.object(home_quotes, "live_database_path", return_value=self.store.path):
+            quotes = home_quotes.decisions(self.signal, self.now, self.worker.settings)
+        self.assertEqual(len(quotes), 1)
+        self.assertEqual(self.record()["paired"]["n"], 0)
+        self.assertFalse(quotes[0]["prediction"]["ready"])
+
     async def test_independent_veto_survives(self):
         self.frame["models"]["1m"]["cells"][self.cell].update(weak=True, confirmed=True)
         await self.worker.tick(None)
@@ -113,6 +126,26 @@ class HomeLiveTests(unittest.IsolatedAsyncioTestCase):
         self.submit.assert_not_awaited()
         self.ask.assert_not_awaited()
         self.assertFalse(self.record()["home"]["extra"])
+
+    async def test_fresh_distant_match_outside_selected_fifteen_cannot_buy(self):
+        self.set_model(lag=48*3600000)
+        rows = self.home.evidence(self.names[0], self.features, 110.)
+        fresh = self.signal-600000
+        rows.append(dict(rows[0], signal=fresh, observed=fresh+1000, measured=fresh+301000,
+                         market="OTHER/USDT", features=dict(self.features, close_ms=fresh-60000, volume=4.)))
+        self.fit.return_value = replace(self.fit.return_value, home=home_model.fit(rows, self.signal))
+        await self.worker.tick(None)
+        self.assertTrue(self.record()["home"]["prediction"]["ready"])
+        self.assertFalse(self.record()["home"]["extra"])
+        self.submit.assert_not_awaited()
+
+    async def test_turbo_expires_during_authorization(self):
+        self.set_model(count=0, old=.12)
+        model = self.fit.return_value
+        samples = tuple(replace(s, signal=s.signal-420000, observed=s.observed-418999,
+                                measured=s.measured-418999) for s in model.samples)
+        self.fit.return_value = replace(model, samples=samples)
+        await self.check_delayed_authorization()
 
     async def test_home_still_valid_at_twelve_minutes(self):
         self.set_model(lag=420_000, delay=2001)
@@ -230,7 +263,7 @@ class HomeLiveTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ordered(), rows)
 
 
-class HomeRecoveryTests(unittest.IsolatedAsyncioTestCase):
+class RecoveryFixture:
     buy = exits.ExitTests.buy
     enable = exits.ExitTests.enable
     quote = exits.ExitTests.quote
@@ -239,9 +272,22 @@ class HomeRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.enable(patch.dict(os.environ, LIVE_HOME_CONTINUATION="additional", LIVE_HOME_EXIT="tighten"))
         def with_prediction(prediction):
             return exits.ExitTests.buy(self, dict(prediction, home=dict(ready=True, adverse=True,
+                                                                        recovery_latest=self.now-self.age,
                                                                         recovery_n=40, recovery=.025)))
         self.buy = with_prediction
         exits.ExitTests.setUp(self)
+
+
+class ExpiredRecoveryTests(RecoveryFixture, unittest.IsolatedAsyncioTestCase):
+    age = 550000
+
+    async def test_expired_recovery_evidence_reverts_to_original_wait(self):
+        await self.quote(176, "1.001")
+        self.assertTrue((await self.quote(180, "1.002"))["active"])
+
+
+class HomeRecoveryTests(RecoveryFixture, unittest.IsolatedAsyncioTestCase):
+    age = 300000
 
     async def test_adverse_prediction_can_only_shorten_a_valid_wait(self):
         await self.quote(176, "1.001")

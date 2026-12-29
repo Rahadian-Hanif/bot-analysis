@@ -36,7 +36,8 @@ class TurboPairLedgerTests(unittest.TestCase):
         multi_risk.score(self.store, dict(signal_ms=_SIGNAL, market=_FIRST), D(8), _NOW, self.revision)
         self.evidence = dict(market=_FIRST, signal=_SIGNAL, cutoff=_SIGNAL - MINUTE, n=15, passed=True,
                              wins3=6, wins5=5, net3=.03, net5=.04, median3=-.01, median5=-.02,
-                             path_net=.02, edge=.01, downside=.02, budget=6)
+                             path_net=.02, edge=.01, downside=.02, budget=6, latest=_SIGNAL-5*MINUTE+1000,
+                             neighbor_ids=[(f"T{i}/USDT", _SIGNAL-(10+i)*MINUTE) for i in range(15)])
         self.prediction = dict(observed_ms=_NOW, horizon_minutes=5, neighbors=15, wins=5,
                                estimated_net_usdt=.04, median_net_usdt=-.02, paired=self.evidence)
 
@@ -53,6 +54,24 @@ class TurboPairLedgerTests(unittest.TestCase):
         self.assertEqual(status["entry_horizon_minutes"], 5)
         self.assertEqual(status["max_hold_minutes"], 5)
         self.assertEqual(status["orders"][0]["prediction"]["estimated_net_usdt"], .04)
+
+    def test_restart_cannot_authorize_expired_paired_evidence(self):
+        self.evidence.update(latest=_NOW-12*MINUTE,
+                             neighbor_ids=[(m, t-7*MINUTE) for m, t in self.evidence["neighbor_ids"]])
+        order = self.buy(self.prediction)
+        self.assertEqual(Ledger(self.store.path).authorize(order.client_id, _NOW+1), "blocked")
+
+    def test_restart_cannot_downgrade_pending_paired_reservation(self):
+        order = self.buy(self.prediction)
+        with patch.dict(os.environ, LIVE_TURBO_PAIRED="off"):
+            self.assertEqual(Ledger(self.store.path).authorize(order.client_id, _NOW+1), "blocked")
+
+    def test_stale_missing_and_unrelated_neighbor_evidence_cannot_reserve(self):
+        for changes in (dict(latest=None), dict(latest=_NOW-12*MINUTE-1), dict(latest=_SIGNAL),
+                        dict(neighbor_ids=[(m, t-48*60*MINUTE) for m, t in self.evidence["neighbor_ids"]])):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.buy(dict(self.prediction, paired=dict(self.evidence, **changes)))
+            self.assertIsNone(self.ledger.snapshot().pending)
 
     def test_incomplete_or_unsafe_evidence_rolls_back_the_reservation(self):
         for key, value in (

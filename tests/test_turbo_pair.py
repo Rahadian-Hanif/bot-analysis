@@ -21,7 +21,9 @@ FEATURES = (1., 1., .5, .4, 1., .5)
 
 
 def sample(i, a=.12, b=.14):
-    return tp.Sample(f"T{i}/USDT", T-(10+i)*MIN, live_turbo.BREAKOUT, "2.1.1", 110., a, b, True)
+    stamp = T-(10+i)*MIN
+    return tp.Sample(f"T{i}/USDT", stamp, live_turbo.BREAKOUT, "2.1.1", 110., a, b, True,
+                     observed=stamp+1000, measured=stamp+301000)
 
 
 def predict(rows, cap=8):
@@ -29,6 +31,14 @@ def predict(rows, cap=8):
 
 
 class ForecastTests(unittest.TestCase):
+    def test_fresh_unrelated_label_does_not_renew_selected_momentum(self):
+        rows = [replace(sample(2880+i), trigger=live_turbo.MOMENTUM) for i in range(15)]
+        model = tp.PairModel(T, (sample(0), *rows))
+        result = model.predict("NEW/USDT", live_turbo.MOMENTUM, "2.1.1", 110., FEATURES, 8)
+        self.assertEqual(result["n"], 15)
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["latest"], rows[0].measured)
+
     def test_path_must_be_positive_even_if_two_averages_look_good(self):
         # Timing matters: early losers would have been sold before a late recovery.
         rows = [sample(i, .16, -.05) if i < 7 else sample(i, -.05, .16) for i in range(15)]
@@ -65,8 +75,8 @@ class ForecastTests(unittest.TestCase):
         self.assertFalse(predict(rows)["passed"])
 
     def test_refined_signals_rank_matching_acceleration_first(self):
-        rows = [replace(sample(i, -.01, -.01), features=(9.,)*6) for i in range(15)]
-        rows += [replace(sample(i), features=FEATURES) for i in range(15, 30)]
+        rows = [replace(sample(i, -.01, -.01), features=(9.,)*6) for i in range(15, 30)]
+        rows += [replace(sample(i), features=FEATURES) for i in range(15)]
         self.assertTrue(predict(rows)["passed"])
 
 
@@ -98,7 +108,8 @@ class HistoryTests(unittest.TestCase):
         for k, h in (("3m", 3), ("1m", 5)):
             due = observed + h*MIN
             row = dict(source=k, signal=t, market=name, kind=1, observed=observed, due=due,
-                       entry=json.dumps(dict(ask=".1", ask_volume_usdt="100", order_limit_usdt="8")),
+                       entry=json.dumps(dict(ask=".1", ask_volume_usdt="100", order_limit_usdt="8",
+                                             quantity="79", fee=".004044", slip=".001")),
                        cell="2.1.1", cost=110., net=.1, measured=due+5000, state="measured")
             if h == 5:
                 row.update(overrides)
@@ -117,6 +128,16 @@ class HistoryTests(unittest.TestCase):
             self.checks.execute("UPDATE multi_buy_checks SET forecasts=?", (raw,))
             self.checks.commit()
             self.assertEqual(len(tp.fit(self.store, self.cfg, T).samples), expected)
+
+    def test_scanner_entries_without_timed_quantity_cannot_train(self):
+        legacy = json.dumps(dict(ask=".1", ask_volume_usdt="100", order_limit_usdt="8"))
+        self.checks.commit()
+        self.prices.execute("UPDATE samples SET entry=?", (legacy,))
+        self.prices.commit()
+        self.assertFalse(tp.fit(self.store, self.cfg, T).samples)
+
+    def test_fresh_measured_outcome_does_not_extend_stale_scanner_feed(self):
+        self.assertIsNone(tp.fit(self.store, self.cfg, T+5*MIN))
 
     def test_only_complete_aligned_exits_without_lookahead_or_duplicate_rally(self):
         self.add("HOME", T-10*MIN)
@@ -152,4 +173,5 @@ class HistoryTests(unittest.TestCase):
         panel = tp.report(self.checks, T+1, T+2000)
         self.assertEqual((panel["status"], panel["evaluated"], panel["qualified"]), ("running", 1, 1))
         self.assertEqual(panel["latest"]["net3"], evidence["net3"])
+        self.assertEqual(tp.report(self.checks, T+1, T+8*MIN)["status"], "stale")
         self.assertEqual(tp.report(self.checks, T+1, T+13*MIN)["status"], "stale")

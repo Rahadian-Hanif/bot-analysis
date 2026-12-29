@@ -107,6 +107,24 @@ class SurgeModelTests(unittest.TestCase):
         self.assertEqual(weak.priority(PAIR, .5, 4), 0)
         self.assertFalse(weak.predict(PAIR, vector(), 110)["adverse"])
 
+    def test_fresh_other_phase_does_not_renew_old_continuation(self):
+        exhausted = model.features(candles((100, 100, 99)), .5, 4)
+        rows = [label(288+i, net3=-.01, net5=-.1) for i in range(32)]
+        trained = model.fit([label(0, vec=exhausted), *rows], SIGNAL)
+        score = trained.predict(PAIR, vector(), 110)
+        self.assertFalse(score["ready"])
+        self.assertFalse(score["adverse"])
+        self.assertEqual(score["rank"], 0.)
+        self.assertEqual((score["aligned"], score["markets"], score["hours"]), (32, 20, 7))
+        self.assertEqual(score["latest"], rows[0]["measured"])
+
+    def test_recovery_requires_fresh_small_losses_among_matches(self):
+        rows = [label(288+i, net3=-.01, net5=-.1) for i in range(32)]
+        score = model.fit([label(0), *rows], SIGNAL).predict(PAIR, vector(), 110)
+        self.assertTrue(score["ready"])
+        self.assertFalse(score["adverse"])
+        self.assertEqual(score["recovery_latest"], rows[0]["measured"])
+
     def test_per_coin_estimate_shrinks_toward_peers_and_charges_only_added_cost(self):
         rows = [label(i) for i in range(40)]
         rows.extend(label(i, market=PAIR, net5=-.1) for i in range(40, 45))

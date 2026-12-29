@@ -13,7 +13,9 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from bot.combined_models import FILENAME, load_models, save_models
-from bot.buy_diagnostics import _SCHEMA
+from bot.buy_diagnostics import _SCHEMA, Observations
+from bot.diagnostic_monitor import _ingest
+from bot.profit_evaluation import history
 from bot.surge_model import signal_features
 from bot.exit_learning import save_paths
 from bot.combined_scan import CombinedScan, publish, read_report
@@ -204,6 +206,27 @@ class CombinedBridgeTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, LIVE_MARKET_RADAR="off"):
             self.assertIsNone(pick(report, _NOW))
             self.assertEqual(self.verify(report, bars=fresh), 0)
+
+    async def test_rejected_buy_carries_entry_lot_through_diagnostics_and_training(self):
+        report = await self.report(110, negative_horizons=True)
+        self.assertFalse(report["markets"][0]["admitted"])
+        tracker = Observations(self.root / "observations.db")
+        stamp, rows = _ingest(tracker, self.root, 0, _NOW)
+        self.assertEqual(D(rows[0]["quantity"]), D(".072"))
+        tracker.record(self.config, stamp+60000, [], self.root)
+        due = stamp + 900000
+        book = replace(self.book, bid=D(113), ask=D(114), quantity_step=D(".009"), quote_expires_ms=due+1000)
+        tracker.mark(due, {(_NAME, 1): (due, book, "stream")})
+        with closing(tracker.connect()) as db, db:
+            db.execute("""INSERT INTO missed_samples SELECT id,
+                       '{"spread_pct":0.1,"momentum_5_pct":1,"volume_ratio":3}',NULL FROM observations""")
+        with patch.dict(os.environ, DIAGNOSTICS_DIR=str(self.root)):
+            example, = history(due+60000, _SETTINGS)
+            expected = D(".064") * (D(113)*D(".999")*D(".995956") - D("110.11")/D(".995956"))
+            self.assertAlmostEqual(example.net_per_usdt, float(expected/8))
+            with closing(tracker.connect()) as db, db:
+                db.execute("UPDATE observations SET candidate=json_remove(candidate,'$.quantity')")
+            self.assertEqual(list(history(due+60000, _SETTINGS)), [])
 
     async def test_recompute_long_model_and_never_replay_when_signal_or_model_changes(self):
         report = await self.report()

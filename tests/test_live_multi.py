@@ -209,6 +209,23 @@ class MultiWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(D(data["multi"]["realized_usdt"]), 0)
         self.assertFalse(data["pending"])
 
+    async def test_residual_bid_expires_during_signing(self):
+        with self.store._write() as db:
+            db.execute("INSERT INTO multi_lots VALUES('LTC/USDT',1,'0.01','0.01')")
+        residual = replace(_BOOK, quote_expires_ms=self.now + 250)
+        self.worker._prices = AsyncMock(return_value={"LTC/USDT": residual})
+
+        async def sign(*args, **order):
+            self.now += 1000
+            return await self.fill(*args, **order)
+
+        self.post.side_effect = sign
+        await self.worker.tick(None)
+        self.post.assert_awaited_once()
+        self.assertIsNone(self.ledger.snapshot().market)
+        self.assertIsNone(self.ledger.snapshot().pending)
+        self.assertEqual(self.ledger.report(self.now)["orders"][0]["status"], "rejected")
+
     async def test_unknown_post_then_restart_only_finds_and_never_resends(self):
         async def timeout(*args, **kwargs):
             kwargs["before_post"]()

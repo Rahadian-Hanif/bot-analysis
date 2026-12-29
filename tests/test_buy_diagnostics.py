@@ -28,7 +28,7 @@ _CLOSE = _START + BAR_MS - 1
 _NAME = "DEMO/USDT"
 _BUY = dict(market=_NAME, status="ready", signal="BUY", trigger="SMA 5/13", kind=1, reason="Tren",
             observed_ms=_OPEN, signal_ms=_CLOSE, admitted=False, order_limit_usdt="8",
-            bid="99.99", ask="100", ask_volume_usdt=200, bid_volume_usdt=200, horizons=[])
+            bid="99.99", ask="100", quantity=".079", ask_volume_usdt=200, bid_volume_usdt=200, horizons=[])
 _DUE = _OPEN + 15 * MINUTE
 
 
@@ -100,6 +100,14 @@ class DiagnosticTests(unittest.TestCase):
         self.assertIn("volume", first["reason"].lower())
         for bad in (dict(ask_volume_usdt=1), dict(order_limit_usdt="0"), dict(ask="NaN")):
             self.assertIsNone(_outcome(dict(_BUY, **bad), _BOOK, _CONFIG.fee_rate, _CONFIG.slippage)[0])
+
+    def test_exit_lot_change_and_legacy_quantity(self):
+        book = replace(_BOOK, bid=D("103"), bid_quantity=D(2), quantity_step=D(".01"))
+        expected = D(".071") * (D(103)*D(".999")*D(".995956") - D("100.1")/D(".995956"))
+        self.assertEqual(_outcome(_BUY, book, _CONFIG.fee_rate, _CONFIG.slippage)[0], expected)
+        for value in (None, ".08", "NaN", 1):
+            invalid = dict(_BUY, quantity=value)
+            self.assertIsNone(_outcome(invalid, book, _CONFIG.fee_rate, _CONFIG.slippage)[0])
 
     def test_after_fees_both_sides_and_first_valid_bid_not_best_future_price(self):
         self.reject()

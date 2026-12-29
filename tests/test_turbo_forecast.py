@@ -21,6 +21,7 @@ class TurboForecastTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.directory = Path(tmp.name)
         for change in (patch.dict(os.environ, PROFIT_DIR=tmp.name),
+                       patch("bot.home_quotes.decisions", return_value=[]),
                        patch.object(evaluation, "history", return_value=[]),
                        patch.object(evaluation, "reviews", return_value=[])):
             change.start()
@@ -73,6 +74,8 @@ class TurboForecastTests(unittest.TestCase):
         self.assertEqual(models["3m"]["exit_training"], 0)
 
     def populate(self, *, frozen):
+        entry = json.dumps(dict(ask="1", quantity="7.92", order_limit_usdt="8", ask_volume_usdt="20",
+                                fee=str(self.settings.live_fee_rate), slip=str(self.settings.slippage)))
         with closing(evaluation.connect()) as db, db:
             for i in range(350):
                 win = i >= 300
@@ -84,8 +87,8 @@ class TurboForecastTests(unittest.TestCase):
                     p = (.9 if net > 0 else .1) if frozen else None
                     db.execute("""INSERT INTO samples
                         (source,market,kind,signal,observed,due,measured,entry,cell,state,net,p,prior)
-                        VALUES (?,?,1,?,?,?,?,'{}',?,'measured',?,?,?)""",
-                               (name, f"X{i%15}/USDT", signal, signal+1000, due, due+2, key,
+                        VALUES (?,?,1,?,?,?,?,?,?,'measured',?,?,?)""",
+                               (name, f"X{i%15}/USDT", signal, signal+1000, due, due+2, entry, key,
                                 net, p, .5 if frozen else None))
         return evaluation.train(base.NOW, self.settings)
 

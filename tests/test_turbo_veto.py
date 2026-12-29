@@ -32,6 +32,7 @@ class VetoReportTests(unittest.TestCase):
         self.prices = sqlite3.connect(root/"performance.db", isolation_level=None)
         self.addCleanup(self.prices.close)
         self.prices.executescript(profit_evaluation.SCHEMA)
+        self.prices.execute("INSERT INTO run VALUES(1,?,'0.004044','0.001')", (MIDNIGHT,))
 
     def check(self, index, passed, short=False, long=False, *, signal=None):
         if signal is None:
@@ -51,7 +52,8 @@ class VetoReportTests(unittest.TestCase):
         observed = signal + observed_offset
         due = observed + minutes * 60000
         source = {3: "3m", 5: "1m", 15: "5m"}[minutes]
-        entry = json.dumps(dict(ask="1", order_limit_usdt="8", ask_volume_usdt="100"))
+        entry = json.dumps(dict(ask="1", order_limit_usdt="8", ask_volume_usdt="100",
+                                quantity="7.92", fee="0.004044", slip="0.001"))
         self.prices.execute("""INSERT INTO samples
             (source,signal,market,kind,observed,due,entry,cell,cost,measured,net,state)
             VALUES(?,?,?,1,?,?,?,'2.1.1',110,?,?,?)""",
@@ -118,6 +120,14 @@ class VetoReportTests(unittest.TestCase):
         self.db.execute("UPDATE multi_buy_checks SET forecasts=?", (json.dumps(dict(m3=dict(veto=True))),))
         data, _ = self.groups()
         self.assertEqual((data["total"], data["status"]), (0, "waiting"))
+
+    def test_missing_entry_quantity_excludes_labels_but_preserves_veto_counts(self):
+        key = self.check(1, False)
+        self.label(key, 3, .1)
+        self.label(key, 5, .1)
+        self.prices.execute("UPDATE samples SET entry=json_remove(entry,'$.quantity')")
+        _, groups = self.groups()
+        self.assertEqual((groups["paired"]["count"], groups["paired"]["complete"]), (1, 0))
 
     def test_unavailable_prices_preserve_check_counts_without_creating_a_database(self):
         self.check(1, False, True)

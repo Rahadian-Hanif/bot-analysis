@@ -36,7 +36,8 @@ class PairedWorkerTests(unittest.IsolatedAsyncioTestCase):
         # Same 1m momentum, volume and spread as the verified test candle and book.
         samples = tuple(
             turbo_pair.Sample(f"PAST{i}/USDT", self.signal - (10 + i) * 60000, live_turbo.BREAKOUT,
-                              self.cell, 110., net3, net5, True)
+                              self.cell, 110., net3, net5, True, observed=self.signal-(10+i)*60000+1000,
+                              measured=self.signal-(5+i)*60000+1000)
             for i in range(count)
         )
         return turbo_pair.PairModel(self.signal, samples)
@@ -67,6 +68,12 @@ class PairedWorkerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stale_feed_does_not_fall_back(self):
         await self.assert_no_entry(None)
+
+    async def test_expired_comparables_never_reach_final_review(self):
+        model = self.model()
+        samples = tuple(replace(s, signal=s.signal-420000, observed=s.observed-420000,
+                                measured=s.measured-420000) for s in model.samples)
+        await self.assert_no_entry(replace(model, samples=samples))
 
     async def test_insufficient_pairs_do_not_fall_back(self):
         await self.assert_no_entry(self.model(count=14))

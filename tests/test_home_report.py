@@ -77,10 +77,21 @@ class HomeReportTests(unittest.TestCase):
         self.label(dict(q, quantity="6"), "decision3", .12)
         self.assertEqual(self.read()["results"][0]["wins"], 0)
 
+    def test_scanner_comparison_excludes_legacy_quantity_and_changed_cost(self):
+        q = self.save(0)
+        self.label(q, "decision3", .12)
+        self.label(q, "decision5", .12)
+        legacy = q.copy()
+        del legacy["quantity"]
+        self.label(legacy, "3m", .1)
+        self.label(dict(q, fee=".0001"), "1m", .2)
+        self.assertEqual([r["scanner_count"] for r in self.read()["results"]], [0, 0])
+
     def test_qualifying_does_not_imply_fill(self):
         first = self.save(0, extra=True)
         self.save(1, extra=True)
-        self.save(2)
+        self.save(2, prediction=dict(n=30, aligned=30, markets=9, hours=6, latest=MIDNIGHT+60000,
+                                     local=3, ready=True, unsafe="private"))
         self.db.execute("INSERT INTO multi_home_entries VALUES (?,1,1,32,.12,?)", (first["signal"], NOW-500))
         self.db.execute("INSERT INTO multi_orders VALUES (?,'BUY','2026-12-29','7',?)", (first["signal"], NOW-10000))
         data = self.read()
@@ -92,6 +103,25 @@ class HomeReportTests(unittest.TestCase):
         self.assertEqual(data["latest"]["latency_ms"], 8000)
         self.assertNotIn("private", json.dumps(data, allow_nan=False))
         self.assertEqual(data["status"], "running")
+
+    def test_four_hours_and_legacy_records_do_not_claim_readiness(self):
+        self.save(8, aligned=150, prediction=dict(n=32, aligned=32, markets=9, hours=4,
+                                                 latest=NOW-180000, ready=False))
+        data = self.read()
+        self.assertEqual(data["status"], "warming")
+        self.assertEqual((data["latest"]["markets"], data["latest"]["hours"]), (9, 4))
+        self.assertTrue(data["latest"]["fresh"])
+        self.save(9, aligned=150)
+        self.assertEqual(self.read(NOW+10000)["status"], "warming")
+
+    def test_cache_cannot_renew_expiring_local_evidence(self):
+        self.save(9, aligned=150, prediction=dict(n=32, aligned=32, markets=9, hours=6,
+                                                 latest=NOW-720000, ready=True))
+        self.assertEqual(self.read()["status"], "running")
+        data = self.read(NOW+1)
+        self.assertEqual(data["status"], "warming")
+        self.assertFalse(data["latest"]["fresh"])
+        self.assertFalse(data["latest"]["ready"])
 
     def test_paired_subset_same_kind_and_time_of_decision(self):
         a, b, c = self.save(0), self.save(1), self.save(2)

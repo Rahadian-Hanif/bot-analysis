@@ -4,7 +4,7 @@ import os
 import unittest
 from dataclasses import replace
 from decimal import Decimal as D
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import test_turbo_pair_ledger as paired
 from bot import live_exchange, live_turbo, live_worker, native_stops, turbo_exit
@@ -69,6 +69,46 @@ class ExitTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["active"])
         self.assertEqual(result["deadline_ms"], self.opened + 300000)
         self.assertEqual(result["started_today"], 1)
+
+    async def after_stop_cancel(self, bid, volume="50"):
+        self.now = self.opened + 10_000
+        high = replace(_BOOK, bid=D("1.006"), ask=D("1.007"), quote_expires_ms=self.now + 8000)
+        after = replace(high, bid=D(bid), ask=D(bid) + D(".001"), bid_quantity=D(volume))
+        self.worker._prices = AsyncMock(return_value={_FIRST: high})
+        self.read.side_effect = [high, after, after]
+        self.enable(patch.object(live_exchange.Credentials, "from_env", return_value=object()))
+        self.enable(patch.object(native_stops.api, "supported", return_value=True))
+        self.enable(patch.object(native_stops.api, "find_stop", side_effect=[
+            live_exchange.OrderReport("123", status, D(0), D(0), fees_complete=True, details_confirmed=True)
+            for status in ("new", "canceled")]))
+        cancel = self.enable(patch.object(native_stops.api, "cancel_stop"))
+
+        async def sell(*args, **order):
+            order["before_post"]()
+            qty = order["quantity"]
+            return live_exchange.OrderReport("124", "filled", qty, qty * order["price"],
+                                             fees_complete=True, details_confirmed=True)
+
+        self.submit.side_effect = sell
+        await self.worker.tick(None)
+        cancel.assert_awaited_once()
+
+    async def test_stop_loss_overrides_lost_profit_after_cancel(self):
+        await self.after_stop_cancel(".95")
+        self.submit.assert_awaited_once()
+        self.assertEqual(self.submit.await_args.kwargs["price"], D(".95"))
+        self.assertEqual(self.ledger.report(self.now)["orders"][0]["reason"], "Stop-loss posisi.")
+        self.assertIsNone(self.ledger.snapshot().market)
+
+    async def test_thin_bid_after_cancel_keeps_stop_loss_latched(self):
+        await self.after_stop_cancel(".95", ".01")
+        self.submit.assert_not_called()
+        self.assertEqual(self.ledger.snapshot().exit_reason, "Stop-loss posisi.")
+
+    async def test_fast_target_still_executable_after_cancel(self):
+        await self.after_stop_cancel("1.006")
+        self.submit.assert_awaited_once()
+        self.assertIsNone(self.ledger.snapshot().market)
 
     async def test_exit_on_first_positive_net_and_only_one_window(self):
         await self.start()

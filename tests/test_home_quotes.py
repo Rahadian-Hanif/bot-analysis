@@ -89,7 +89,8 @@ class DecisionQuoteTests(unittest.TestCase):
         # Earlier scanner ask would turn the losing 3m observation into a winner.
         with self.db:
             evaluation.capture(self.db, "1m", SIGNAL, NOW, [
-                dict(market=NAME, kind=1, entry=dict(ask="1", ask_volume_usdt="99", order_limit_usdt="8"),
+                dict(market=NAME, kind=1, entry=dict(ask="1", ask_volume_usdt="99", order_limit_usdt="8",
+                     quantity="7.92", fee=str(self.settings.live_fee_rate), slip=str(self.settings.slippage)),
                      key="1.1.1", cost=110., tick=.1, cap=120, feasible=True, score=None)])
         self.save(self.quote)
         self.observe(self.stamp)
